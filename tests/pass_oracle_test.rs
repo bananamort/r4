@@ -13,10 +13,11 @@ use std::collections::HashMap;
 
 use r4::cfg::build_chunk;
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
-use r4::nodes::Block;
-use r4::rules::{canonicalize, desugar, formatting, inject, rename_variables};
+use r4::nodes::{Block, Expression, FunctionCall, Prefix};
+use r4::rules::canonicalize::{self, CallMatcher, InlineError, PropagateConstantsError};
+use r4::rules::{desugar, formatting, inject, rename_variables};
 use r4::semantic::{SemanticAnalyzer, SemanticModel};
-use r4::{Equivalent, Parser};
+use r4::{Dialect, Equivalent, Parser};
 
 /// Valid programs that exercise scopes, captures, loops, control flow, tables,
 /// types and interpolation.
@@ -38,6 +39,97 @@ const PROGRAMS: &[&str] = &[
     "return #t, -a, not b",
     "type T = number\nlocal x: T = 1\nreturn x",
 ];
+
+/// All dialects that the pass matrix must cover.
+const ALL_DIALECTS: [Dialect; 7] = [
+    Dialect::Lua51,
+    Dialect::Lua52,
+    Dialect::Lua53,
+    Dialect::Lua54,
+    Dialect::LuaJit,
+    Dialect::Luau,
+    Dialect::Default,
+];
+
+/// Programs that are valid in every supported dialect.
+const COMMON_PROGRAMS: &[&str] = &[
+    "local a, b = 1, 2\nreturn a + b",
+    "local x = 1\ndo local x = 2\nprint(x) end\nreturn x",
+    "local x = 1\nlocal function f() return x end\nreturn f()",
+    "if a then local x = 1 else local x = 2 end\nreturn x",
+    "local t = { 1, 2, key = 3, [a] = 4 }\nt.key = 5\nreturn t",
+    "local function bump(value) return value + 1 end\nreturn bump(1)",
+    "local choose = 1\nlocal f\nif choose == 1 then\n    f = function(x) return x + 1 end\nelse\n    f = function(x) return x + 1 end\nend\nreturn f(1)",
+    "local t = {}\nfunction t:m(x) return x end\nreturn t:m(1)",
+    "local function keep(n) return n < 2 end\nlocal n = 0\nwhile keep(n) do n = n + 1 end\nrepeat n = n - 1 until keep(n) or n <= 0\nreturn n",
+    "local integer = 1\nlocal float_value = 1.0\nreturn integer + 1, float_value + 1",
+    "local t = {}\nt.dead = 1\nreturn 0",
+    "assert(true)\nreturn math.sqrt(4)",
+];
+
+/// Programs that require Lua 5.2+ goto/labels.
+const GOTO_PROGRAMS: &[&str] = &[
+    "local function keep(n) return n < 2 end\nlocal n = 0\nwhile keep(n) do\n    n = n + 1\n    if n < 2 then goto continue end\n    ::continue::\nend\nreturn n",
+    "local function bump(value) return value + 1 end\ngoto done\nprint(bump(1))\n::done::\nreturn 0",
+];
+
+/// Programs that exercise Lua 5.3/5.4 integer and float values.
+const INTEGER_FLOAT_PROGRAMS: &[&str] = &[
+    "local integer = 1\nlocal float_value = 1.0\nlocal q = 5 // 2\nlocal bit = 1 << 2\nreturn integer + 2, float_value + 2.0, q, bit",
+];
+
+/// Programs that exercise Lua 5.4 local attributes.
+const LUA54_PROGRAMS: &[&str] = &["local x <const> = 1\nreturn x + 1"];
+
+/// A program that exercises Luau types, if-expressions, compound assignment,
+/// interpolation, method definitions and continue.
+const LUAU_PROGRAMS: &[&str] = &[
+    "type Number = number\nlocal x: Number = 1\nlocal value = if x > 0 then 1 else 2\nx += 1\nlocal q = x // 2\nlocal function add(a: number, b: number): number\n    return a + b\nend\nlocal t = {}\nfunction t:m(v: number): number\n    return v + x\nend\nlocal text = `value {value}`\nwhile x < 3 do\n    x += 1\n    if x == 2 then\n        continue\n    end\nend\nreturn add(value, x), t:m(value), text, q",
+];
+
+fn dialect_programs(dialect: Dialect) -> Vec<&'static str> {
+    let mut programs = COMMON_PROGRAMS.to_vec();
+    match dialect {
+        Dialect::Lua51 | Dialect::Default => {}
+        Dialect::Lua52 | Dialect::LuaJit => {
+            programs.extend_from_slice(GOTO_PROGRAMS);
+        }
+        Dialect::Lua53 => {
+            programs.extend_from_slice(GOTO_PROGRAMS);
+            programs.extend_from_slice(INTEGER_FLOAT_PROGRAMS);
+        }
+        Dialect::Lua54 => {
+            programs.extend_from_slice(GOTO_PROGRAMS);
+            programs.extend_from_slice(INTEGER_FLOAT_PROGRAMS);
+            programs.extend_from_slice(LUA54_PROGRAMS);
+        }
+        Dialect::Luau => {
+            programs.extend_from_slice(LUAU_PROGRAMS);
+        }
+    }
+    programs
+}
+
+/// A matcher for the remove-call-matches matrix entry. It removes direct
+/// global `assert` calls; the common corpus contains one such statement.
+struct RemoveAssert;
+
+impl CallMatcher for RemoveAssert {
+    fn matches(&self, call: &FunctionCall, model: &SemanticModel) -> bool {
+        let Prefix::Identifier(identifier) = call.get_prefix() else {
+            return false;
+        };
+        canonicalize::identifier_resolves_to_global(model, identifier, "assert")
+    }
+
+    fn compute_result(
+        &self,
+        _call: &FunctionCall,
+        _reserved: &HashMap<&'static str, String>,
+    ) -> Option<Expression> {
+        None
+    }
+}
 
 /// A pass whose output must be structurally equivalent to the input.
 macro_rules! check_equivalent_pass {
@@ -111,6 +203,51 @@ fn assert_output_valid(pass: &str, code: &str, block: &Block) {
     });
 }
 
+fn parse_with_dialect(code: &str, dialect: Dialect) -> Block {
+    Parser::default()
+        .dialect(dialect)
+        .parse(code)
+        .unwrap_or_else(|error| panic!("failed to parse `{code}` as {dialect:?}: {error}"))
+}
+
+fn analyze_with_dialect(block: &Block, dialect: Dialect) -> SemanticModel {
+    SemanticAnalyzer::new()
+        .with_dialect(dialect)
+        .analyze(block)
+        .unwrap_or_else(|error| panic!("failed to analyze as {dialect:?}: {error}"))
+}
+
+fn assert_output_valid_with_dialect(pass: &str, code: &str, block: &Block, dialect: Dialect) {
+    let output = render(block);
+    let reparsed = Parser::default()
+        .dialect(dialect)
+        .parse(&output)
+        .unwrap_or_else(|error| {
+            panic!("`{pass}` output of `{code}` does not parse as {dialect:?}: {error}\n{output}")
+        });
+    let model = analyze_with_dialect(&reparsed, dialect);
+    let cfg = build_chunk(&reparsed, &model).unwrap_or_else(|error| {
+        panic!("`{pass}` output of `{code}` does not lower as {dialect:?}: {error}\n{output}")
+    });
+    cfg.verify_invariants().unwrap_or_else(|error| {
+        panic!("`{pass}` output of `{code}` has an invalid CFG as {dialect:?}: {error:?}\n{output}")
+    });
+}
+
+fn check_structural_pass_in_dialect<T: Outcome, F>(
+    name: &str,
+    dialect: Dialect,
+    code: &str,
+    pass: F,
+) where
+    F: FnOnce(&mut Block, &SemanticModel) -> T,
+{
+    let mut block = parse_with_dialect(code, dialect);
+    let model = analyze_with_dialect(&block, dialect);
+    ensure_ok(pass(&mut block, &model), name, code);
+    assert_output_valid_with_dialect(name, code, &block, dialect);
+}
+
 fn ensure_ok<T: Outcome>(result: T, pass: &str, code: &str) {
     result.ensure_ok(pass, code);
 }
@@ -155,57 +292,218 @@ fn trivia_only_passes_preserve_the_tree() {
 
 #[test]
 fn canonicalize_passes_produce_valid_output() {
-    for code in PROGRAMS {
-        check_structural_pass!(
-            "convert_index_to_field",
-            code,
-            |block: &mut Block, model| { canonicalize::convert_index_to_field(block, model) }
-        );
-        check_structural_pass!(
-            "remove_nil_declarations",
-            code,
-            |block: &mut Block, model| { canonicalize::remove_nil_declarations(block, model) }
-        );
-        check_structural_pass!("remove_empty_do", code, |block: &mut Block, model| {
-            canonicalize::remove_empty_do(block, model)
-        });
-        check_structural_pass!("remove_call_parens", code, |block: &mut Block, model| {
-            canonicalize::remove_call_parens(block, model)
-        });
-        check_structural_pass!("compute_expression", code, |block: &mut Block, model| {
-            canonicalize::compute_expression(block, model)
-        });
-        check_structural_pass!("remove_assertions", code, |block: &mut Block, model| {
-            canonicalize::remove_assertions(block, model)
-        });
-        check_structural_pass!(
-            "remove_debug_profiling",
-            code,
-            |block: &mut Block, model| { canonicalize::remove_debug_profiling(block, model) }
-        );
-        check_structural_pass!(
-            "remove_unused_variables",
-            code,
-            |block: &mut Block, model| { canonicalize::remove_unused_variables(block, model) }
-        );
-        check_structural_pass!("remove_unused_labels", code, |block: &mut Block, model| {
-            canonicalize::remove_unused_labels(block, model)
-        });
-        check_structural_pass!("remove_dead_stores", code, |block: &mut Block, model| {
-            canonicalize::remove_dead_stores(block, model)
-        });
-        check_structural_pass!(
-            "remove_unreachable_code",
-            code,
-            |block: &mut Block, model| { canonicalize::remove_unreachable_code(block, model) }
-        );
-        check_structural_pass!("group_local", code, |block: &mut Block, model| {
-            canonicalize::group_local(block, model)
-        });
-        check_structural_pass!("hoist_loop_invariants", code, |block: &mut Block, model| {
-            canonicalize::hoist_loop_invariants(block, model)
-        });
+    for dialect in ALL_DIALECTS {
+        for code in dialect_programs(dialect) {
+            check_structural_pass_in_dialect(
+                "convert_index_to_field",
+                dialect,
+                code,
+                |block, model| canonicalize::convert_index_to_field(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "convert_square_root_call",
+                dialect,
+                code,
+                |block, model| canonicalize::convert_square_root_call(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "remove_nil_declarations",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_nil_declarations(block, model),
+            );
+            check_structural_pass_in_dialect("remove_empty_do", dialect, code, |block, model| {
+                canonicalize::remove_empty_do(block, model)
+            });
+            check_structural_pass_in_dialect(
+                "remove_call_parens",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_call_parens(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "compute_expression",
+                dialect,
+                code,
+                |block, model| canonicalize::compute_expression(block, model),
+            );
+            check_structural_pass_in_dialect("remove_assertions", dialect, code, |block, model| {
+                canonicalize::remove_assertions(block, model)
+            });
+            check_structural_pass_in_dialect(
+                "remove_debug_profiling",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_debug_profiling(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "remove_unused_variables",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_unused_variables(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "remove_unused_labels",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_unused_labels(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "remove_dead_stores",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_dead_stores(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "remove_dead_table_stores",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_dead_table_stores(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "remove_unreachable_code",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_unreachable_code(block, model),
+            );
+            check_structural_pass_in_dialect("group_local", dialect, code, |block, model| {
+                canonicalize::group_local(block, model)
+            });
+            check_structural_pass_in_dialect(
+                "hoist_loop_invariants",
+                dialect,
+                code,
+                |block, model| canonicalize::hoist_loop_invariants(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "inline_local_functions",
+                dialect,
+                code,
+                |block, model| canonicalize::inline_local_functions(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "propagate_constants",
+                dialect,
+                code,
+                |block, model| canonicalize::propagate_constants(block, model),
+            );
+            check_structural_pass_in_dialect(
+                "remove_call_matches",
+                dialect,
+                code,
+                |block, model| canonicalize::remove_call_matches(block, model, &RemoveAssert),
+            );
+        }
     }
+}
+
+fn prepare_dialect(code: &str, dialect: Dialect) -> (Block, SemanticModel) {
+    let block = parse_with_dialect(code, dialect);
+    let model = analyze_with_dialect(&block, dialect);
+    (block, model)
+}
+
+#[test]
+fn canonicalize_passes_make_observed_progress() {
+    for dialect in ALL_DIALECTS {
+        let (mut block, model) = prepare_dialect(
+            "local function bump(value)\n    return value + 1\nend\nreturn bump(1)",
+            dialect,
+        );
+        let inlined = canonicalize::inline_local_functions(&mut block, &model)
+            .expect("inlining a local function must succeed");
+        assert!(inlined > 0, "{dialect:?}: no function was inlined");
+        let output = render(&block);
+        assert!(
+            !output.contains("return bump(1)"),
+            "{dialect:?}: inline did not replace the call:\n{output}"
+        );
+
+        let (mut block, model) = prepare_dialect("local value = 1\nreturn value + 1", dialect);
+        let replaced = canonicalize::propagate_constants(&mut block, &model)
+            .expect("constant propagation must succeed");
+        assert!(replaced > 0, "{dialect:?}: no constant was propagated");
+        let output = render(&block);
+        assert!(
+            !output.contains("value + 1"),
+            "{dialect:?}: constant propagation did not replace the read:\n{output}"
+        );
+    }
+
+    for dialect in [Dialect::Lua53, Dialect::Lua54] {
+        let (mut block, model) = prepare_dialect(
+            "local integer = 1\nlocal float_value = 1.0\nreturn integer + 1, float_value + 1",
+            dialect,
+        );
+        let replaced = canonicalize::propagate_constants(&mut block, &model)
+            .expect("integer/float propagation must succeed");
+        assert!(
+            replaced > 0,
+            "{dialect:?}: no integer/float constant was propagated"
+        );
+        let output = render(&block);
+        assert!(
+            !output.contains("integer + 1") && !output.contains("float_value + 1"),
+            "{dialect:?}: integer/float reads were not propagated:\n{output}"
+        );
+        assert!(
+            output.contains("1 + 1") && output.contains("1.0 + 1"),
+            "{dialect:?}: integer and float literals must keep their subtypes:\n{output}"
+        );
+    }
+
+    let (mut block, model) = prepare_dialect("assert(true)\nreturn 0", Dialect::Default);
+    let removed = canonicalize::remove_call_matches(&mut block, &model, &RemoveAssert);
+    assert_eq!(removed, 1, "remove_call_matches did not match assert");
+    let output = render(&block);
+    assert!(
+        !output.contains("assert"),
+        "remove_call_matches left the call:\n{output}"
+    );
+
+    let (mut block, model) =
+        prepare_dialect("local t = {}\nt.dead = 1\nreturn 0", Dialect::Default);
+    let removed = canonicalize::remove_dead_table_stores(&mut block, &model);
+    assert_eq!(removed, 1, "remove_dead_table_stores did not match");
+    let output = render(&block);
+    assert!(
+        !output.contains("t.dead"),
+        "remove_dead_table_stores left the store:\n{output}"
+    );
+
+    let (mut block, model) = prepare_dialect("return math.sqrt(4)", Dialect::Default);
+    canonicalize::convert_square_root_call(&mut block, &model);
+    let output = render(&block);
+    assert!(
+        !output.contains("math.sqrt"),
+        "convert_square_root_call left the call:\n{output}"
+    );
+}
+
+#[test]
+fn typed_canonicalize_passes_fail_fast_on_malformed_state() {
+    let block = parse("local function f()\n    return 1\nend\nreturn f()");
+    let model = analyze(&block);
+    let other = parse("return 0");
+    let other_model = analyze(&other);
+
+    let mut malformed = block.clone();
+    let error = canonicalize::inline_local_functions(&mut malformed, &other_model)
+        .expect_err("a foreign model must be rejected");
+    assert!(
+        matches!(error, InlineError::Scope(_)),
+        "unexpected inline error: {error:?}"
+    );
+
+    let break_block = parse("break");
+    let break_model = analyze(&break_block);
+    let mut break_block = break_block;
+    let error = canonicalize::propagate_constants(&mut break_block, &break_model)
+        .expect_err("break outside a loop must fail");
+    assert!(
+        matches!(error, PropagateConstantsError::Cfg(_)),
+        "unexpected propagation error: {error:?}"
+    );
 }
 
 #[test]

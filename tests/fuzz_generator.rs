@@ -7,7 +7,6 @@ use r4::{
         Type, TypeCastExpression, UnaryExpression,
     },
 };
-use std::time::Duration;
 
 mod ast_fuzzer;
 mod utils;
@@ -76,8 +75,8 @@ macro_rules! fuzz_test_expression {
 }
 
 macro_rules! fuzz_test_block {
-    ($budget:expr, $generator:expr) => {
-        let block = AstFuzzer::new($budget).fuzz_block();
+    ($budget:expr, $generator:expr, $seed:expr) => {
+        let block = AstFuzzer::with_seed($budget, $seed).fuzz_block();
 
         let mut generator = $generator;
         generator.write_block(&block);
@@ -127,15 +126,15 @@ macro_rules! fuzz_test_block {
     };
 }
 
-fn run_for_minimum_time<F>(func: F)
-where
-    F: Fn() + Send + 'static,
-{
-    let millis = option_env!("FUZZ_DURATION_MILLISECONDS")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(1500);
+const FUZZ_SEED: u64 = 0xC0FF_EE00_D15E_A5E5;
+const FUZZ_ITERATIONS: usize = 32;
 
-    let duration = Duration::from_millis(millis);
+fn run_fuzz_iterations<F>(label: &'static str, func: F)
+where
+    F: FnMut(u64) + Send + 'static,
+{
+    let base = ast_fuzzer::seed::suite_seed(FUZZ_SEED, label);
+    let iterations = ast_fuzzer::seed::iterations(FUZZ_ITERATIONS);
 
     // The fuzzer builds and compares recursively shaped trees whose depth grows
     // with the block budget. A dedicated stack keeps the large-block cases from
@@ -143,7 +142,12 @@ where
     std::thread::Builder::new()
         .name("fuzz-generator".to_owned())
         .stack_size(64 * 1024 * 1024)
-        .spawn(move || utils::run_for_minimum_time(duration, func))
+        .spawn(move || {
+            let mut func = func;
+            for iteration in 0..iterations {
+                func(ast_fuzzer::seed::iteration_seed(base, iteration));
+            }
+        })
         .expect("the fuzz thread must start")
         .join()
         .expect("the fuzz thread must not panic");
@@ -266,43 +270,50 @@ macro_rules! generate_fuzz_tests {
 
                 #[test]
                 fn fuzz_single_statement() {
-                    run_for_minimum_time(|| {
-                        fuzz_test_block!(FuzzBudget::new(1, 5), generator());
+                    run_fuzz_iterations(concat!(stringify!($name), "/single_statement"), |seed| {
+                        fuzz_test_block!(FuzzBudget::new(1, 5), generator(), seed);
                     });
                 }
 
                 #[test]
                 fn fuzz_single_statement_with_types() {
-                    run_for_minimum_time(|| {
-                        fuzz_test_block!(FuzzBudget::new(1, 5).with_types(5), generator());
-                    });
+                    run_fuzz_iterations(
+                        concat!(stringify!($name), "/single_statement_with_types"),
+                        |seed| {
+                            fuzz_test_block!(
+                                FuzzBudget::new(1, 5).with_types(5),
+                                generator(),
+                                seed
+                            );
+                        },
+                    );
                 }
 
                 #[test]
                 fn fuzz_tiny_block() {
-                    run_for_minimum_time(|| {
-                        fuzz_test_block!(FuzzBudget::new(2, 8), generator());
+                    run_fuzz_iterations(concat!(stringify!($name), "/tiny_block"), |seed| {
+                        fuzz_test_block!(FuzzBudget::new(2, 8), generator(), seed);
                     });
                 }
 
                 #[test]
                 fn fuzz_small_block() {
-                    run_for_minimum_time(|| {
-                        fuzz_test_block!(FuzzBudget::new(20, 40), generator());
+                    run_fuzz_iterations(concat!(stringify!($name), "/small_block"), |seed| {
+                        fuzz_test_block!(FuzzBudget::new(20, 40), generator(), seed);
                     });
                 }
 
                 #[test]
                 fn fuzz_medium_block() {
-                    run_for_minimum_time(|| {
-                        fuzz_test_block!(FuzzBudget::new(100, 200), generator());
+                    run_fuzz_iterations(concat!(stringify!($name), "/medium_block"), |seed| {
+                        fuzz_test_block!(FuzzBudget::new(100, 200), generator(), seed);
                     });
                 }
 
                 #[test]
                 fn fuzz_large_block() {
-                    run_for_minimum_time(|| {
-                        fuzz_test_block!(FuzzBudget::new(200, 200), generator());
+                    run_fuzz_iterations(concat!(stringify!($name), "/large_block"), |seed| {
+                        fuzz_test_block!(FuzzBudget::new(200, 200), generator(), seed);
                     });
                 }
 
@@ -316,10 +327,14 @@ generate_fuzz_tests!(
     dense_generator(DenseLuaGenerator::new(80)) => {
         #[test]
         fn fuzz_column_span() {
-            super::run_for_minimum_time(|| {
+            super::run_fuzz_iterations("dense_generator/column_span", |seed| {
                 for i in 0..80 {
                     let generator = DenseLuaGenerator::new(i);
-                    fuzz_test_block!(FuzzBudget::new(20, 40), generator);
+                    fuzz_test_block!(
+                        FuzzBudget::new(20, 40),
+                        generator,
+                        seed.wrapping_add(i as u64)
+                    );
                 }
             });
         }
@@ -328,10 +343,14 @@ generate_fuzz_tests!(
     readable_generator(ReadableLuaGenerator::new(80)) => {
         #[test]
         fn fuzz_column_span() {
-            super::run_for_minimum_time(|| {
+            super::run_fuzz_iterations("readable_generator/column_span", |seed| {
                 for i in 0..80 {
                     let generator = ReadableLuaGenerator::new(i);
-                    fuzz_test_block!(FuzzBudget::new(20, 40), generator);
+                    fuzz_test_block!(
+                        FuzzBudget::new(20, 40),
+                        generator,
+                        seed.wrapping_add(i as u64)
+                    );
                 }
             });
         }

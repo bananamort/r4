@@ -20,6 +20,8 @@ use r4::rules::{desugar_to_lua51, DesugarError};
 use r4::{Dialect, DialectSupportError, Parser};
 
 const ITERATIONS: usize = 250;
+const ROUNDTRIP_SEED: u64 = 0x51ED_270B_9D31_1A55;
+const LOWERING_SEED: u64 = 0x0DDB_1A5E_5BAD_5EED;
 
 /// Renders `block` with each generator, checks `parse` accepts the output, and
 /// checks that rendering the re-parsed block reproduces the same text.
@@ -66,8 +68,13 @@ fn generated(block: &Block) -> Vec<(&'static str, String)> {
 
 #[test]
 fn fuzzed_luau_blocks_generate_idempotently() {
-    for iteration in 0..ITERATIONS {
-        let block = AstFuzzer::new(FuzzBudget::new(3, 6).with_types(2)).fuzz_block();
+    let base = ast_fuzzer::seed::suite_seed(ROUNDTRIP_SEED, "dialect_roundtrip");
+    for iteration in 0..ast_fuzzer::seed::iterations(ITERATIONS) {
+        let block = AstFuzzer::with_seed(
+            FuzzBudget::new(3, 6).with_types(2),
+            ast_fuzzer::seed::iteration_seed(base, iteration),
+        )
+        .fuzz_block();
         assert_stable(iteration, "luau", &block, |output| {
             Parser::default().luau().parse(output)
         });
@@ -77,9 +84,14 @@ fn fuzzed_luau_blocks_generate_idempotently() {
 #[test]
 fn fuzzed_luau_blocks_lower_to_reparseable_lua51() {
     let mut lowered_count = 0;
+    let base = ast_fuzzer::seed::suite_seed(LOWERING_SEED, "dialect_lowering");
 
-    for iteration in 0..ITERATIONS {
-        let block = AstFuzzer::new(FuzzBudget::new(3, 6).with_types(2)).fuzz_block();
+    for iteration in 0..ast_fuzzer::seed::iterations(ITERATIONS) {
+        let block = AstFuzzer::with_seed(
+            FuzzBudget::new(3, 6).with_types(2),
+            ast_fuzzer::seed::iteration_seed(base, iteration),
+        )
+        .fuzz_block();
 
         let mut lowered = block.clone();
         match desugar_to_lua51(&mut lowered) {
@@ -128,5 +140,34 @@ fn fuzzed_luau_blocks_lower_to_reparseable_lua51() {
     assert!(
         lowered_count > 0,
         "no fuzzed block was lowered; the test would be vacuous"
+    );
+}
+
+#[test]
+fn seeded_fuzz_blocks_are_reproducible_and_diverse() {
+    let render = |seed: u64| {
+        let block = AstFuzzer::with_seed(FuzzBudget::new(3, 6).with_types(2), seed).fuzz_block();
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(&block);
+        generator.into_string()
+    };
+
+    let seed = ast_fuzzer::seed::iteration_seed(
+        ast_fuzzer::seed::suite_seed(ROUNDTRIP_SEED, "reproducibility"),
+        0,
+    );
+    assert_eq!(render(seed), render(seed), "the same seed must reproduce");
+
+    let outputs: std::collections::HashSet<String> = (0..8)
+        .map(|iteration| {
+            render(ast_fuzzer::seed::iteration_seed(
+                ast_fuzzer::seed::suite_seed(ROUNDTRIP_SEED, "reproducibility"),
+                iteration,
+            ))
+        })
+        .collect();
+    assert!(
+        outputs.len() > 1,
+        "deterministic fuzz seeds must still produce diverse blocks"
     );
 }
