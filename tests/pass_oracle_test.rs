@@ -440,6 +440,48 @@ fn canonicalize_passes_make_observed_progress() {
         );
     }
 
+    for dialect in ALL_DIALECTS {
+        let (mut block, model) = prepare_dialect(
+            "local choose = 1\nlocal f\nif choose == 1 then\n    f = function(x) return x + 1 end\nelse\n    f = function(x) return x + 1 end\nend\nreturn f(1)",
+            dialect,
+        );
+        let inlined = canonicalize::inline_local_functions(&mut block, &model)
+            .expect("conditional function inlining must succeed");
+        assert!(
+            inlined > 0,
+            "{dialect:?}: conditional function was not inlined"
+        );
+        assert!(
+            !render(&block).contains("return f(1)"),
+            "{dialect:?}: conditional function call survived"
+        );
+
+        let (mut block, model) = prepare_dialect(
+            "local function argument()\n    return 1\nend\nreturn ({ m = function(self, value) return value end }):m(argument())",
+            dialect,
+        );
+        let inlined = canonicalize::inline_local_functions(&mut block, &model)
+            .expect("method-call rewriting must succeed");
+        assert!(inlined > 0, "{dialect:?}: method argument was not inlined");
+        assert!(
+            !render(&block).contains("argument()"),
+            "{dialect:?}: method argument call survived"
+        );
+
+        let (mut block, model) = prepare_dialect(
+            "local function keep(n)\n    return n < 1\nend\nlocal n = 0\nwhile keep(n) do\n    n = n + 1\nend\nrepeat\n    n = n - 1\nuntil keep(n) or n <= 0\nreturn n",
+            dialect,
+        );
+        let inlined = canonicalize::inline_local_functions(&mut block, &model)
+            .expect("loop-condition inlining must succeed");
+        assert!(inlined > 0, "{dialect:?}: loop conditions were not inlined");
+        let output = render(&block);
+        assert!(
+            !output.contains("while keep(") && !output.contains("until keep("),
+            "{dialect:?}: loop condition calls survived:\n{output}"
+        );
+    }
+
     for dialect in [Dialect::Lua53, Dialect::Lua54] {
         let (mut block, model) = prepare_dialect(
             "local integer = 1\nlocal float_value = 1.0\nprint(integer + 1, float_value + 1)\nreturn 0",
