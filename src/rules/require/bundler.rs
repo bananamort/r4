@@ -16,8 +16,8 @@ use std::mem;
 use crate::modules::{ModuleProvider, ModuleResolver, ResolveError, ResolvedModules};
 use crate::nodes::{
     AssignStatement, Block, Expression, FunctionAssignment, FunctionCall, FunctionExpression,
-    IfStatement, IndexExpression, Prefix, ReturnStatement, Statement, StringExpression, Type,
-    TypeField, TypeName, TypedIdentifier, Variable, VariableAssignment,
+    Identifier, IfStatement, IndexExpression, Prefix, ReturnStatement, Statement,
+    StringExpression, Type, TypeField, TypeName, TypedIdentifier, Variable, VariableAssignment,
 };
 use crate::parser::ParserError;
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};

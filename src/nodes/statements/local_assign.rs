@@ -361,15 +361,19 @@ impl VariableAssignment {
     /// Returns a mutable reference to the last token for this statement,
     /// creating it if missing.
     pub fn mutate_last_token(&mut self) -> &mut Token {
+        if self.values.is_empty() && self.variables.is_empty() {
+            // A bare `local` has no variable or value; its keyword is its only
+            // token, so never panic on an otherwise representable empty
+            // statement.
+            return self.mutate_first_token();
+        }
         if let Some(last_value) = self.values.last_mut() {
             return last_value.mutate_last_token();
         }
-        if let Some(last_variable) = self.variables.last_mut() {
-            return last_variable.mutate_or_insert_token();
-        }
-        // A bare `local` has no variable or value; its keyword is its only
-        // token, so never panic on an otherwise representable empty statement.
-        self.mutate_first_token()
+        self.variables
+            .last_mut()
+            .expect("a non-empty local assign has a variable")
+            .mutate_or_insert_token()
     }
 
     super::impl_token_fns!(iter = [tokens] children = [variables]);

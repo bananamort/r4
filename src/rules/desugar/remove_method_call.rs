@@ -85,7 +85,8 @@ pub fn remove_method_call(block: &mut Block, _model: &SemanticModel) {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::rules::test_support::{analyze, generate};
+    use crate::generator::LuaGenerator;
+    use crate::rules::test_support::{analyze, analyze_luau_with_tokens, generate};
 
     #[test]
     fn rewrites_method_calls_as_function_calls() {

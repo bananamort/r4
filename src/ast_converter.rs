@@ -424,7 +424,7 @@ impl<'a> AstConverter<'a> {
                             let next_literal_position =
                                 self.convert_token_position(next_literal)?;
 
-                            let closing_brace = Token::new_with_line(
+                            let mut closing_brace = Token::new_with_line(
                                 next_literal_position.0,
                                 next_literal_position.0.saturating_add(1),
                                 next_literal_position.2,
