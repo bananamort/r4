@@ -1927,10 +1927,7 @@ fn token_conversion_covers_typed_and_attribute_forms() {
     for (code, dialect) in [
         ("const function f() end\nreturn f", Dialect::Luau),
         ("local value: &string = input\nreturn value", Dialect::Luau),
-        (
-            "for i: number = 1, 10, 2 do end\nreturn 0",
-            Dialect::Luau,
-        ),
+        ("for i: number = 1, 10, 2 do end\nreturn 0", Dialect::Luau),
         ("for key: string in input do end\nreturn 0", Dialect::Luau),
         (
             "function module.field<A>(value: A): A\n    return value\nend\nreturn module",
@@ -1948,9 +1945,12 @@ fn token_conversion_covers_typed_and_attribute_forms() {
         ),
         ("return f\"text\", f{ 1 }, f[[long]]", Dialect::Luau),
         ("return `first { { value = 1 } } last`", Dialect::Luau),
-        ("return value :: number :: string", Dialect::Luau),
+        ("return (value :: number) :: string", Dialect::Luau),
         ("return object:method<<T, U>>(1)", Dialect::Luau),
-        ("local a <const>, b <close> = x, y\nreturn a, b", Dialect::Lua54),
+        (
+            "local a <const>, b <close> = x, y\nreturn a, b",
+            Dialect::Lua54,
+        ),
     ] {
         let block = parse_tokens(code, dialect);
         assert_generates(&block, code, dialect);
