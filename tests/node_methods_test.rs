@@ -1394,7 +1394,7 @@ fn if_and_loop_statement_missing_methods() {
 #[test]
 fn array_and_pack_methods() {
     use r4::nodes::{
-        ArrayType, ArrayTypeTokens, TablePropertyModifier, Token, TypePack, TypePackTokens,
+        ArrayType, ArrayTypeTokens, TablePropertyModifier, Token, TypePack,
     };
 
     let mut array = ArrayType::new(number("number")).with_access(TablePropertyModifier::Read);
@@ -1432,19 +1432,21 @@ fn array_and_pack_methods() {
 fn string_byte_conversions_and_invalid_long_brackets() {
     use r4::nodes::StringExpression;
 
+    assert_eq!(StringExpression::from_value(*b"ab").get_value(), b"ab");
+    let borrowed_slice: &[u8] = b"cd";
     assert_eq!(
-        StringExpression::from_value([b'a', b'b']).get_value(),
-        b"ab"
-    );
-    assert_eq!(
-        StringExpression::from_value(&[b'c', b'd']).get_value(),
+        StringExpression::from_value(borrowed_slice).get_value(),
         b"cd"
     );
     assert_eq!(
         StringExpression::from_value(vec![b'e', b'f']).get_value(),
         b"ef"
     );
-    assert_eq!(StringExpression::from_value(&b"gh"[..]).get_value(), b"gh");
+    let borrowed_array: &[u8; 2] = b"gh";
+    assert_eq!(
+        StringExpression::from_value(borrowed_array).get_value(),
+        b"gh"
+    );
     assert!(StringExpression::new("[").is_err());
     assert!(StringExpression::new("[[").is_err());
 }

@@ -3,7 +3,8 @@
 use r4::nodes::{
     BinaryExpression, BinaryOperator, DecimalNumber, ElseIfExpressionBranch, Expression,
     IfExpression, InterpolatedStringExpression, InterpolationSegment, ParentheseExpression,
-    StringSegment, TypeCastExpression, TypeName, UnaryExpression, UnaryOperator, ValueSegment,
+    StringExpression, StringSegment, TypeCastExpression, TypeName, UnaryExpression, UnaryOperator,
+    ValueSegment,
 };
 use r4::process::{Evaluator, LuaValue};
 
@@ -13,6 +14,10 @@ fn integer(value: i64) -> Expression {
 
 fn binary(operator: BinaryOperator, left: Expression, right: Expression) -> Expression {
     Expression::from(BinaryExpression::new(operator, left, right))
+}
+
+fn string(value: &str) -> Expression {
+    StringExpression::from_value(value).into()
 }
 
 #[test]
@@ -82,26 +87,26 @@ fn comparisons_cover_exact_integer_float_edges_and_strings() {
         ),
         (
             BinaryOperator::Equal,
-            Expression::from("left"),
-            Expression::from("left"),
+            string("left"),
+            string("left"),
             LuaValue::True,
         ),
         (
             BinaryOperator::NotEqual,
-            Expression::from("left"),
-            Expression::from("right"),
+            string("left"),
+            string("right"),
             LuaValue::True,
         ),
         (
             BinaryOperator::LowerThan,
-            Expression::from("a"),
-            Expression::from("b"),
+            string("a"),
+            string("b"),
             LuaValue::True,
         ),
         (
             BinaryOperator::LowerOrEqualThan,
-            Expression::from("b"),
-            Expression::from("a"),
+            string("b"),
+            string("a"),
             LuaValue::False,
         ),
     ] {
@@ -158,7 +163,9 @@ fn if_expressions_and_interpolated_strings_use_the_lookup() {
 #[test]
 fn cannot_raise_traverses_parentheses_casts_and_operators() {
     let evaluator = Evaluator::default();
-    let parenthesized = Expression::Parenthese(ParentheseExpression::new(Expression::from(1.0)));
+    let parenthesized = Expression::Parenthese(Box::new(ParentheseExpression::new(
+        Expression::from(1.0),
+    )));
     assert!(evaluator.cannot_raise(&parenthesized));
 
     let cast = Expression::TypeCast(TypeCastExpression::new(
@@ -201,15 +208,15 @@ fn lua_values_convert_to_expressions_and_lua_number_strings() {
 
     assert_eq!(
         LuaValue::from(vec![b'a', b'b']).to_expression(),
-        Some(Expression::from("ab"))
+        Some(string("ab"))
     );
     assert_eq!(
         LuaValue::from(&b"cd"[..]).to_expression(),
-        Some(Expression::from("cd"))
+        Some(string("cd"))
     );
     assert_eq!(
         LuaValue::from(b"ef").to_expression(),
-        Some(Expression::from("ef"))
+        Some(string("ef"))
     );
 
     for (value, expected) in [
