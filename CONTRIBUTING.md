@@ -121,16 +121,18 @@ cargo test --test cfg_test
 
 ### AST fuzzer
 
-The property-based AST fuzzer generates random Lua/Luau ASTs, renders them with each generator and checks that the produced code parses back to the same AST. It runs in release-like iterations for a bounded amount of time:
+The property-based AST fuzzer generates random Lua/Luau ASTs, renders them with each generator and checks that the produced code parses back to the same AST. It uses deterministic per-suite and per-iteration seeds, so every run is reproducible:
 
 ```sh
 cargo test --test fuzz_generator
+cargo test --test dialect_fuzz_roundtrip_test
 ```
 
-By default each fuzz test runs for 1500 milliseconds. Set `FUZZ_DURATION_MILLISECONDS` to change the duration (a higher value explores more programs):
+Each generator test runs 32 fixed iterations by default; the dialect round-trip suite runs 250. Set `R4_FUZZ_ITERATIONS` to change the count and `R4_FUZZ_SEED` to override the base seed for local reproduction. Invalid overrides fail loudly:
 
 ```sh
-FUZZ_DURATION_MILLISECONDS=10000 cargo test --test fuzz_generator
+R4_FUZZ_SEED=42 R4_FUZZ_ITERATIONS=256 cargo test --test fuzz_generator
+R4_FUZZ_SEED=42 cargo test --test dialect_fuzz_roundtrip_test
 ```
 
 ### Regression tests

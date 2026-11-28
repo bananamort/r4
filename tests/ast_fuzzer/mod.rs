@@ -2,10 +2,10 @@ mod budget;
 pub mod combination;
 mod fuzzer_work;
 mod random;
+pub mod seed;
 
 pub use budget::FuzzBudget;
 use fuzzer_work::*;
-use rand::seq::SliceRandom;
 use random::RandomAst;
 
 use std::iter::{self, FromIterator};
@@ -33,7 +33,8 @@ pub struct AstFuzzer {
 }
 
 impl AstFuzzer {
-    pub fn new(budget: FuzzBudget) -> Self {
+    /// Creates an AST fuzzer with a deterministic RNG stream.
+    pub fn with_seed(budget: FuzzBudget, seed: u64) -> Self {
         Self {
             budget,
             work_stack: Vec::new(),
@@ -51,7 +52,7 @@ impl AstFuzzer {
             function_return_types: Vec::new(),
             type_packs: Vec::new(),
             type_parameters: Vec::new(),
-            random: RandomAst::default(),
+            random: RandomAst::with_seed(seed),
         }
     }
 
@@ -961,7 +962,7 @@ impl AstFuzzer {
                         table_properties.push(table_indexer_type.into());
                     }
 
-                    table_properties.shuffle(&mut rand::rng());
+                    self.random.shuffle(&mut table_properties);
 
                     for property in table_properties {
                         table_type.push_property(property);
