@@ -4867,6 +4867,30 @@ return i
     }
 
     #[test]
+    fn inlines_parenthesized_and_type_cast_function_values_and_aliases() {
+        for code in [
+            "local f = (function(x) return x end)\nreturn f(1)",
+            "local f = (function(x) return x end)\nlocal g = (f)\nreturn g(1)",
+            "local f = (function(x: number): number return x end) :: (number) -> number\nlocal g = (f :: (number) -> number)\nreturn g(1)",
+        ] {
+            let output = inlined_dialect(code, crate::Dialect::Luau);
+            assert!(!output.contains("g(1)"), "{code}\n{output}");
+            assert!(!output.contains("f(1)"), "{code}\n{output}");
+        }
+    }
+
+    #[test]
+    fn reaching_analysis_skips_field_functions_and_tracks_compound_writes() {
+        let (mut block, model) = analyze(
+            "local t = {}\nfunction t.f() return 1 end\nlocal x = 0\nx += 1\nreturn t.f(), x",
+        );
+        inline_local_functions(&mut block, &model).expect("the analyzed tree has block identities");
+        let output = generate(&block);
+        assert!(output.contains("t.f()"), "{output}");
+        assert!(output.contains("x"), "{output}");
+    }
+
+    #[test]
     fn prefix_expression_conversions_round_trip_every_variant() {
         use crate::nodes::{
             FieldExpression, FunctionCall, Identifier, IndexExpression, ParentheseExpression,
