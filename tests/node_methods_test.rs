@@ -1629,8 +1629,13 @@ fn argument_conversion_and_type_parameter_iterators_are_observable() {
     table_arguments.insert(0, Expression::from(2.0));
     assert!(matches!(table_arguments, Arguments::Tuple(_)));
 
+    let mut string_arguments = Arguments::String(StringExpression::from_value("text"));
     string_arguments.insert(0, Expression::from(0.0));
-    assert!(matches!(string_arguments, Arguments::Tuple(_)));
+    let Arguments::Tuple(tuple) = &string_arguments else {
+        panic!("inserting into a string argument must produce a tuple");
+    };
+    assert_eq!(tuple.len(), 2);
+    assert!(matches!(tuple.iter_values().next(), Some(Expression::Number(_))));
 
     use r4::nodes::{TupleArguments, TupleArgumentsTokens};
     let mut tuple = TupleArguments::default().with_tokens(TupleArgumentsTokens {
