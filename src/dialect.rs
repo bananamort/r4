@@ -704,6 +704,7 @@ mod test {
         let tokens = significant(":");
         assert!(!is_expression_token(&tokens[0], false));
         assert!(is_expression_token(&tokens[0], true));
+        let tokens = significant("1");
         assert!(!is_type_token(&tokens[0]));
 
         let tokens = significant("a");
