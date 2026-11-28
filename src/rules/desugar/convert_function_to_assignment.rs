@@ -188,7 +188,7 @@ mod test {
         crate::generator::LuaGenerator::write_block(&mut generator, &stripped);
         let output = generator.into_string();
         assert!(
-            output.contains("self,x: number"),
+            output.contains("self,x:number"),
             "remove_spaces did not strip the inserted comma space: {output}"
         );
         crate::Parser::default()

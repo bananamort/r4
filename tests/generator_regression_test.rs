@@ -58,9 +58,8 @@ fn nested_function_throwaways_avoid_the_user_binding() {
     for inner in [bare, short_const] {
         let function = FunctionExpression::from_block(Block::from(inner));
         let mut block = Block::default();
-        block.push_statement(
-            VariableAssignment::from_variable("____r4_throwaway").with_value(true),
-        );
+        block
+            .push_statement(VariableAssignment::from_variable("____r4_throwaway").with_value(true));
         block.push_statement(
             VariableAssignment::from_variable("f").with_value(Expression::from(function)),
         );

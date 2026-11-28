@@ -10,8 +10,8 @@ use crate::nodes::{
     FunctionReturnType, FunctionVariadicType, GenericParameters, GenericParametersWithDefaults,
     GenericTypePack, Identifier, IndexExpression, LastStatement, LiteralExpression, LiteralTable,
     NumberExpression, Prefix, ReadOnlyChildren, Statement, StringExpression, StringSegment,
-    StringType, TableExpression, Type, TypeName, TypePack, TypedIdentifier,
-    VariadicArgumentType, VariadicTypePack, Variable,
+    StringType, TableExpression, Type, TypeName, TypePack, TypedIdentifier, Variable,
+    VariadicArgumentType, VariadicTypePack,
 };
 
 const QUOTED_STRING_MAX_LENGTH: usize = 60;
