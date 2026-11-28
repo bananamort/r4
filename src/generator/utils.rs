@@ -6,8 +6,8 @@ use std::{cell::LazyCell, collections::HashSet, convert::TryInto};
 use bstr::ByteSlice;
 
 use crate::nodes::{
-    Block, Expression, FieldExpression, FunctionCall, Identifier, IndexExpression, NumberExpression,
-    Prefix, Statement, StringSegment, TableExpression, TypedIdentifier, Variable,
+    Block, Expression, FieldExpression, FunctionCall, Identifier, IndexExpression,
+    NumberExpression, Prefix, Statement, StringSegment, TableExpression, TypedIdentifier, Variable,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 

@@ -127,9 +127,6 @@ mod test {
         let output = generate(&block);
         let first = output.find("first").expect("the first branch must exist");
         let second = output.find("second").expect("the second branch must exist");
-        assert!(
-            first < second,
-            "elseif branches were reversed: {output}"
-        );
+        assert!(first < second, "elseif branches were reversed: {output}");
     }
 }

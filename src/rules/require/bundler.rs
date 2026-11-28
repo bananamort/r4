@@ -16,8 +16,8 @@ use std::mem;
 use crate::modules::{ModuleProvider, ModuleResolver, ResolveError, ResolvedModules};
 use crate::nodes::{
     AssignStatement, Block, Expression, FunctionAssignment, FunctionCall, FunctionExpression,
-    Identifier, IfStatement, IndexExpression, Prefix, ReturnStatement, Statement,
-    StringExpression, Type, TypeField, TypeName, TypedIdentifier, Variable, VariableAssignment,
+    Identifier, IfStatement, IndexExpression, Prefix, ReturnStatement, Statement, StringExpression,
+    Type, TypeField, TypeName, TypedIdentifier, Variable, VariableAssignment,
 };
 use crate::parser::ParserError;
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
@@ -341,13 +341,7 @@ impl NodeProcessor for TypeValidator<'_> {
             return;
         };
         let name = type_field.get_type_name().get_type_name().get_name();
-        if !self
-            .graph
-            .module(target)
-            .interface
-            .types
-            .contains_key(name)
-        {
+        if !self.graph.module(target).interface.types.contains_key(name) {
             self.error = Some(BundleError::Module(ModuleError::UnknownExport {
                 module: self.graph.module(target).key.clone(),
                 name: name.clone(),
@@ -536,7 +530,10 @@ fn statement_has_local_type_expression(
     model: &crate::semantic::SemanticModel,
 ) -> bool {
     let mut statement = statement.clone();
-    let mut collector = LocalTypeExpressionCollector { model, found: false };
+    let mut collector = LocalTypeExpressionCollector {
+        model,
+        found: false,
+    };
     DefaultVisitor::visit_statement(&mut statement, &mut collector);
     collector.found
 }
@@ -875,14 +872,10 @@ mod test {
 
     #[test]
     fn bundles_namespace_qualified_types() {
-        let (mut block, model) = analyze(
-            "local types = require('./types')\ntype Local = types.Box<number>\nreturn 0",
-        );
+        let (mut block, model) =
+            analyze("local types = require('./types')\ntype Local = types.Box<number>\nreturn 0");
         let mut provider = MemoryModuleProvider::new();
-        provider.insert(
-            "types",
-            "export type Box<T> = { value: T }\nreturn {}",
-        );
+        provider.insert("types", "export type Box<T> = { value: T }\nreturn {}");
 
         let bundled = bundle_modules(&mut block, &model, &provider).expect("bundling must succeed");
         assert_eq!(bundled, 1);

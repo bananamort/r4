@@ -936,6 +936,7 @@ variant_registry!(BundleErrorTag, r4::rules::require::BundleError,
     UnimportedType => r4::rules::require::BundleError::UnimportedType { .. },
     ModuleLoad => r4::rules::require::BundleError::ModuleLoad { .. },
     Module => r4::rules::require::BundleError::Module(_),
+    TypeExpressionCapturesLocal => r4::rules::require::BundleError::TypeExpressionCapturesLocal { .. },
 );
 
 variant_registry!(AliasErrorTag, r4::rules::require::AliasError,
@@ -1165,6 +1166,20 @@ fn module_and_require_errors_are_all_triggered() {
     )
     .expect_err("strict types rejects the module during bundling");
 
+    let mut captured_type = MemoryModuleProvider::new();
+    captured_type.insert(
+        "a",
+        "local value = 1\nexport type Captured = typeof(value)\nreturn {}",
+    );
+    let mut bundle_captured_type_block = luau("return require('./a')");
+    let bundle_captured_type_model = analyze(&bundle_captured_type_block);
+    let bundle_captured_type = bundle_modules(
+        &mut bundle_captured_type_block,
+        &bundle_captured_type_model,
+        &captured_type,
+    )
+    .expect_err("a hoisted typeof(local) is rejected");
+
     let bundle_errors = vec![
         bundle_missing,
         bundle_cycle,
@@ -1175,6 +1190,7 @@ fn module_and_require_errors_are_all_triggered() {
         bundle_load,
         ambiguous,
         bundle_analysis,
+        bundle_captured_type,
     ];
     let produced: BTreeSet<&'static str> = bundle_errors
         .iter()

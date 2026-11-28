@@ -123,11 +123,26 @@ mod test {
         convert_function_to_assignment(&mut block, &model);
 
         let output = generate(&block);
-        assert!(output.contains("@native"), "attributes were dropped: {output}");
-        assert!(output.contains("function<T>"), "generics were dropped: {output}");
-        assert!(output.contains("value: T"), "parameter types were dropped: {output}");
-        assert!(output.contains("...: string"), "variadic type was dropped: {output}");
-        assert!(output.contains("): number"), "return type was dropped: {output}");
+        assert!(
+            output.contains("@native"),
+            "attributes were dropped: {output}"
+        );
+        assert!(
+            output.contains("function<T>"),
+            "generics were dropped: {output}"
+        );
+        assert!(
+            output.contains("value: T"),
+            "parameter types were dropped: {output}"
+        );
+        assert!(
+            output.contains("...: string"),
+            "variadic type was dropped: {output}"
+        );
+        assert!(
+            output.contains("): number"),
+            "return type was dropped: {output}"
+        );
 
         crate::Parser::default()
             .luau()

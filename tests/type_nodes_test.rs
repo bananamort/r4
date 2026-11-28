@@ -1,6 +1,8 @@
 //! Round-trip tests for every Luau type annotation node.
 
-use r4::generator::{DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
+use r4::generator::{
+    DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator,
+};
 use r4::nodes::Block;
 use r4::semantic::SemanticAnalyzer;
 use r4::Parser;

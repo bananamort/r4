@@ -1182,8 +1182,11 @@ mod test {
         let root = TempDirectory::new();
         symlink(&outside_file, root.path().join("escape.lua"))
             .expect("the file symlink must be created");
-        symlink(outside.path().join("nested"), root.path().join("escape-dir"))
-            .expect("the directory symlink must be created");
+        symlink(
+            outside.path().join("nested"),
+            root.path().join("escape-dir"),
+        )
+        .expect("the directory symlink must be created");
         let provider = FileSystemModuleProvider::new(root.path());
 
         assert!(

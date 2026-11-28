@@ -123,9 +123,7 @@ impl FunctionCall {
 
     /// Removes the type instantiation from the method, if any, and returns true if it was present.
     pub fn remove_type_instantiation_from_method(&mut self) -> bool {
-        self.method
-            .as_mut()
-            .and_then(|method| method.types.take())
+        self.method.as_mut().and_then(|method| method.types.take())
             .is_some()
     }
 
@@ -193,9 +191,7 @@ impl FunctionCall {
 
     /// Removes and returns the method's type instantiation, if any.
     pub fn take_method_type_instantiation(&mut self) -> Option<Vec<Type>> {
-        self.method
-            .as_mut()
-            .and_then(|method| method.types.take())
+        self.method.as_mut().and_then(|method| method.types.take())
     }
 
     /// Removes and returns the tokens attached to a method type instantiation.

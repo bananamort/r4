@@ -431,9 +431,8 @@ impl<'a> AstConverter<'a> {
                             );
 
                             for trivia_token in next_literal.leading_trivia() {
-                                closing_brace.push_leading_trivia(
-                                    self.convert_trivia(trivia_token)?,
-                                );
+                                closing_brace
+                                    .push_leading_trivia(self.convert_trivia(trivia_token)?);
                             }
 
                             value_segment.set_tokens(ValueSegmentTokens {

@@ -18,7 +18,10 @@ pub fn base_seed(default: u64) -> u64 {
 }
 
 fn parse_seed(value: &str) -> Result<u64, std::num::ParseIntError> {
-    if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
         u64::from_str_radix(hex, 16)
     } else {
         value.parse::<u64>()

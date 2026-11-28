@@ -32,15 +32,13 @@ fn alias_converter_validation_and_resolution() {
     assert_eq!(nested.resolve("@pkg/extra/x"), Some("b/x".to_owned()));
     assert_eq!(nested.resolve("@pkg/x"), Some("a/x".to_owned()));
 
-    let parent =
-        AliasRequireConverter::new([("@pkg", "../vendor/pkg")]).expect("valid aliases");
+    let parent = AliasRequireConverter::new([("@pkg", "../vendor/pkg")]).expect("valid aliases");
     assert_eq!(
         parent.resolve("@pkg/foo"),
         Some("../vendor/pkg/foo".to_owned())
     );
 
-    let relative = AliasRequireConverter::new([("@pkg", "./vendor/pkg")])
-        .expect("valid aliases");
+    let relative = AliasRequireConverter::new([("@pkg", "./vendor/pkg")]).expect("valid aliases");
     assert_eq!(
         relative.resolve("@pkg/foo"),
         Some("./vendor/pkg/foo".to_owned())

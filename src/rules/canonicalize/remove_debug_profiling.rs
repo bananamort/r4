@@ -57,9 +57,7 @@ pub fn remove_debug_profiling(block: &mut Block, model: &SemanticModel) -> usize
     if model.dialect() != Dialect::Luau {
         return 0;
     }
-    if model.global_environment_is_open()
-        || !model.global_table_is_stable(DEBUG_LIBRARY_NAME)
-    {
+    if model.global_environment_is_open() || !model.global_table_is_stable(DEBUG_LIBRARY_NAME) {
         // A loaded chunk or an environment change can replace `debug`, and a
         // named write to the library can replace the profiling function itself.
         return 0;

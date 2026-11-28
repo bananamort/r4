@@ -720,7 +720,9 @@ mod test {
             LinePosition::new(2, 11),
         ));
 
-        let rendered = formatter.render(&diagnostic).expect("the end fits line two");
+        let rendered = formatter
+            .render(&diagnostic)
+            .expect("the end fits line two");
         assert!(rendered.contains('^'), "unexpected: {rendered}");
     }
 

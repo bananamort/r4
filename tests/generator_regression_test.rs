@@ -1,6 +1,8 @@
 //! Boundary regression tests for code generation.
 
-use r4::generator::{DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
+use r4::generator::{
+    DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator,
+};
 use r4::nodes::VariableAssignment;
 use r4::Parser;
 
@@ -13,7 +15,10 @@ fn dense_wrapping_preserves_multi_byte_prefixes() {
     generator.write_block(&block);
     let output = generator.into_string();
 
-    assert!(output.contains('α'), "the multi-byte prefix was corrupted: {output}");
+    assert!(
+        output.contains('α'),
+        "the multi-byte prefix was corrupted: {output}"
+    );
     Parser::default()
         .parse_analyzed(&output)
         .unwrap_or_else(|error| panic!("wrapped output does not analyze: {error}\n{output}"));
@@ -22,9 +27,7 @@ fn dense_wrapping_preserves_multi_byte_prefixes() {
 #[test]
 fn bare_local_throwaway_does_not_shadow_a_user_binding() {
     let mut block = Parser::default()
-        .parse(
-            "local ____darklua_throwaway_var = 1\nreturn ____darklua_throwaway_var",
-        )
+        .parse("local ____darklua_throwaway_var = 1\nreturn ____darklua_throwaway_var")
         .expect("the program must parse");
     block.push_statement(VariableAssignment::new(Vec::new(), Vec::new()));
 

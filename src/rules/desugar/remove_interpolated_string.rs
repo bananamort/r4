@@ -340,28 +340,26 @@ mod test {
         insta::assert_snapshot!(
             generate(&block).trim(),
             @"local function none() end
-return tostring((none()))"
+        return tostring((none()))"
         );
     }
 
     #[test]
     fn adjusts_zero_return_segments_in_a_format_string() {
-        let (mut block, model) =
-            analyze("local function none() end\nreturn `x{none()}y`");
+        let (mut block, model) = analyze("local function none() end\nreturn `x{none()}y`");
 
         remove_interpolated_string(&mut block, &model).expect("the libraries are stable");
 
         insta::assert_snapshot!(
             generate(&block).trim(),
             @"local function none() end
-return string.format('x%sy', tostring((none())))"
+        return string.format('x%sy', tostring((none())))"
         );
     }
 
     #[test]
     fn adjusts_zero_return_segments_with_the_tostring_strategy() {
-        let (mut block, model) =
-            analyze("local function none() end\nreturn `x{none()}y`");
+        let (mut block, model) = analyze("local function none() end\nreturn `x{none()}y`");
 
         remove_interpolated_string_with_tostring(&mut block, &model)
             .expect("the libraries are stable");
@@ -369,7 +367,7 @@ return string.format('x%sy', tostring((none())))"
         insta::assert_snapshot!(
             generate(&block).trim(),
             @"local function none() end
-return string.format('x%*y', (none()))"
+        return string.format('x%*y', (none()))"
         );
     }
 
@@ -383,7 +381,7 @@ return string.format('x%*y', (none()))"
         insta::assert_snapshot!(
             generate(&block).trim(),
             @"local function many() return 1, 2 end
-return tostring((many()))"
+        return tostring((many()))"
         );
     }
 

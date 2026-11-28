@@ -436,8 +436,7 @@ fn remaining_canonicalize_passes_make_observed_progress() {
     assert_eq!(removed, 1);
     assert!(!render(&block).contains("assert"));
 
-    let (mut block, model) =
-        prepare_dialect("debug.profilebegin('x')\nreturn 1", Dialect::Luau);
+    let (mut block, model) = prepare_dialect("debug.profilebegin('x')\nreturn 1", Dialect::Luau);
     let removed = canonicalize::remove_debug_profiling(&mut block, &model);
     assert_eq!(removed, 1);
     assert!(!render(&block).contains("profilebegin"));
@@ -454,8 +453,7 @@ fn remaining_canonicalize_passes_make_observed_progress() {
     assert_eq!(removed, 1);
     assert!(!render(&block).contains("unused"));
 
-    let (mut block, model) =
-        prepare_dialect("local x\nx = 1\nx = 2\nreturn x", Dialect::Default);
+    let (mut block, model) = prepare_dialect("local x\nx = 1\nx = 2\nreturn x", Dialect::Default);
     let removed = canonicalize::remove_dead_stores(&mut block, &model)
         .expect("dead-store removal must succeed");
     assert_eq!(removed, 1);
@@ -741,10 +739,7 @@ fn require_passes_handle_non_trivial_dependency_graphs() {
     use r4::modules::MemoryModuleProvider;
     use r4::rules::require::bundle_modules;
 
-    let block = parse_with_dialect(
-        "local a = require('./a')\nreturn a.value",
-        Dialect::Default,
-    );
+    let block = parse_with_dialect("local a = require('./a')\nreturn a.value", Dialect::Default);
     let model = analyze_with_dialect(&block, Dialect::Default);
     let mut block = block;
     let mut provider = MemoryModuleProvider::new();
@@ -760,8 +755,16 @@ fn require_passes_handle_non_trivial_dependency_graphs() {
 
     let output = render(&block);
     assert!(!output.contains("require("), "unexpected: {output}");
-    assert!(output.contains("['a']") && output.contains("['b']"), "unexpected: {output}");
-    assert_output_valid_with_dialect("bundle_modules", "dependency graph", &block, Dialect::Default);
+    assert!(
+        output.contains("['a']") && output.contains("['b']"),
+        "unexpected: {output}"
+    );
+    assert_output_valid_with_dialect(
+        "bundle_modules",
+        "dependency graph",
+        &block,
+        Dialect::Default,
+    );
 }
 
 /// A rename must preserve the shape of the symbol graph: the same symbols with

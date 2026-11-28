@@ -822,7 +822,10 @@ mod test {
             "function string.format() end",
             "function math:method() end",
         ] {
-            assert!(exposed(code).contains("math") || exposed(code).contains("string"), "`{code}`");
+            assert!(
+                exposed(code).contains("math") || exposed(code).contains("string"),
+                "`{code}`"
+            );
         }
     }
 
