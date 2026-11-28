@@ -32,6 +32,18 @@ fn alias_converter_validation_and_resolution() {
     assert_eq!(nested.resolve("@pkg/extra/x"), Some("b/x".to_owned()));
     assert_eq!(nested.resolve("@pkg/x"), Some("a/x".to_owned()));
 
+    let parent = AliasRequireConverter::new([("@pkg", "../vendor/pkg")]).expect("valid aliases");
+    assert_eq!(
+        parent.resolve("@pkg/foo"),
+        Some("../vendor/pkg/foo".to_owned())
+    );
+
+    let relative = AliasRequireConverter::new([("@pkg", "./vendor/pkg")]).expect("valid aliases");
+    assert_eq!(
+        relative.resolve("@pkg/foo"),
+        Some("./vendor/pkg/foo".to_owned())
+    );
+
     for error in [
         AliasRequireConverter::new([("pkg", "x")]).expect_err("malformed prefix"),
         AliasRequireConverter::new([("@", "x")]).expect_err("too short"),
@@ -56,6 +68,19 @@ fn applies_aliases_and_rejects_unresolved_paths() {
         .expect_err("an unresolved alias is reported");
     assert!(matches!(error, AliasError::UnresolvedAlias { .. }));
     assert!(!error.to_string().is_empty());
+
+    for code in [
+        "return require('@unknown/util').field",
+        "return require('@unknown/util')()",
+    ] {
+        let (mut block, model) = analyze(code);
+        let error = apply_path_aliases(&mut block, &model, [("@pkg", "src/pkg")])
+            .expect_err("a call used as a prefix must not be skipped");
+        assert!(
+            matches!(error, AliasError::UnresolvedAlias { .. }),
+            "unexpected error for `{code}`: {error:?}"
+        );
+    }
 
     // A malformed configuration is rejected before conversion.
     let (mut block, model) = analyze("local x = require('@pkg/util')\nreturn x");

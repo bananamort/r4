@@ -16,10 +16,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::nodes::{
     Arguments, AssignStatement, Block, CompoundAssignStatement, Expression, ExpressionType,
-    FunctionCall, Identifier, IfExpression, IfStatement, IndexExpression,
-    InterpolatedStringExpression, LastStatement, NumericForStatement, Prefix, Statement,
-    TableEntry, TableExpression, Type, TypeDeclarationStatement, UnaryExpression, Variable,
-    VariableAssignment,
+    FieldExpression, FunctionCall, FunctionName, Identifier, IfExpression, IfStatement,
+    IndexExpression, InterpolatedStringExpression, LastStatement, NumericForStatement, Prefix,
+    Statement, TableEntry, TableExpression, Type, TypeDeclarationStatement, UnaryExpression,
+    Variable, VariableAssignment,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 
@@ -212,7 +212,11 @@ impl EscapeAnalyzer<'_> {
             Statement::Call(call) => self.analyze_call(call),
             Statement::CompoundAssign(assignment) => self.analyze_compound_assign(assignment),
             Statement::Do(do_statement) => self.analyze_block(do_statement.get_block()),
-            Statement::Function(function) => self.analyze_block(function.get_block()),
+            Statement::Function(function) => {
+                let target = function_name_variable(function.get_name());
+                self.analyze_write_variable(&target);
+                self.analyze_block(function.get_block());
+            }
             Statement::GenericFor(generic_for) => {
                 for expression in generic_for.iter_expressions() {
                     self.analyze_value(expression);
@@ -750,6 +754,34 @@ const REFLECTION_FIELD_NAMES: [&str; 2] = ["setupvalue", "setfenv"];
 /// The standard library whose fields can swap a function's environment.
 const DEBUG_LIBRARY_NAME: &str = "debug";
 
+/// Builds the assignment target represented by a function statement name.
+///
+/// `function math.floor()` writes `math.floor`, `function t:m()` writes
+/// `t.m`, and a bare `function f()` writes `f`; analyzing that target with the
+/// normal assignment rules keeps escape facts consistent with `math.floor =
+/// function() end`.
+fn function_name_variable(name: &FunctionName) -> Variable {
+    let base = name.get_name().clone();
+    let mut fields = name.get_field_names().iter().cloned();
+    let method = name.get_method().cloned();
+
+    let Some(first_field) = fields.next() else {
+        return match method {
+            Some(method) => Variable::from(FieldExpression::new(base, method)),
+            None => Variable::from(base),
+        };
+    };
+
+    let mut field = FieldExpression::new(base, first_field);
+    for next in fields {
+        field = FieldExpression::new(field, next);
+    }
+    if let Some(method) = method {
+        field = FieldExpression::new(field, method);
+    }
+    Variable::from(field)
+}
+
 fn string_literal(expression: &Expression) -> Option<String> {
     match expression {
         Expression::String(string) => std::str::from_utf8(string.get_value())
@@ -785,9 +817,37 @@ mod test {
             // A parenthesized base still writes a field of `math`.
             "(math).floor = function() end",
             "(math)[key] = function() end",
+            // A function statement is the same write in declaration form.
+            "function math.floor() end",
+            "function string.format() end",
+            "function math:method() end",
         ] {
-            assert!(exposed(code).contains("math"), "`{code}`");
+            assert!(
+                exposed(code).contains("math") || exposed(code).contains("string"),
+                "`{code}`"
+            );
         }
+    }
+
+    #[test]
+    fn a_function_statement_target_records_field_writes() {
+        let (block, model) = Parser::default()
+            .parse_analyzed("local t = {}\nfunction t.dead() end")
+            .expect("the program must analyze");
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        let symbol = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "t")
+            .expect("the local table must be modeled")
+            .id;
+
+        assert!(
+            analysis
+                .info(symbol)
+                .is_some_and(|info| info.field_writes.contains("dead")),
+            "the function target field was not recorded"
+        );
     }
 
     #[test]
@@ -846,6 +906,8 @@ mod test {
         for code in [
             "_G.math.floor = function() end",
             "_ENV.math.floor = function() end",
+            "function _G.foo() end",
+            "function _ENV.foo() end",
             "_G[key] = 1",
             "local env = _G\nenv.math.floor = function() end",
             "(math).floor = 1\n_G[key] = 1",

@@ -1,4 +1,6 @@
-use crate::nodes::{Block, Expression, FieldExpression, FunctionCall, Prefix};
+use crate::nodes::{
+    Block, Expression, FieldExpression, FunctionCall, Prefix, TypeInstantiationExpression,
+};
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::semantic::SemanticModel;
 
@@ -45,11 +47,27 @@ impl NodeProcessor for Processor {
         };
 
         if let Some(new_prefix) = replace_with {
+            let method_types = call.take_method_type_instantiation();
+            let type_tokens = call.take_type_instantiation_tokens();
             let method_name = call
                 .take_method()
                 .expect("method name is expected to exist");
+            assert!(
+                method_types.is_some() || type_tokens.is_none(),
+                "method type instantiation tokens require method types"
+            );
 
-            *call.mutate_prefix() = FieldExpression::new(new_prefix.clone(), method_name).into();
+            let mut lowered_prefix: Prefix =
+                FieldExpression::new(new_prefix.clone(), method_name).into();
+            if let Some(types) = method_types {
+                let mut instantiation = TypeInstantiationExpression::new(lowered_prefix, types);
+                if let Some(tokens) = type_tokens {
+                    instantiation.set_tokens(tokens);
+                }
+                lowered_prefix = instantiation.into();
+            }
+
+            *call.mutate_prefix() = lowered_prefix;
             call.mutate_arguments()
                 .insert(0, Expression::from(new_prefix));
         }
@@ -67,7 +85,8 @@ pub fn remove_method_call(block: &mut Block, _model: &SemanticModel) {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::rules::test_support::{analyze, generate};
+    use crate::generator::LuaGenerator;
+    use crate::rules::test_support::{analyze, analyze_luau_with_tokens, generate};
 
     #[test]
     fn rewrites_method_calls_as_function_calls() {
@@ -76,5 +95,26 @@ mod test {
         remove_method_call(&mut block, &model);
 
         insta::assert_snapshot!(generate(&block).trim(), @"obj.method(obj, 1)");
+    }
+
+    #[test]
+    fn preserves_method_type_instantiation() {
+        let (mut block, model) = analyze_luau_with_tokens("obj:m<<T>>(1)");
+
+        remove_method_call(&mut block, &model);
+
+        let output = generate(&block);
+        assert!(
+            output.contains("obj.m<<T>>(obj, 1)"),
+            "unexpected: {output}"
+        );
+
+        let mut token_generator = crate::generator::TokenBasedLuaGenerator::new("obj:m<<T>>(1)");
+        crate::generator::LuaGenerator::write_block(&mut token_generator, &block);
+        let token_output = token_generator.into_string();
+        assert!(
+            token_output.replace(' ', "") == "obj.m<<T>>(obj,1)",
+            "tokens were not preserved: {token_output}"
+        );
     }
 }

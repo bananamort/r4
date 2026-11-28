@@ -424,11 +424,16 @@ impl<'a> AstConverter<'a> {
                             let next_literal_position =
                                 self.convert_token_position(next_literal)?;
 
-                            let closing_brace = Token::new_with_line(
+                            let mut closing_brace = Token::new_with_line(
                                 next_literal_position.0,
                                 next_literal_position.0.saturating_add(1),
                                 next_literal_position.2,
                             );
+
+                            for trivia_token in next_literal.leading_trivia() {
+                                closing_brace
+                                    .push_leading_trivia(self.convert_trivia(trivia_token)?);
+                            }
 
                             value_segment.set_tokens(ValueSegmentTokens {
                                 opening_brace,
@@ -1143,8 +1148,21 @@ impl<'a> AstConverter<'a> {
 
                     self.variadic_type_packs.push(variadic_type_pack);
                 }
-                ConvertWork::MakeArrayType { braces } => {
+                ConvertWork::MakeArrayType { braces, access } => {
                     let mut array_type = ArrayType::new(self.pop_type()?);
+                    let modifier = access
+                        .map(|access| match access.token().to_string().as_str() {
+                            "read" => Ok(TablePropertyModifier::Read),
+                            "write" => Ok(TablePropertyModifier::Write),
+                            other => Err(ConvertError::TypeInfo {
+                                type_info: format!("array access modifier `{other}`"),
+                            }),
+                        })
+                        .transpose()?;
+
+                    if let Some(modifier) = modifier {
+                        array_type.set_access(modifier);
+                    }
 
                     if self.hold_token_data {
                         let (opening_brace, closing_brace) =
@@ -1152,6 +1170,9 @@ impl<'a> AstConverter<'a> {
 
                         array_type.set_tokens(ArrayTypeTokens {
                             opening_brace,
+                            modifier: access
+                                .map(|access| self.convert_token(access))
+                                .transpose()?,
                             closing_brace,
                         })
                     }
@@ -2254,9 +2275,12 @@ impl<'a> AstConverter<'a> {
             TypeInfo::Array {
                 braces,
                 type_info,
-                access: _,
+                access,
             } => {
-                self.work_stack.push(ConvertWork::MakeArrayType { braces });
+                self.work_stack.push(ConvertWork::MakeArrayType {
+                    braces,
+                    access: access.as_ref(),
+                });
 
                 self.push_work(type_info.as_ref());
             }
@@ -3214,6 +3238,7 @@ enum ConvertWork<'a> {
     },
     MakeArrayType {
         braces: &'a ast::span::ContainedSpan,
+        access: Option<&'a tokenizer::TokenReference>,
     },
     MakeOptionalType {
         question_mark: &'a tokenizer::TokenReference,

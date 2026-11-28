@@ -198,10 +198,17 @@ impl FileSystemModuleProvider {
     }
 
     /// Resolves a module key to the first existing candidate path.
+    ///
+    /// Candidates are canonicalized before being accepted, so a symlink inside
+    /// the root that points outside it is not treated as a module.
     pub fn path_for(&self, key: &str) -> Option<PathBuf> {
-        self.candidate_paths(key)
-            .into_iter()
-            .find(|candidate| candidate.is_file())
+        let root = self.root.canonicalize().ok()?;
+        self.candidate_paths(key).into_iter().find(|candidate| {
+            candidate.is_file()
+                && candidate
+                    .canonicalize()
+                    .is_ok_and(|path| path.starts_with(&root))
+        })
     }
 
     fn safe_join(&self, key: &str) -> Option<PathBuf> {
@@ -634,7 +641,11 @@ fn join_relative(path: &str, base_directory: &str) -> String {
         match segment {
             "" | "." => {}
             ".." => {
-                segments.pop();
+                if segments.last().is_some_and(|segment| *segment != "..") {
+                    segments.pop();
+                } else {
+                    segments.push("..");
+                }
             }
             other => segments.push(other),
         }
@@ -1082,4 +1093,109 @@ fn alias_imports(
     }
 
     bindings
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn relative_paths_preserve_leading_parent_components() {
+        assert_eq!(
+            normalize_require_path("../../outside", "module"),
+            "../outside"
+        );
+        assert_eq!(
+            normalize_require_path("../../outside", "pkg/module"),
+            "outside"
+        );
+        assert_eq!(
+            normalize_require_path("../vendor/pkg", "pkg/module"),
+            "pkg/vendor/pkg"
+        );
+        assert_eq!(
+            normalize_require_path("@self/../sibling", "pkg/module"),
+            "pkg/sibling"
+        );
+        assert_eq!(
+            normalize_require_path("@self/../../outside", "pkg/module"),
+            "outside"
+        );
+    }
+
+    #[test]
+    fn unsafe_parent_components_never_join_the_root() {
+        let provider = FileSystemModuleProvider::new("root");
+        assert!(provider.candidate_paths("../outside").is_empty());
+        assert!(provider.candidate_paths("pkg/../../outside").is_empty());
+    }
+
+    struct TempDirectory(PathBuf);
+
+    impl TempDirectory {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "r4-module-path-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).expect("the temporary directory must be created");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn path_for_resolves_files_inside_the_root() {
+        let root = TempDirectory::new();
+        std::fs::write(root.path().join("module.lua"), "return 1")
+            .expect("the module must be written");
+        let provider = FileSystemModuleProvider::new(root.path());
+
+        assert!(provider.path_for("module").is_some());
+        assert!(provider.path_for("missing").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_for_rejects_symlinks_that_escape_the_root() {
+        use std::os::unix::fs::symlink;
+
+        let outside = TempDirectory::new();
+        let outside_file = outside.path().join("outside.lua");
+        std::fs::write(&outside_file, "return 1").expect("the outside file must be written");
+        std::fs::create_dir_all(outside.path().join("nested")).expect("the outside folder");
+        std::fs::write(outside.path().join("nested/module.lua"), "return 1")
+            .expect("the nested module must be written");
+
+        let root = TempDirectory::new();
+        symlink(&outside_file, root.path().join("escape.lua"))
+            .expect("the file symlink must be created");
+        symlink(
+            outside.path().join("nested"),
+            root.path().join("escape-dir"),
+        )
+        .expect("the directory symlink must be created");
+        let provider = FileSystemModuleProvider::new(root.path());
+
+        assert!(
+            provider.path_for("escape").is_none(),
+            "a symlinked file outside the root must be rejected"
+        );
+        assert!(
+            provider.path_for("escape-dir/module").is_none(),
+            "a symlinked directory outside the root must be rejected"
+        );
+    }
 }

@@ -1,6 +1,7 @@
 //! Tests for the multi-tree semantic layer, the module resolver and
 //! identity-based cross-module resolution.
 
+use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::modules::{MemoryModuleProvider, ModuleResolver, ResolveError};
 use r4::nodes::Block;
 use r4::rules::require::{bundle_modules, BundleError};
@@ -41,6 +42,46 @@ fn interface_extracts_inline_returned_table() {
     assert!(interface.has_value("key"));
     assert!(interface.value_symbol("add").is_some());
     assert_eq!(interface.value_symbol("value"), None);
+    assert!(!interface.has_early_return);
+}
+
+#[test]
+fn interface_marks_non_final_returns() {
+    for code in [
+        "if condition then return { x = 99 } end\nreturn { x = 1 }",
+        "do return { x = 99 } end\nreturn { x = 1 }",
+        "while condition do return { x = 99 } end\nreturn { x = 1 }",
+        "for i = 1, 2 do return { x = 99 } end\nreturn { x = 1 }",
+    ] {
+        assert!(interface_of(code).has_early_return, "`{code}`");
+    }
+
+    for code in [
+        "local function f() return { x = 99 } end\nreturn { x = f }",
+        "return { x = 1 }",
+    ] {
+        assert!(!interface_of(code).has_early_return, "`{code}`");
+    }
+}
+
+#[test]
+fn an_early_returning_module_is_not_statically_value_linked() {
+    let (mut block, model) = analyze("local module = require('./module')\nreturn module.x");
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert(
+        "module",
+        "if condition then return { x = 99 } end\nreturn { x = 1 }",
+    );
+
+    bundle_modules(&mut block, &model, &provider).expect("bundling must succeed");
+
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let output = generator.into_string();
+    assert!(
+        !output.contains("__R4_VALUE_module_x"),
+        "an early return must withhold static value linking:\n{output}"
+    );
 }
 
 #[test]

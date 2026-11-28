@@ -760,6 +760,28 @@ print(table.concat(parts, ","))
 return table.concat(parts, ",")
 "#,
     ),
+    (
+        "elseif branches keep source evaluation order",
+        r#"
+local log = {}
+local function mark(name, value)
+    log[#log + 1] = name
+    return value
+end
+local result = if mark("a", false) then 1 elseif mark("b", true) then 2 elseif mark("c", true) then 3 else 4
+print(result, table.concat(log, ","))
+return result, table.concat(log, ",")
+"#,
+    ),
+    (
+        "interpolation adjusts zero and multiple return values",
+        r#"
+local function none() end
+local function many() return 1, 2 end
+print(`{none()}`, `x{none()}y`, `{many()}`)
+return `{none()}`, `x{none()}y`, `{many()}`
+"#,
+    ),
 ];
 
 /// Programs that exercise r4's canonicalization and optimizer passes.
@@ -1758,6 +1780,39 @@ print(calls)
 return calls
 "#,
     ),
+    (
+        "impure table operands are not short-circuited away",
+        r#"
+print({ print("left-and") } and 42)
+print((not { print("left-or") }) or 42)
+return 0
+"#,
+    ),
+    (
+        "function statement targets override table fields",
+        r#"
+local t = {}
+function t.fn()
+    return 1
+end
+print(t.fn())
+function t.fn()
+    return 2
+end
+print(t.fn())
+return t.fn()
+"#,
+    ),
+    (
+        "a function target prevents standard-library folding",
+        r#"
+function math.sqrt(value)
+    return 99
+end
+print(math.sqrt(4))
+return math.sqrt(4)
+"#,
+    ),
 ];
 
 /// Programs that exercise Lua 5.2+ syntax in the external dialect oracle.
@@ -1916,6 +1971,13 @@ while add(x, reassign()) == 1 do
 end
 print("done", n, x)
 return n, x
+"#,
+    ),
+    (
+        "hex floats with signed binary exponents",
+        r#"
+print(0x1p-2, 0x1.8p2)
+return 0x1p-2, 0x1.8p2
 "#,
     ),
 ];
@@ -2193,4 +2255,31 @@ fn the_harness_distinguishes_different_behavior() {
     let left = observe("print('a')\nreturn 1");
     let right = observe("print('a')\nreturn 2");
     assert_ne!(left, right);
+}
+
+#[test]
+fn the_embedded_luau_runtime_supports_modern_syntax() {
+    // This test intentionally bypasses r4's parser: it verifies that the Luau
+    // runtime used by the oracle itself accepts the modern syntax the matrix
+    // claims to cover.
+    let program = r#"
+local function identity<T>(value: T): T
+    return value
+end
+type Box<T> = { read T }
+type Boxed = { read number }
+@[native]
+local function native_value(): number
+    return 2
+end
+local boxed: Box<number> = { 1 }
+print(identity<<Box<number>>>(boxed)[1], native_value())
+return 0
+"#;
+
+    let observed = observe(program);
+    assert!(
+        observed.contains('1') && observed.contains('2'),
+        "the embedded Luau runtime did not execute the modern program: {observed}"
+    );
 }

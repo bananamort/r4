@@ -98,7 +98,7 @@ impl RandomAst {
 
     pub fn full_range(&self, start: usize, bound: usize) -> usize {
         if start == bound {
-            return 0;
+            return start;
         }
         self.rng().random_range(start..=bound)
     }
@@ -427,13 +427,41 @@ impl RandomAst {
         let mut rng = self.rng();
         let length = rng.sample::<f64, _>(poisson).round() as usize;
 
-        const GEN_CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ\
-                abcdefghijklmnopqrstuvwxyz\
-                0123456789\
-                ()[]{}=<>.!?,:;+-*/%^|&#";
+        const GEN_CHARSET: &[char] = &[
+            'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q',
+            'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h',
+            'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y',
+            'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '(', ')', '[', ']', '{', '}',
+            '=', '<', '>', '.', '!', '?', ',', ':', ';', '+', '-', '*', '/', '%', '^', '|', '&',
+            '#', 'é', 'α', '日', '🙂',
+        ];
 
         iter::repeat_n((), length)
-            .map(|()| GEN_CHARSET[rng.random_range(0..GEN_CHARSET.len())] as char)
+            .map(|()| GEN_CHARSET[rng.random_range(0..GEN_CHARSET.len())])
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn full_range_returns_start_when_the_bounds_are_equal() {
+        let random = RandomAst::with_seed(7);
+        for value in 0..8 {
+            assert_eq!(random.full_range(value, value), value);
+        }
+    }
+
+    #[test]
+    fn generated_strings_include_multi_byte_characters() {
+        let random = RandomAst::with_seed(11);
+        assert!(
+            (0..64)
+                .map(|_| random.string_content())
+                .any(|value| !value.is_ascii()),
+            "the fuzzer never generated a multi-byte string"
+        );
     }
 }

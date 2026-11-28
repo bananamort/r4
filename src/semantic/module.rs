@@ -132,6 +132,13 @@ pub struct ModuleInterface {
     pub table_symbol: Option<SymbolId>,
     /// Exported type aliases by name.
     pub types: HashMap<String, TypeId>,
+    /// Whether the module can return before reaching its final top-level
+    /// `return` (for example from inside an `if` or loop).
+    ///
+    /// A static value capture inserted before the final return would be skipped
+    /// on an early-return path, so modules with this flag are never statically
+    /// value-linked.
+    pub has_early_return: bool,
 }
 
 impl ModuleInterface {
@@ -671,6 +678,56 @@ impl MultiModuleModel {
     }
 }
 
+/// Returns whether a block contains a `return` that is not the module's final
+/// top-level return.
+///
+/// Nested function bodies are skipped: their returns return from the function,
+/// not from the module. Every other nested block (`do`, `if`, loops) can exit
+/// the module early.
+fn block_has_early_return(block: &Block, top_level: bool) -> bool {
+    for statement in block.iter_statements() {
+        let early = match statement {
+            Statement::Do(do_statement) => block_has_early_return(do_statement.get_block(), false),
+            Statement::If(if_statement) => {
+                if_statement
+                    .iter_branches()
+                    .any(|branch| block_has_early_return(branch.get_block(), false))
+                    || if_statement
+                        .get_else_block()
+                        .is_some_and(|block| block_has_early_return(block, false))
+            }
+            Statement::GenericFor(generic_for) => {
+                block_has_early_return(generic_for.get_block(), false)
+            }
+            Statement::NumericFor(numeric_for) => {
+                block_has_early_return(numeric_for.get_block(), false)
+            }
+            Statement::Repeat(repeat) => block_has_early_return(repeat.get_block(), false),
+            Statement::While(while_statement) => {
+                block_has_early_return(while_statement.get_block(), false)
+            }
+            Statement::Function(_)
+            | Statement::LocalFunction(_)
+            | Statement::TypeFunction(_)
+            | Statement::Assign(_)
+            | Statement::Call(_)
+            | Statement::CompoundAssign(_)
+            | Statement::LocalAssign(_)
+            | Statement::TypeDeclaration(_)
+            | Statement::Goto(_)
+            | Statement::Label(_) => false,
+        };
+        if early {
+            return true;
+        }
+    }
+
+    !top_level
+        && block
+            .get_last_statement()
+            .is_some_and(|statement| matches!(statement, LastStatement::Return(_)))
+}
+
 /// Extracts a module's explicit export interface from its syntax tree.
 ///
 /// Supported value export patterns are:
@@ -688,7 +745,10 @@ pub fn extract_interface(
     block: &Block,
     model: &SemanticModel,
 ) -> Result<ModuleInterface, ModuleError> {
-    let mut interface = ModuleInterface::default();
+    let mut interface = ModuleInterface {
+        has_early_return: block_has_early_return(block, true),
+        ..ModuleInterface::default()
+    };
 
     for statement in block.iter_statements() {
         if let Statement::TypeDeclaration(declaration) = statement {

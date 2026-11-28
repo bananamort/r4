@@ -215,6 +215,12 @@ fn validate_aliased_paths(
                 self.check(call);
             }
         }
+
+        fn process_prefix_expression(&mut self, prefix: &mut crate::nodes::Prefix) {
+            if let crate::nodes::Prefix::Call(call) = prefix {
+                self.check(call);
+            }
+        }
     }
 
     let mut validator = Validator {
@@ -238,14 +244,18 @@ fn join_paths(target: &str, rest: &str) -> String {
         match segment {
             "" | "." => {}
             ".." => {
-                segments.pop();
+                if segments.last().is_some_and(|segment| *segment != "..") {
+                    segments.pop();
+                } else {
+                    segments.push("..");
+                }
             }
             other => segments.push(other),
         }
     }
 
     let joined = segments.join("/");
-    if relative {
+    if relative && joined != ".." && !joined.starts_with("../") {
         format!("./{joined}")
     } else {
         joined

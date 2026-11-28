@@ -333,7 +333,7 @@ generate_fuzz_tests!(
                     fuzz_test_block!(
                         FuzzBudget::new(20, 40),
                         generator,
-                        seed.wrapping_add(i as u64)
+                        ast_fuzzer::seed::iteration_seed(seed, i)
                     );
                 }
             });
@@ -349,7 +349,7 @@ generate_fuzz_tests!(
                     fuzz_test_block!(
                         FuzzBudget::new(20, 40),
                         generator,
-                        seed.wrapping_add(i as u64)
+                        ast_fuzzer::seed::iteration_seed(seed, i)
                     );
                 }
             });

@@ -89,11 +89,33 @@ impl NodeProcessor for Processor<'_> {
         }
 
         let kind = function.get_assignment_kind();
-        let expression = FunctionExpression::new(
+        let attributes = function.attributes().clone();
+        let generic_parameters = function.get_generic_parameters().cloned();
+        let variadic_type = function.get_variadic_type().cloned();
+        let return_type = function.get_return_type().cloned();
+        let tokens = function
+            .get_tokens()
+            .map(|tokens| tokens.function_body.clone());
+
+        let mut expression = FunctionExpression::new(
             mem::take(function.mutate_block()),
             mem::take(function.mutate_parameters()),
             function.is_variadic(),
-        );
+        )
+        .with_attributes(attributes);
+
+        if let Some(generic_parameters) = generic_parameters {
+            expression.set_generic_parameters(generic_parameters);
+        }
+        if let Some(variadic_type) = variadic_type {
+            expression.set_variadic_type(variadic_type);
+        }
+        if let Some(return_type) = return_type {
+            expression.set_return_type(return_type);
+        }
+        if let Some(tokens) = tokens {
+            expression.set_tokens(tokens);
+        }
 
         *statement = VariableAssignment::from_variable(function.get_identifier().clone())
             .with_assignment_kind(kind)
@@ -151,5 +173,43 @@ mod test {
             error,
             ConvertLocalFunctionError::UnresolvedFunction { ref name } if name == "f"
         ));
+    }
+
+    #[test]
+    fn preserves_local_function_metadata() {
+        let (mut block, model) = crate::rules::test_support::analyze_luau_with_tokens(
+            "@native local function f<T>(value: T, ...: string): number\n    return 1\nend",
+        );
+
+        let converted = convert_local_function_to_assignment(&mut block, &model)
+            .expect("the local function must convert");
+
+        assert_eq!(converted, 1);
+        let output = crate::rules::test_support::generate(&block);
+        assert!(
+            output.contains("@native"),
+            "attributes were dropped: {output}"
+        );
+        assert!(
+            output.contains("function<T>"),
+            "generics were dropped: {output}"
+        );
+        assert!(
+            output.contains("value: T"),
+            "parameter types were dropped: {output}"
+        );
+        assert!(
+            output.contains("...: string"),
+            "variadic type was dropped: {output}"
+        );
+        assert!(
+            output.contains("): number"),
+            "return type was dropped: {output}"
+        );
+
+        crate::Parser::default()
+            .luau()
+            .parse_analyzed(&output)
+            .unwrap_or_else(|error| panic!("lowered function does not reparse: {error}\n{output}"));
     }
 }

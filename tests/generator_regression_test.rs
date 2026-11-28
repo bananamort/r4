@@ -1,0 +1,69 @@
+//! Boundary regression tests for code generation.
+
+use r4::generator::{
+    DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator,
+};
+use r4::nodes::VariableAssignment;
+use r4::Parser;
+
+#[test]
+fn dense_wrapping_preserves_multi_byte_prefixes() {
+    let block = Parser::default()
+        .parse("return f('α')()")
+        .expect("the call must parse");
+    let mut generator = DenseLuaGenerator::new(7);
+    generator.write_block(&block);
+    let output = generator.into_string();
+
+    assert!(
+        output.contains('α'),
+        "the multi-byte prefix was corrupted: {output}"
+    );
+    Parser::default()
+        .parse_analyzed(&output)
+        .unwrap_or_else(|error| panic!("wrapped output does not analyze: {error}\n{output}"));
+}
+
+#[test]
+fn bare_local_throwaway_does_not_shadow_a_user_binding() {
+    let mut block = Parser::default()
+        .parse("local ____darklua_throwaway_var = 1\nreturn ____darklua_throwaway_var")
+        .expect("the program must parse");
+    block.push_statement(VariableAssignment::new(Vec::new(), Vec::new()));
+
+    for output in [readable(&block), dense(&block), token_based(&block)] {
+        assert_eq!(
+            output.matches("____darklua_throwaway_var").count(),
+            2,
+            "the bare local reused the user binding: {output}"
+        );
+        Parser::default()
+            .parse_analyzed(&output)
+            .unwrap_or_else(|error| panic!("generated output does not analyze: {error}\n{output}"));
+    }
+}
+
+#[test]
+fn empty_assignment_has_a_non_panicking_last_token() {
+    let mut assignment = VariableAssignment::new(Vec::new(), Vec::new());
+    let _ = assignment.mutate_last_token();
+    assert!(assignment.get_tokens().is_some());
+}
+
+fn readable(block: &r4::nodes::Block) -> String {
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(block);
+    generator.into_string()
+}
+
+fn dense(block: &r4::nodes::Block) -> String {
+    let mut generator = DenseLuaGenerator::default();
+    generator.write_block(block);
+    generator.into_string()
+}
+
+fn token_based(block: &r4::nodes::Block) -> String {
+    let mut generator = TokenBasedLuaGenerator::new("");
+    generator.write_block(block);
+    generator.into_string()
+}

@@ -9,6 +9,7 @@ pub struct DenseLuaGenerator {
     current_line_length: usize,
     output: String,
     last_push_length: usize,
+    throwaway_identifier: Option<nodes::TypedIdentifier>,
     target_dialect: crate::Dialect,
     dialect_error: Option<crate::DialectSupportError>,
     source_error: Option<crate::nodes::TriviaError>,
@@ -23,6 +24,7 @@ impl DenseLuaGenerator {
             current_line_length: 0,
             output: String::new(),
             last_push_length: 0,
+            throwaway_identifier: None,
             target_dialect: crate::Dialect::default(),
             dialect_error: None,
             source_error: None,
@@ -56,9 +58,8 @@ impl DenseLuaGenerator {
             self.raw_push_char(character);
         } else {
             let last_push_content = self.get_last_push_str().to_owned();
-            (0..self.last_push_length).for_each(|_| {
-                self.output.pop();
-            });
+            self.output
+                .truncate(self.output.len().saturating_sub(self.last_push_length));
 
             let mut last_char = self.output.pop();
 
@@ -340,6 +341,9 @@ impl LuaGenerator for DenseLuaGenerator {
     }
 
     fn write_block(&mut self, block: &nodes::Block) {
+        if self.throwaway_identifier.is_none() {
+            self.throwaway_identifier = Some(utils::throwaway_identifier(block));
+        }
         let mut statements = block.iter_statements().peekable();
 
         while let Some(statement) = statements.next() {
@@ -546,9 +550,11 @@ impl LuaGenerator for DenseLuaGenerator {
             if i != 0 || variables_length > 0 {
                 self.push_char(',');
             }
-            utils::THROWAWAY_IDENTIFIER.with(|identifier| {
-                self.write_typed_identifier(identifier);
-            });
+            let identifier = self
+                .throwaway_identifier
+                .clone()
+                .unwrap_or_else(|| nodes::TypedIdentifier::new("____r4_throwaway"));
+            self.write_typed_identifier(&identifier);
         }
 
         // const assignments must have a value for each variable, so it may need additional
@@ -1192,6 +1198,9 @@ impl LuaGenerator for DenseLuaGenerator {
 
     fn write_array_type(&mut self, array: &nodes::ArrayType) {
         self.push_char('{');
+        if let Some(access) = array.get_access() {
+            self.push_str(access.as_str());
+        }
         self.write_type(array.get_element_type());
         self.push_char('}');
     }

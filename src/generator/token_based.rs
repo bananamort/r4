@@ -17,6 +17,7 @@ pub struct TokenBasedLuaGenerator<'a> {
     indent: String,
     newline: String,
     depth: usize,
+    throwaway_identifier: Option<TypedIdentifier>,
     target_dialect: crate::Dialect,
     dialect_error: Option<crate::DialectSupportError>,
     source_error: Option<crate::nodes::TriviaError>,
@@ -33,6 +34,7 @@ impl<'a> TokenBasedLuaGenerator<'a> {
             indent: "    ".to_owned(),
             newline: "\n".to_owned(),
             depth: 0,
+            throwaway_identifier: None,
             target_dialect: crate::Dialect::default(),
             dialect_error: None,
             source_error: None,
@@ -820,9 +822,11 @@ impl<'a> TokenBasedLuaGenerator<'a> {
             if i != 0 || variables_length > 0 {
                 self.write_symbol(",");
             }
-            utils::THROWAWAY_IDENTIFIER.with(|identifier| {
-                self.write_typed_identifier(identifier);
-            });
+            let identifier = self
+                .throwaway_identifier
+                .clone()
+                .unwrap_or_else(|| TypedIdentifier::new("____r4_throwaway"));
+            self.write_typed_identifier(&identifier);
         }
 
         // const assignments must have a value for each variable, so it may need additional
@@ -1091,6 +1095,7 @@ impl<'a> TokenBasedLuaGenerator<'a> {
 
     fn write_array_type_with_tokens(&mut self, array_type: &ArrayType, tokens: &ArrayTypeTokens) {
         self.write_token(&tokens.opening_brace);
+        self.write_table_property_modifier(array_type.get_access(), tokens.modifier.as_ref());
         self.write_type(array_type.get_element_type());
         self.write_token(&tokens.closing_brace);
     }
@@ -1336,7 +1341,7 @@ impl<'a> TokenBasedLuaGenerator<'a> {
             self.write_generic_type_pack(generic_type_pack);
 
             if (i + type_variables_len) < last_index {
-                if let Some(comma) = tokens.commas.get(i) {
+                if let Some(comma) = tokens.commas.get(i + type_variables_len) {
                     self.write_token(comma);
                 } else {
                     self.write_symbol(",");
@@ -1877,9 +1882,12 @@ impl<'a> TokenBasedLuaGenerator<'a> {
         Token::from_content(".")
     }
 
-    fn generate_array_type_tokens(&self, _array: &ArrayType) -> ArrayTypeTokens {
+    fn generate_array_type_tokens(&self, array: &ArrayType) -> ArrayTypeTokens {
         ArrayTypeTokens {
             opening_brace: Token::from_content("{"),
+            modifier: array
+                .get_access()
+                .map(|access| Token::from_content(access.as_str())),
             closing_brace: Token::from_content("}"),
         }
     }
@@ -2147,6 +2155,9 @@ impl LuaGenerator for TokenBasedLuaGenerator<'_> {
     }
 
     fn write_block(&mut self, block: &Block) {
+        if self.throwaway_identifier.is_none() {
+            self.throwaway_identifier = Some(utils::throwaway_identifier(block));
+        }
         if let Some(tokens) = block.get_tokens() {
             self.write_block_with_tokens(block, tokens);
         } else {
@@ -2917,6 +2928,7 @@ mod test {
         local_empty_function_with_two_arguments => "local function process(a, b)\nend",
         local_empty_variadic_function_with_two_arguments => "local function process(a, b, ...)\nend",
         local_identity_function => "local function identity(...)\n\treturn ...\nend",
+        generic_function_with_type_packs => "local function f<T, --[[one]] U..., --[[two]] V...>(a, b) end",
         empty_numeric_for => "for i = 1, final do\nend\n",
         empty_numeric_for_with_step => "for i = 1, final, step do\nend\n",
         numeric_for => "for i = 1, #list do\n\tprocess(list[i])\nend",
@@ -2944,6 +2956,7 @@ mod test {
         return_interpolated_string_with_true_value => "return `{ true }`",
         return_interpolated_string_with_true_value_and_prefix => "return `Result = { true }`",
         return_interpolated_string_with_true_value_and_suffix => "return `{ variable } !`",
+        return_interpolated_string_with_closing_comment => "return `x{value --[[comment]]}`",
         return_interpolated_string_with_various_segments => "return `Variable = { variable } ({ --[[len]] #variable })` -- display",
         return_empty_table => "return { }",
         return_table_with_field => "return { field = {} }",

@@ -84,7 +84,7 @@ const LUA54_PROGRAMS: &[&str] = &["local x <const> = 1\nreturn x + 1"];
 /// A program that exercises Luau types, if-expressions, compound assignment,
 /// interpolation, method definitions and continue.
 const LUAU_PROGRAMS: &[&str] = &[
-    "type Number = number\nlocal x: Number = 1\nlocal value = if x > 0 then 1 else 2\nx += 1\nlocal q = x // 2\nlocal function add(a: number, b: number): number\n    return a + b\nend\nlocal t = {}\nfunction t:m(v: number): number\n    return v + x\nend\nlocal text = `value {value}`\nwhile x < 3 do\n    x += 1\n    if x == 2 then\n        continue\n    end\nend\nreturn add(value, x), t:m(value), text, q",
+    "type Number = number\nlocal x: Number = 1\nlocal value = if x > 0 then 1 else 2\nx += 1\nlocal q = x // 2\nlocal function add(a: number, b: number): number\n    return a + b\nend\nlocal t = {}\nfunction t:m(v: number): number\n    return v + x\nend\nlocal text = `value {value}`\ndebug.profilebegin(\"loop\")\nwhile x < 3 do\n    x += 1\n    if x == 2 then\n        continue\n    end\nend\nreturn add(value, x), t:m(value), text, q",
 ];
 
 fn dialect_programs(dialect: Dialect) -> Vec<&'static str> {
@@ -406,6 +406,94 @@ fn canonicalize_passes_produce_valid_output() {
     }
 }
 
+#[test]
+fn remaining_canonicalize_passes_make_observed_progress() {
+    let (mut block, model) = prepare_dialect("return t[\"foo\"]", Dialect::Default);
+    canonicalize::convert_index_to_field(&mut block, &model);
+    assert!(render(&block).contains("t.foo"));
+
+    let (mut block, model) = prepare_dialect("local x, y = 1, nil", Dialect::Default);
+    canonicalize::remove_nil_declarations(&mut block, &model);
+    let output = render(&block);
+    assert!(!output.contains(", nil"), "unexpected: {output}");
+
+    let (mut block, model) = prepare_dialect("do end\nreturn 0", Dialect::Default);
+    canonicalize::remove_empty_do(&mut block, &model);
+    let output = render(&block);
+    assert!(!output.contains("do end"), "unexpected: {output}");
+
+    let (mut block, model) = prepare_dialect("f(\"hello\")", Dialect::Default);
+    canonicalize::remove_call_parens(&mut block, &model);
+    let output = render(&block);
+    assert!(!output.contains("f(\"hello\")"), "unexpected: {output}");
+
+    let (mut block, model) = prepare_dialect("return 1 + 2", Dialect::Default);
+    canonicalize::compute_expression(&mut block, &model);
+    assert!(render(&block).contains("return 3"));
+
+    let (mut block, model) = prepare_dialect("assert(true)\nreturn 1", Dialect::Default);
+    let removed = canonicalize::remove_assertions(&mut block, &model);
+    assert_eq!(removed, 1);
+    assert!(!render(&block).contains("assert"));
+
+    let (mut block, model) = prepare_dialect("debug.profilebegin('x')\nreturn 1", Dialect::Luau);
+    let removed = canonicalize::remove_debug_profiling(&mut block, &model);
+    assert_eq!(removed, 1);
+    assert!(!render(&block).contains("profilebegin"));
+
+    let (mut block, model) = prepare_dialect("local unused = 1\nreturn 2", Dialect::Default);
+    let removed = canonicalize::remove_unused_variables(&mut block, &model)
+        .expect("unused-variable removal must succeed");
+    assert_eq!(removed, 1);
+    assert!(!render(&block).contains("unused"));
+
+    let (mut block, model) = prepare_dialect("::unused::\nreturn 1", Dialect::Lua52);
+    let removed = canonicalize::remove_unused_labels(&mut block, &model)
+        .expect("unused-label removal must succeed");
+    assert_eq!(removed, 1);
+    assert!(!render(&block).contains("unused"));
+
+    let (mut block, model) = prepare_dialect("local x\nx = 1\nx = 2\nreturn x", Dialect::Default);
+    let removed = canonicalize::remove_dead_stores(&mut block, &model)
+        .expect("dead-store removal must succeed");
+    assert_eq!(removed, 1);
+    assert!(!render(&block).contains("x = 1"));
+
+    let (mut block, model) = prepare_dialect(
+        "local enabled = false\nif enabled then dead() else live() end",
+        Dialect::Default,
+    );
+    let removed = canonicalize::remove_unreachable_code(&mut block, &model)
+        .expect("unreachable-code removal must succeed");
+    assert!(removed > 0);
+    let output = render(&block);
+    assert!(
+        !output.contains("dead()") && output.contains("live()"),
+        "unexpected: {output}"
+    );
+
+    let (mut block, model) = prepare_dialect(
+        "local base = 1\nwhile condition do\n    local offset = base\n    use(offset)\nend",
+        Dialect::Default,
+    );
+    let hoisted = canonicalize::hoist_loop_invariants(&mut block, &model)
+        .expect("loop-invariant hoisting must succeed");
+    assert!(hoisted > 0);
+    let output = render(&block);
+    let declaration = output
+        .find("= base")
+        .expect("the invariant must be declared");
+    let loop_start = output.find("while").expect("the loop must remain");
+    assert!(
+        declaration < loop_start,
+        "the invariant was not hoisted: {output}"
+    );
+
+    let (mut block, model) = prepare_dialect("local a = 1\nlocal b = 2", Dialect::Default);
+    canonicalize::group_local(&mut block, &model);
+    assert!(render(&block).contains("local a, b = 1, 2"));
+}
+
 fn prepare_dialect(code: &str, dialect: Dialect) -> (Block, SemanticModel) {
     let block = parse_with_dialect(code, dialect);
     let model = analyze_with_dialect(&block, dialect);
@@ -644,6 +732,39 @@ fn require_passes_produce_valid_output_without_requires() {
             bundle_modules(block, model, &MemoryModuleProvider::new())
         });
     }
+}
+
+#[test]
+fn require_passes_handle_non_trivial_dependency_graphs() {
+    use r4::modules::MemoryModuleProvider;
+    use r4::rules::require::bundle_modules;
+
+    let block = parse_with_dialect("local a = require('./a')\nreturn a.value", Dialect::Default);
+    let model = analyze_with_dialect(&block, Dialect::Default);
+    let mut block = block;
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert(
+        "a",
+        "local b = require('./b')\nreturn { value = b.value + 1 }",
+    );
+    provider.insert("b", "return { value = 1 }");
+
+    let bundled = bundle_modules(&mut block, &model, &provider)
+        .expect("a non-trivial dependency graph must bundle");
+    assert_eq!(bundled, 2);
+
+    let output = render(&block);
+    assert!(!output.contains("require("), "unexpected: {output}");
+    assert!(
+        output.contains("['a']") && output.contains("['b']"),
+        "unexpected: {output}"
+    );
+    assert_output_valid_with_dialect(
+        "bundle_modules",
+        "dependency graph",
+        &block,
+        Dialect::Default,
+    );
 }
 
 /// A rename must preserve the shape of the symbol graph: the same symbols with

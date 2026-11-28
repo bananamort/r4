@@ -57,9 +57,9 @@ pub fn remove_debug_profiling(block: &mut Block, model: &SemanticModel) -> usize
     if model.dialect() != Dialect::Luau {
         return 0;
     }
-    if model.global_environment_is_open() {
-        // A loaded chunk or an environment change can replace `debug`, so the
-        // call may no longer be the profiling function it was written as.
+    if model.global_environment_is_open() || !model.global_table_is_stable(DEBUG_LIBRARY_NAME) {
+        // A loaded chunk or an environment change can replace `debug`, and a
+        // named write to the library can replace the profiling function itself.
         return 0;
     }
     remove_call_matches(block, model, &DebugProfilingMatcher)
@@ -133,5 +133,20 @@ mod test {
 
         assert_eq!(removed, 0);
         assert!(generate(&block).contains("profilebegin"));
+    }
+
+    #[test]
+    fn keeps_profiling_when_the_debug_table_is_replaced() {
+        for code in [
+            "debug.profilebegin = custom\ndebug.profilebegin('x')",
+            "function debug.profilebegin() end\ndebug.profilebegin('x')",
+        ] {
+            let (mut block, model) = analyze_luau_with_tokens(code);
+
+            let removed = remove_debug_profiling(&mut block, &model);
+
+            assert_eq!(removed, 0, "`{code}` replaced the profiling function");
+            assert!(generate(&block).contains("profilebegin"), "`{code}`");
+        }
     }
 }

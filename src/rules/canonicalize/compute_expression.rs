@@ -27,6 +27,16 @@ fn fold(evaluator: &Evaluator, expression: &Expression) -> Option<Expression> {
             if let Some(truthy) =
                 evaluate(evaluator, binary.left()).and_then(|value| value.is_truthy())
             {
+                let drops_left = match binary.operator() {
+                    BinaryOperator::And => truthy,
+                    BinaryOperator::Or => !truthy,
+                    _ => false,
+                };
+                if drops_left && !evaluator.is_pure(binary.left()) {
+                    // The selected result is correct, but reaching it would
+                    // delete the left operand's side effects.
+                    return None;
+                }
                 return match binary.operator() {
                     BinaryOperator::And if truthy => Some(binary.right().clone()),
                     BinaryOperator::And => Some(binary.left().clone()),
@@ -204,5 +214,40 @@ mod test {
         compute_expression(&mut block, &model);
 
         insta::assert_snapshot!(generate(&block).trim(), @"return 1");
+    }
+
+    #[test]
+    fn keeps_an_impure_truthy_left_operand_of_and() {
+        let (mut block, model) = analyze("return { print('x') } and 42");
+
+        compute_expression(&mut block, &model);
+
+        let output = generate(&block);
+        assert!(
+            output.contains("print('x')") && output.contains("42"),
+            "the table side effect was deleted: {output}"
+        );
+    }
+
+    #[test]
+    fn keeps_an_impure_falsy_left_operand_of_or() {
+        let (mut block, model) = analyze("return (not { print('x') }) or 42");
+
+        compute_expression(&mut block, &model);
+
+        let output = generate(&block);
+        assert!(
+            output.contains("print('x')") && output.contains("42"),
+            "the table side effect was deleted: {output}"
+        );
+    }
+
+    #[test]
+    fn still_short_circuits_a_pure_left_operand() {
+        let (mut block, model) = analyze("return true and 42, false or 43");
+
+        compute_expression(&mut block, &model);
+
+        insta::assert_snapshot!(generate(&block).trim(), @"return 42, 43");
     }
 }

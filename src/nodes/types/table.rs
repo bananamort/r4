@@ -333,6 +333,17 @@ pub enum TablePropertyModifier {
     Write,
 }
 
+impl TablePropertyModifier {
+    /// Returns the source keyword for this modifier.
+    #[inline]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
 /// Represents an entry in a table type annotation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TableEntryType {

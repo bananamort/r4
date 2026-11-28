@@ -103,7 +103,7 @@ pub(crate) fn link_exported_values(
             continue;
         }
         let module = graph.module(target);
-        if module.interface.values.is_empty() {
+        if module.interface.values.is_empty() || module.interface.has_early_return {
             continue;
         }
         if module.interface.table_symbol.is_some() {
