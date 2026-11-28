@@ -163,7 +163,7 @@ impl DecimalNumber {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HexNumber {
     integer: u64,
-    exponent: Option<(u32, bool)>,
+    exponent: Option<(i64, bool)>,
     is_x_uppercase: bool,
     token: Option<Token>,
 }
@@ -210,7 +210,7 @@ impl HexNumber {
     ///
     /// The `is_uppercase` parameter determines whether the exponent uses uppercase 'P'
     /// or lowercase 'p' notation.
-    pub fn with_exponent(mut self, exponent: u32, is_uppercase: bool) -> Self {
+    pub fn with_exponent(mut self, exponent: i64, is_uppercase: bool) -> Self {
         self.exponent.replace((exponent, is_uppercase));
         self
     }
@@ -241,7 +241,7 @@ impl HexNumber {
 
     /// Returns the exponent value, if one is present.
     #[inline]
-    pub fn get_exponent(&self) -> Option<u32> {
+    pub fn get_exponent(&self) -> Option<i64> {
         self.exponent.map(|(value, _)| value)
     }
 
@@ -250,9 +250,10 @@ impl HexNumber {
         if let Some((exponent, _)) = self.exponent {
             // `2_u64.pow(exponent)` overflows for `exponent >= 64`. Scale in
             // `f64` instead, clamping the exponent so a huge power saturates to
-            // infinity the way Lua's own conversion does.
-            let scale = 2_f64.powi(exponent.min(i32::MAX as u32) as i32);
-            self.integer as f64 * scale
+            // infinity (or zero for a huge negative exponent) the way Lua's own
+            // conversion does.
+            let exponent = exponent.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            self.integer as f64 * 2_f64.powi(exponent)
         } else {
             self.integer as f64
         }
@@ -562,29 +563,68 @@ impl FromStr for NumberExpression {
                 let is_uppercase = notation.is_uppercase();
 
                 if notation == 'x' || notation == 'X' {
-                    if let Some((exponent_is_uppercase, index)) = value
-                        .find('p')
-                        .map(|index| (false, index))
-                        .or_else(|| value.find('P').map(|index| (true, index)))
-                    {
-                        let exponent = value
-                            .get(index + 1..)
-                            .and_then(|string| string.parse().ok())
-                            .ok_or(Self::Err::InvalidHexadecimalExponent)?;
-                        let before_exponent = value.get(position + 1..index).unwrap();
-                        let number = u64::from_str_radix(before_exponent, 16)
-                            .map_err(|_| Self::Err::InvalidHexadecimalNumber)?;
-
-                        HexNumber::new(number, is_uppercase)
-                            .with_exponent(exponent, exponent_is_uppercase)
-                    } else {
-                        let filtered = filter_underscore(value.get(position + 1..).unwrap());
-                        let number = u64::from_str_radix(&filtered, 16)
-                            .map_err(|_| Self::Err::InvalidHexadecimalNumber)?;
-
-                        HexNumber::new(number, is_uppercase)
+                    let filtered = filter_underscore(value);
+                    let body = filtered
+                        .get(2..)
+                        .ok_or(Self::Err::InvalidHexadecimalNumber)?;
+                    if body.is_empty() {
+                        return Err(Self::Err::InvalidHexadecimalNumber);
                     }
-                    .into()
+
+                    let (mantissa, exponent, exponent_is_uppercase) =
+                        if let Some(index) = body.find(|character| character == 'p' || character == 'P') {
+                            let exponent_is_uppercase = body.as_bytes()[index] == b'P';
+                            let exponent = body
+                                .get(index + 1..)
+                                .filter(|exponent| !exponent.is_empty())
+                                .and_then(|exponent| exponent.parse::<i64>().ok())
+                                .ok_or(Self::Err::InvalidHexadecimalExponent)?;
+                            (&body[..index], Some(exponent), exponent_is_uppercase)
+                        } else {
+                            (body, None, false)
+                        };
+
+                    let mut parts = mantissa.split('.');
+                    let integer_digits = parts.next().unwrap_or("");
+                    let fractional_digits = parts.next();
+                    if parts.next().is_some()
+                        || integer_digits.is_empty() && fractional_digits.is_none()
+                    {
+                        return Err(Self::Err::InvalidHexadecimalNumber);
+                    }
+                    let fractional_digits = fractional_digits.unwrap_or("");
+                    if !integer_digits
+                        .bytes()
+                        .chain(fractional_digits.bytes())
+                        .all(|digit| digit.is_ascii_hexdigit())
+                    {
+                        return Err(Self::Err::InvalidHexadecimalNumber);
+                    }
+                    let digits = format!("{integer_digits}{fractional_digits}");
+                    let number = u64::from_str_radix(&digits, 16)
+                        .map_err(|_| Self::Err::InvalidHexadecimalNumber)?;
+
+                    let exponent = match (exponent, fractional_digits.len()) {
+                        (None, 0) if !mantissa.contains('.') => None,
+                        (exponent, fractional_digits) => {
+                            let fractional_exponent = i64::try_from(fractional_digits)
+                                .ok()
+                                .and_then(|digits| digits.checked_mul(4))
+                                .ok_or(Self::Err::InvalidHexadecimalExponent)?;
+                            Some(
+                                exponent
+                                    .unwrap_or(0)
+                                    .checked_sub(fractional_exponent)
+                                    .ok_or(Self::Err::InvalidHexadecimalExponent)?,
+                            )
+                        }
+                    };
+
+                    let mut hex = HexNumber::new(number, is_uppercase);
+                    if let Some(exponent) = exponent {
+                        hex = hex.with_exponent(exponent, exponent_is_uppercase);
+                    }
+                    hex.into()
                 } else {
                     // The guard above admits only `x`/`X`/`b`/`B`; `x`/`X` is
                     // handled above, so this is the binary case.
@@ -598,7 +638,7 @@ impl FromStr for NumberExpression {
             _ => {
                 // in Luau, underscores are valid everywhere in a number except
                 // after a `.`
-                if value.starts_with("._") {
+                if value.contains("._") {
                     return Err(Self::Err::InvalidDecimalNumber);
                 }
 
@@ -796,7 +836,6 @@ mod test {
             parse_integer_with_underscore_delimiter("123_456") => DecimalNumber::new(123_456_f64),
             parse_multiple_decimal("123.24") => DecimalNumber::new(123.24_f64),
             parse_multiple_decimal_with_underscore("123.245_6") => DecimalNumber::new(123.245_6_f64),
-            parse_multiple_decimal_with_underscore_after_point("0._24") => DecimalNumber::new(0.24_f64),
             parse_float_with_trailing_dot("123.") => DecimalNumber::new(123_f64),
             parse_starting_with_dot(".123") => DecimalNumber::new(0.123_f64),
             parse_digit_with_exponent("1e10") => DecimalNumber::new(1e10_f64).with_exponent(10, false),
@@ -821,6 +860,11 @@ mod test {
             parse_hex_number_with_mixed_case("0x1bF2A") => HexNumber::new(114_474, false),
             parse_hex_with_exponent("0x12p4") => HexNumber::new(18, false).with_exponent(4, false),
             parse_hex_with_exponent_uppercase("0xABP3") => HexNumber::new(171, false).with_exponent(3, true),
+            parse_hex_with_negative_exponent("0x1p-2") => HexNumber::new(1, false).with_exponent(-2, false),
+            parse_hex_with_fractional_exponent("0x1.8p2") => HexNumber::new(0x18, false).with_exponent(-2, false),
+            parse_hex_with_underscores_and_exponent("0x1_0p2") => HexNumber::new(0x10, false).with_exponent(2, false),
+            parse_hex_with_negative_fractional_exponent("0x1.8p-2") => HexNumber::new(0x18, false).with_exponent(-6, false),
+            parse_hex_with_fraction_without_exponent("0x1.8") => HexNumber::new(0x18, false).with_exponent(-4, false),
             parse_binary_zero("0b0") => BinaryNumber::new(0, false),
             parse_binary_zero_with_underscore_before_b("0_b1") => BinaryNumber::new(1, false),
             parse_binary_zero_with_underscore("0b1010_1100") => BinaryNumber::new(0b1010_1100, false),
@@ -833,6 +877,8 @@ mod test {
             missing_exponent_value("1e") => NumberParsingError::InvalidDecimalExponent,
             missing_exponent_value_uppercase("1E") => NumberParsingError::InvalidDecimalExponent,
             invalid_underscore_position("._1") => NumberParsingError::InvalidDecimalNumber,
+            invalid_underscore_after_point("0._24") => NumberParsingError::InvalidDecimalNumber,
+            invalid_underscore_after_point_mid_literal("1._2") => NumberParsingError::InvalidDecimalNumber,
             missing_negative_exponent_value("1e-") => NumberParsingError::InvalidDecimalExponent,
             missing_negative_exponent_value_uppercase("1E-") => NumberParsingError::InvalidDecimalExponent,
             invalid_underscore_before_negative_exponent("1e_-1") => NumberParsingError::InvalidDecimalExponent,
@@ -840,11 +886,9 @@ mod test {
             invalid_underscore_before_negative_exponent_uppercase("1E_-1") => NumberParsingError::InvalidDecimalExponent,
             invalid_underscore_before_positive_exponent_uppercase("1E_+1") => NumberParsingError::InvalidDecimalExponent,
             missing_hex_exponent_value("0x1p") => NumberParsingError::InvalidHexadecimalExponent,
-            negative_hex_exponent_value("0x1p-3") => NumberParsingError::InvalidHexadecimalExponent,
             missing_hex_exponent_value_uppercase("0x1P") => NumberParsingError::InvalidHexadecimalExponent,
             invalid_hex_exponent_value("0x1p1Z") => NumberParsingError::InvalidHexadecimalExponent,
             invalid_hex_exponent_value_uppercase("0x1P1Z") => NumberParsingError::InvalidHexadecimalExponent,
-            negative_hex_exponent_value_uppercase("0x1P-3") => NumberParsingError::InvalidHexadecimalExponent,
             invalid_digit_in_binary("0b190") => NumberParsingError::InvalidBinaryNumber,
             invalid_digit_in_binary_uppercase("0B190") => NumberParsingError::InvalidBinaryNumber,
         );
@@ -879,6 +923,9 @@ mod test {
             hex_number("0x12") => 0x12,
             hex_number_with_letter("0x12a") => 0x12a,
             hex_with_exponent("0x12p4") => 0x120,
+            hex_with_negative_exponent("0x1p-2") => 0.25,
+            hex_with_fractional_exponent("0x1.8p2") => 6,
+            hex_with_underscores_and_exponent("0x1_0p2") => 64,
             binary_zero("0b0") => 0b0,
             binary_ten("0b1010") => 0b1010,
         );
@@ -895,8 +942,32 @@ mod test {
 
         // A huge exponent saturates to infinity, as Lua's conversion does.
         let value = HexNumber::new(1, false)
-            .with_exponent(u32::MAX, false)
+            .with_exponent(i64::MAX, false)
             .compute_value();
         assert!(value.is_infinite());
+    }
+
+    #[test]
+    fn signed_and_fractional_hex_literals_round_trip() {
+        for input in [
+            "0x1p-2",
+            "0x1.8p2",
+            "0x1.8p-2",
+            "0x1_0p2",
+            "0x1.8",
+            "0X1.8P2",
+        ] {
+            let number: NumberExpression = input
+                .parse()
+                .unwrap_or_else(|error| panic!("`{input}` must parse: {error}"));
+            let printed = write_number(&number);
+            let reparsed: NumberExpression = printed
+                .parse()
+                .unwrap_or_else(|error| panic!("`{printed}` must reparse: {error}"));
+            assert!(
+                (number.compute_value() - reparsed.compute_value()).abs() < f64::EPSILON,
+                "`{input}` printed as `{printed}` with a different value"
+            );
+        }
     }
 }

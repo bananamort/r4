@@ -17,13 +17,14 @@ use crate::modules::{ModuleProvider, ModuleResolver, ResolveError, ResolvedModul
 use crate::nodes::{
     AssignStatement, Block, Expression, FunctionAssignment, FunctionCall, FunctionExpression,
     IfStatement, IndexExpression, Prefix, ReturnStatement, Statement, StringExpression, Type,
-    TypeName, TypedIdentifier, Variable, VariableAssignment,
+    TypeField, TypeName, TypedIdentifier, Variable, VariableAssignment,
 };
 use crate::parser::ParserError;
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::rules::NameGenerator;
 use crate::semantic::{
-    is_builtin_type_name, ModuleError, ModuleId, MultiModuleModel, SemanticError, TypeId,
+    is_builtin_type_name, ModuleError, ModuleId, MultiModuleModel, SemanticError, SymbolKind,
+    TypeId,
 };
 
 use super::convert::{convert_require, RequirePathConverter};
@@ -86,6 +87,14 @@ pub enum BundleError {
     },
     /// A cross-module reference could not be resolved by identity.
     Module(ModuleError),
+    /// An exported type would escape module scope while containing a
+    /// `typeof(...)` expression that depends on a module-local symbol.
+    TypeExpressionCapturesLocal {
+        /// The module key.
+        module: String,
+        /// The exported type name.
+        name: String,
+    },
 }
 
 impl From<ResolveError> for BundleError {
@@ -141,6 +150,11 @@ impl fmt::Display for BundleError {
                 module, name
             ),
             BundleError::Module(error) => write!(f, "{}", error),
+            BundleError::TypeExpressionCapturesLocal { module, name } => write!(
+                f,
+                "exported type `{}` in module `{}` captures a module-local value in typeof(...)",
+                name, module
+            ),
         }
     }
 }
@@ -301,10 +315,56 @@ struct TypeValidator<'a> {
     graph: &'a MultiModuleModel,
     module: ModuleId,
     error: Option<BundleError>,
+    skip_field_type_name: bool,
 }
 
 impl NodeProcessor for TypeValidator<'_> {
+    fn process_type_field(&mut self, type_field: &mut TypeField) {
+        if self.error.is_some() {
+            return;
+        }
+
+        let module = self.graph.module(self.module);
+        let namespace = type_field.get_namespace();
+        let Some(alias) = module.model.resolve_identifier(namespace) else {
+            self.error = Some(BundleError::Module(ModuleError::UnknownImportAlias {
+                module: module.key.clone(),
+                name: namespace.get_name().clone(),
+            }));
+            return;
+        };
+        let Some(target) = self.graph.import_target(self.module, alias) else {
+            self.error = Some(BundleError::Module(ModuleError::UnknownImportAlias {
+                module: module.key.clone(),
+                name: namespace.get_name().clone(),
+            }));
+            return;
+        };
+        let name = type_field.get_type_name().get_type_name().get_name();
+        if !self
+            .graph
+            .module(target)
+            .interface
+            .types
+            .contains_key(name)
+        {
+            self.error = Some(BundleError::Module(ModuleError::UnknownExport {
+                module: self.graph.module(target).key.clone(),
+                name: name.clone(),
+            }));
+            return;
+        }
+
+        // The field name is qualified by an imported namespace, not an
+        // unqualified type name. Its own type parameters are still visited.
+        self.skip_field_type_name = true;
+    }
+
     fn process_type_name(&mut self, type_name: &mut TypeName) {
+        if self.skip_field_type_name {
+            self.skip_field_type_name = false;
+            return;
+        }
         if self.error.is_some() {
             return;
         }
@@ -356,6 +416,7 @@ fn validate_cross_module_types(
             graph,
             module,
             error: None,
+            skip_field_type_name: false,
         };
         DefaultVisitor::visit_block(&mut block, &mut validator);
         if let Some(error) = validator.error {
@@ -374,6 +435,35 @@ struct TypeRenamer<'a> {
 }
 
 impl NodeProcessor for TypeRenamer<'_> {
+    fn process_type(&mut self, r#type: &mut Type) {
+        let Type::Field(field) = r#type else {
+            return;
+        };
+
+        let module = self.graph.module(self.module);
+        let Some(alias) = module.model.resolve_identifier(field.get_namespace()) else {
+            return;
+        };
+        let Some(target) = self.graph.import_target(self.module, alias) else {
+            return;
+        };
+        let name = field.get_type_name().get_type_name().get_name();
+        let Some(&id) = self.graph.module(target).interface.types.get(name) else {
+            return;
+        };
+        let Some(fresh) = self.global.get(&(target, id)) else {
+            return;
+        };
+
+        let mut identifier = field.get_type_name().get_type_name().clone();
+        identifier.set_name(fresh.clone());
+        let mut type_name = TypeName::new(identifier);
+        if let Some(parameters) = field.get_type_name().get_type_parameters() {
+            type_name = type_name.with_type_parameters(parameters.clone());
+        }
+        *r#type = Type::Name(type_name);
+    }
+
     fn process_type_name(&mut self, type_name: &mut TypeName) {
         let identifier = type_name.get_type_name();
 
@@ -421,6 +511,34 @@ fn referenced_types(model: &crate::semantic::SemanticModel, r#type: &Type) -> Ve
     let mut r#type = r#type.clone();
     DefaultVisitor::visit_type(&mut r#type, &mut collector);
     collector.ids
+}
+
+struct LocalTypeExpressionCollector<'a> {
+    model: &'a crate::semantic::SemanticModel,
+    found: bool,
+}
+
+impl NodeProcessor for LocalTypeExpressionCollector<'_> {
+    fn process_variable_expression(&mut self, identifier: &mut Identifier) {
+        if self.found {
+            return;
+        }
+        if let Some(symbol) = self.model.resolve_identifier(identifier) {
+            if self.model.symbol(symbol).kind != SymbolKind::Global {
+                self.found = true;
+            }
+        }
+    }
+}
+
+fn statement_has_local_type_expression(
+    statement: &Statement,
+    model: &crate::semantic::SemanticModel,
+) -> bool {
+    let mut statement = statement.clone();
+    let mut collector = LocalTypeExpressionCollector { model, found: false };
+    DefaultVisitor::visit_statement(&mut statement, &mut collector);
+    collector.found
 }
 
 struct ExtractedDeclaration {
@@ -509,6 +627,16 @@ fn hoist_exported_types(
         while let Some(index) = stack.pop() {
             if hoisted.insert(index) {
                 stack.extend(dependencies[index].iter().copied());
+            }
+        }
+
+        for &index in &hoisted {
+            let declaration = &declarations[index];
+            if statement_has_local_type_expression(&declaration.statement, model) {
+                return Err(BundleError::TypeExpressionCapturesLocal {
+                    module: module.key.clone(),
+                    name: declaration.name.clone(),
+                });
             }
         }
 
@@ -696,7 +824,10 @@ fn build_module_definition(modules: &str, path: &str, block: Block) -> Statement
         modules,
         StringExpression::from_value(path).into(),
     ));
-    let function = FunctionExpression::from_block(block);
+    // A module is a chunk; its top-level `...` is its own varargs. The loader
+    // invokes it with no extra arguments, so keep the wrapper variadic instead
+    // of turning valid module code into a non-vararg function error.
+    let function = FunctionExpression::from_block(block).variadic();
 
     AssignStatement::from_variable(variable, Expression::from(function)).into()
 }
@@ -740,6 +871,71 @@ mod test {
                 .any(|symbol| symbol.name == "__R4_VALUE_math_add" && symbol.read_count >= 1),
             "the exported value must be statically linked and read: {output}"
         );
+    }
+
+    #[test]
+    fn bundles_namespace_qualified_types() {
+        let (mut block, model) = analyze(
+            "local types = require('./types')\ntype Local = types.Box<number>\nreturn 0",
+        );
+        let mut provider = MemoryModuleProvider::new();
+        provider.insert(
+            "types",
+            "export type Box<T> = { value: T }\nreturn {}",
+        );
+
+        let bundled = bundle_modules(&mut block, &model, &provider).expect("bundling must succeed");
+        assert_eq!(bundled, 1);
+
+        let output = generate(&block);
+        assert!(
+            output.contains("__R4_TYPE_Box<number>"),
+            "the qualified type was not rewritten: {output}"
+        );
+        assert!(
+            !output.contains("types.__R4_TYPE_"),
+            "a qualified type was corrupted: {output}"
+        );
+
+        crate::Parser::default()
+            .luau()
+            .parse_analyzed(&output)
+            .unwrap_or_else(|error| panic!("bundled types do not analyze: {error}\n{output}"));
+    }
+
+    #[test]
+    fn rejects_exported_typeof_of_a_module_local() {
+        let (mut block, model) = analyze("local module = require('./module')\nreturn module");
+        let mut provider = MemoryModuleProvider::new();
+        provider.insert(
+            "module",
+            "local value = 1\nexport type Captured = typeof(value)\nreturn {}",
+        );
+
+        let error = bundle_modules(&mut block, &model, &provider)
+            .expect_err("a hoisted type must not capture a module local");
+
+        assert!(
+            matches!(
+                error,
+                BundleError::TypeExpressionCapturesLocal { ref module, ref name }
+                    if module == "module" && name == "Captured"
+            ),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn bundles_modules_with_chunk_varargs() {
+        let (mut block, model) = analyze("local module = require('./module')\nreturn module");
+        let mut provider = MemoryModuleProvider::new();
+        provider.insert("module", "return { args = { ... } }");
+
+        bundle_modules(&mut block, &model, &provider).expect("chunk varargs must bundle");
+
+        let output = generate(&block);
+        assert!(output.contains("function(...)"), "unexpected: {output}");
+        parse(&output);
     }
 
     #[test]

@@ -191,6 +191,21 @@ impl FunctionCall {
         method.map(|method| method.name)
     }
 
+    /// Removes and returns the method's type instantiation, if any.
+    pub fn take_method_type_instantiation(&mut self) -> Option<Vec<Type>> {
+        self.method
+            .as_mut()
+            .and_then(|method| method.types.take())
+    }
+
+    /// Removes and returns the tokens attached to a method type instantiation.
+    #[inline]
+    pub fn take_type_instantiation_tokens(&mut self) -> Option<TypeInstantiationTokens> {
+        self.tokens
+            .as_mut()
+            .and_then(|tokens| tokens.type_instantiation_tokens.take())
+    }
+
     /// Sets the arguments for this function call.
     #[inline]
     pub fn set_arguments(&mut self, arguments: Arguments) {

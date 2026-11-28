@@ -2811,6 +2811,7 @@ mod test {
                 create_identifier("Array", 5, 1),
                 ArrayType::new(TypeName::new(create_identifier("boolean", 15, 1)))
                     .with_tokens(ArrayTypeTokens {
+                        modifier: None,
                         opening_brace: spaced_token(13, 14),
                         closing_brace: token_at_first_line(23, 24),
                     })
@@ -2828,6 +2829,7 @@ mod test {
                     ).with_token(token_at_first_line(18, 19))
                 )
                     .with_tokens(ArrayTypeTokens {
+                        modifier: None,
                         opening_brace: spaced_token(13, 14),
                         closing_brace: token_at_first_line(24, 25),
                     })
@@ -3745,6 +3747,7 @@ mod test {
                 create_identifier("Array", 5, 0),
                 ArrayType::new(TypeName::new(create_identifier("T", 18, 1)))
                     .with_tokens(ArrayTypeTokens {
+                        modifier: None,
                         opening_brace: spaced_token(16, 17),
                         closing_brace: token_at_first_line(20, 21),
                     })

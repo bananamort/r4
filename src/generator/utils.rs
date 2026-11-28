@@ -1,14 +1,15 @@
 //! A module that contains the main [LuaGenerator](trait.LuaGenerator.html) trait
 //! and its implementations.
 
-use std::{cell::LazyCell, convert::TryInto};
+use std::{cell::LazyCell, collections::HashSet, convert::TryInto};
 
 use bstr::ByteSlice;
 
 use crate::nodes::{
-    Expression, FieldExpression, FunctionCall, IndexExpression, NumberExpression, Prefix,
-    Statement, StringSegment, TableExpression, TypedIdentifier, Variable,
+    Block, Expression, FieldExpression, FunctionCall, Identifier, IndexExpression, NumberExpression,
+    Prefix, Statement, StringSegment, TableExpression, TypedIdentifier, Variable,
 };
+use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 
 const QUOTED_STRING_MAX_LENGTH: usize = 60;
 const LONG_STRING_MIN_LENGTH: usize = 20;
@@ -16,7 +17,46 @@ const FORCE_LONG_STRING_NEW_LINE_THRESHOLD: usize = 6;
 
 thread_local! {
     pub(crate) static NIL_EXPRESSION: LazyCell<Expression> = LazyCell::new(Expression::nil);
-    pub(crate) static THROWAWAY_IDENTIFIER: LazyCell<TypedIdentifier> = LazyCell::new(|| TypedIdentifier::new("____darklua_throwaway_var"));
+}
+
+#[derive(Default)]
+struct IdentifierCollector {
+    names: HashSet<String>,
+}
+
+impl NodeProcessor for IdentifierCollector {
+    fn process_identifier(&mut self, identifier: &mut Identifier) {
+        self.names.insert(identifier.get_name().clone());
+    }
+
+    fn process_variable_expression(&mut self, identifier: &mut Identifier) {
+        self.names.insert(identifier.get_name().clone());
+    }
+}
+
+/// Returns a throwaway binding name that cannot capture any identifier in
+/// `block`.
+///
+/// A bare `local` is represented by an assignment with no variables; the
+/// generators must supply a name to make the statement valid. Reusing a fixed
+/// name would shadow a user binding with that name, so the name is derived from
+/// the block's complete identifier set.
+pub(crate) fn throwaway_identifier(block: &Block) -> TypedIdentifier {
+    let mut collector = IdentifierCollector::default();
+    DefaultVisitor::visit_block(&mut block.clone(), &mut collector);
+
+    let base = "____r4_throwaway";
+    if !collector.names.contains(base) {
+        return TypedIdentifier::new(base);
+    }
+    let mut suffix = 1usize;
+    loop {
+        let name = format!("{base}_{suffix}");
+        if !collector.names.contains(&name) {
+            return TypedIdentifier::new(name);
+        }
+        suffix += 1;
+    }
 }
 
 #[inline]

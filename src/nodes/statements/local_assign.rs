@@ -364,10 +364,12 @@ impl VariableAssignment {
         if let Some(last_value) = self.values.last_mut() {
             return last_value.mutate_last_token();
         }
-        self.variables
-            .last_mut()
-            .expect("local assign must have at least one variable")
-            .mutate_or_insert_token()
+        if let Some(last_variable) = self.variables.last_mut() {
+            return last_variable.mutate_or_insert_token();
+        }
+        // A bare `local` has no variable or value; its keyword is its only
+        // token, so never panic on an otherwise representable empty statement.
+        self.mutate_first_token()
     }
 
     super::impl_token_fns!(iter = [tokens] children = [variables]);
@@ -376,6 +378,15 @@ impl VariableAssignment {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn an_empty_assignment_has_a_last_token() {
+        let mut assignment = VariableAssignment::new(Vec::new(), Vec::new());
+
+        let _ = assignment.mutate_last_token();
+
+        assert!(assignment.get_tokens().is_some());
+    }
 
     mod pop_value {
         use super::*;

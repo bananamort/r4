@@ -8,7 +8,7 @@ use crate::nodes::{
     InterpolationSegment, Prefix, StringExpression, TupleArguments, TypedIdentifier,
     VariableAssignment,
 };
-use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
 use crate::rules::NameGenerator;
 use crate::semantic::SemanticModel;
 
@@ -61,6 +61,18 @@ struct RemoveInterpolatedStringProcessor<'a> {
 const DEFAULT_TOSTRING_IDENTIFIER: &str = "tostring";
 const DEFAULT_STRING_LIBRARY: &str = "string";
 const DEFAULT_STRING_FORMAT_NAME: &str = "format";
+
+/// Interpolation adjusts every value segment to exactly one value: a call that
+/// returns no values contributes `nil`, and a call that returns several
+/// contributes only its first. Parentheses perform the same adjustment for a
+/// call or `...` used as a function argument.
+fn adjust_to_single_value(expression: Expression) -> Expression {
+    if Evaluator::default().can_return_multiple_values(&expression) {
+        expression.in_parentheses()
+    } else {
+        expression
+    }
+}
 
 impl RemoveInterpolatedStringProcessor<'_> {
     fn tostring_prefix(&mut self) -> Prefix {
@@ -136,7 +148,9 @@ impl RemoveInterpolatedStringProcessor<'_> {
                 InterpolationSegment::Value(value_segment) => {
                     let prefix = self.tostring_prefix();
                     FunctionCall::from_prefix(prefix)
-                        .with_argument(value_segment.get_expression().clone())
+                        .with_argument(adjust_to_single_value(
+                            value_segment.get_expression().clone(),
+                        ))
                         .into()
                 }
             }
@@ -173,11 +187,11 @@ impl RemoveInterpolatedStringProcessor<'_> {
                         InterpolationSegment::String(_) => None,
                     })
                     .map(|value| match self.strategy {
-                        ReplacementStrategy::ToStringSpecifier => value,
+                        ReplacementStrategy::ToStringSpecifier => adjust_to_single_value(value),
                         ReplacementStrategy::StringSpecifier => {
                             let prefix = self.tostring_prefix();
                             FunctionCall::from_prefix(prefix)
-                                .with_argument(value)
+                                .with_argument(adjust_to_single_value(value))
                                 .into()
                         }
                     }),
@@ -314,6 +328,62 @@ mod test {
         insta::assert_snapshot!(
             generate(&block).trim(),
             @"return string.format('value = %s', tostring(value))"
+        );
+    }
+
+    #[test]
+    fn adjusts_a_zero_return_interpolation_to_nil() {
+        let (mut block, model) = analyze("local function none() end\nreturn `{none()}`");
+
+        remove_interpolated_string(&mut block, &model).expect("the libraries are stable");
+
+        insta::assert_snapshot!(
+            generate(&block).trim(),
+            @"local function none() end
+return tostring((none()))"
+        );
+    }
+
+    #[test]
+    fn adjusts_zero_return_segments_in_a_format_string() {
+        let (mut block, model) =
+            analyze("local function none() end\nreturn `x{none()}y`");
+
+        remove_interpolated_string(&mut block, &model).expect("the libraries are stable");
+
+        insta::assert_snapshot!(
+            generate(&block).trim(),
+            @"local function none() end
+return string.format('x%sy', tostring((none())))"
+        );
+    }
+
+    #[test]
+    fn adjusts_zero_return_segments_with_the_tostring_strategy() {
+        let (mut block, model) =
+            analyze("local function none() end\nreturn `x{none()}y`");
+
+        remove_interpolated_string_with_tostring(&mut block, &model)
+            .expect("the libraries are stable");
+
+        insta::assert_snapshot!(
+            generate(&block).trim(),
+            @"local function none() end
+return string.format('x%*y', (none()))"
+        );
+    }
+
+    #[test]
+    fn keeps_only_the_first_value_of_a_multi_return_segment() {
+        let (mut block, model) =
+            analyze("local function many() return 1, 2 end\nreturn `{many()}`");
+
+        remove_interpolated_string(&mut block, &model).expect("the libraries are stable");
+
+        insta::assert_snapshot!(
+            generate(&block).trim(),
+            @"local function many() return 1, 2 end
+return tostring((many()))"
         );
     }
 

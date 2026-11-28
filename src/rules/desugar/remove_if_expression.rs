@@ -61,7 +61,7 @@ impl Processor {
 impl NodeProcessor for Processor {
     fn process_expression(&mut self, expression: &mut Expression) {
         if let Expression::If(if_expression) = expression {
-            let else_result = if_expression.iter_branches().fold(
+            let else_result = if_expression.iter_branches().rev().fold(
                 if_expression.get_else_result().clone(),
                 |else_result, branch| {
                     self.convert_if_branch(
@@ -113,5 +113,22 @@ mod test {
 
         let value = assign.last_value().expect("the assignment has a value");
         assert_eq!(Evaluator::default().evaluate(value), LuaValue::Number(1.0));
+    }
+
+    #[test]
+    fn preserves_elseif_source_order() {
+        let (mut block, model) = analyze(
+            "local value = if false then 1 elseif first then 2 elseif second then 3 else 4",
+        );
+
+        remove_if_expression(&mut block, &model);
+
+        let output = generate(&block);
+        let first = output.find("first").expect("the first branch must exist");
+        let second = output.find("second").expect("the second branch must exist");
+        assert!(
+            first < second,
+            "elseif branches were reversed: {output}"
+        );
     }
 }

@@ -10,11 +10,18 @@ const DEFAULT_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Returns the base seed, optionally overridden by `R4_FUZZ_SEED`.
 pub fn base_seed(default: u64) -> u64 {
     match std::env::var("R4_FUZZ_SEED") {
-        Ok(value) => value
-            .parse::<u64>()
+        Ok(value) => parse_seed(&value)
             .unwrap_or_else(|error| panic!("R4_FUZZ_SEED must be a u64, got `{value}`: {error}")),
         Err(std::env::VarError::NotPresent) => default,
         Err(error) => panic!("could not read R4_FUZZ_SEED: {error}"),
+    }
+}
+
+fn parse_seed(value: &str) -> Result<u64, std::num::ParseIntError> {
+    if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16)
+    } else {
+        value.parse::<u64>()
     }
 }
 
@@ -93,5 +100,14 @@ mod test {
             fnv1a(b"dense_generator/fuzz_single_statement"),
             fnv1a(b"readable_generator/fuzz_single_statement")
         );
+    }
+
+    #[test]
+    fn seeds_accept_decimal_and_hex() {
+        assert_eq!(parse_seed("42").unwrap(), 42);
+        assert_eq!(parse_seed("0x2A").unwrap(), 42);
+        assert_eq!(parse_seed("0X2a").unwrap(), 42);
+        assert!(parse_seed("0xnothex").is_err());
+        assert!(parse_seed("-1").is_err());
     }
 }

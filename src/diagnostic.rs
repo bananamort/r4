@@ -579,20 +579,34 @@ impl<'a> DiagnosticFormatter<'a> {
             return Ok(header);
         };
 
-        let lines: Vec<&str> = self.source.lines().collect();
+        let lines: Vec<&str> = self
+            .source
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .collect();
         let line_index = location
             .start
+            .line
+            .checked_sub(1)
+            .ok_or(DiagnosticFormatError::InvalidLocation { location })?;
+        let end_line_index = location
+            .end
             .line
             .checked_sub(1)
             .ok_or(DiagnosticFormatError::InvalidLocation { location })?;
         let line = lines
             .get(line_index)
             .ok_or(DiagnosticFormatError::InvalidLocation { location })?;
+        let end_line = lines
+            .get(end_line_index)
+            .ok_or(DiagnosticFormatError::InvalidLocation { location })?;
         let line_length = line.chars().count() + 1;
+        let end_line_length = end_line.chars().count() + 1;
         if location.start.column < 1
             || location.start.column > line_length
             || location.end.column < 1
-            || location.end.column > line_length
+            || location.end.column > end_line_length
+            || location.end.line < location.start.line
         {
             return Err(DiagnosticFormatError::InvalidLocation { location });
         }
@@ -695,5 +709,31 @@ mod test {
         let source = "é = 1";
         let location = line_position(source, "é".len());
         assert_eq!(location, LinePosition::new(1, 2));
+    }
+
+    #[test]
+    fn validates_a_multiline_spans_end_against_its_own_line() {
+        let source = "a\nlonger line\n";
+        let formatter = DiagnosticFormatter::new(source);
+        let diagnostic = Diagnostic::error("multiline").with_location(LinePositionSpan::new(
+            LinePosition::new(1, 2),
+            LinePosition::new(2, 11),
+        ));
+
+        let rendered = formatter.render(&diagnostic).expect("the end fits line two");
+        assert!(rendered.contains('^'), "unexpected: {rendered}");
+    }
+
+    #[test]
+    fn renders_an_eof_location_after_a_trailing_newline() {
+        let source = "return 1\n";
+        let formatter = DiagnosticFormatter::new(source);
+        let diagnostic = Diagnostic::error("eof").with_location(LinePositionSpan::new(
+            LinePosition::new(2, 1),
+            LinePosition::new(2, 1),
+        ));
+
+        let rendered = formatter.render(&diagnostic).expect("the EOF line exists");
+        assert!(rendered.contains("  --> 2:1"), "unexpected: {rendered}");
     }
 }
