@@ -2,7 +2,7 @@ use std::mem;
 
 use crate::nodes::{
     AssignStatement, Block, FieldExpression, FunctionExpression, FunctionStatement, Identifier,
-    Statement, TypedIdentifier, Variable,
+    Statement, Token, TypedIdentifier, Variable,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::semantic::SemanticModel;
@@ -40,7 +40,7 @@ impl Processor {
         let generic_parameters = function.get_generic_parameters().cloned();
         let variadic_type = function.get_variadic_type().cloned();
         let return_type = function.get_return_type().cloned();
-        let tokens = function.get_tokens().cloned();
+        let mut tokens = function.get_tokens().cloned();
 
         let mut expression = FunctionExpression::new(
             mem::take(function.mutate_block()),
@@ -58,14 +58,20 @@ impl Processor {
         if let Some(return_type) = return_type {
             expression.set_return_type(return_type);
         }
-        if let Some(tokens) = tokens {
-            expression.set_tokens(tokens);
-        }
-
         if method.is_some() {
+            let original_parameter_count = expression.parameters_count();
             expression
                 .mutate_parameters()
                 .insert(0, TypedIdentifier::from(Identifier::new("self")));
+            if original_parameter_count > 0 {
+                if let Some(tokens) = tokens.as_mut() {
+                    tokens.parameter_commas.insert(0, Token::from_content(", "));
+                }
+            }
+        }
+
+        if let Some(tokens) = tokens {
+            expression.set_tokens(tokens);
         }
 
         AssignStatement::from_variable(variable, expression).into()
@@ -148,5 +154,25 @@ mod test {
             .luau()
             .parse_analyzed(&output)
             .unwrap_or_else(|error| panic!("lowered function does not reparse: {error}\n{output}"));
+    }
+
+    #[test]
+    fn formats_the_inserted_self_parameter_with_tokens() {
+        let code = "@native function t:m(x: number) end";
+        let (mut block, model) = crate::rules::test_support::analyze_luau_with_tokens(code);
+
+        convert_function_to_assignment(&mut block, &model);
+
+        let mut generator = crate::generator::TokenBasedLuaGenerator::new(code);
+        crate::generator::LuaGenerator::write_block(&mut generator, &block);
+        let output = generator.into_string();
+        assert!(
+            output.contains("self, x: number"),
+            "the inserted self parameter was not spaced: {output}"
+        );
+        crate::Parser::default()
+            .luau()
+            .parse_analyzed(&output)
+            .unwrap_or_else(|error| panic!("token-preserving output must parse: {error}\n{output}"));
     }
 }

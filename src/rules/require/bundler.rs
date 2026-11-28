@@ -798,7 +798,8 @@ fn build_loader(
     );
 
     let module_call =
-        FunctionCall::from_prefix(index_expression(modules, Expression::identifier(key)));
+        FunctionCall::from_prefix(index_expression(modules, Expression::identifier(key)))
+            .with_argument(Expression::identifier(key));
     let compute = VariableAssignment::from_variable(result).with_value(module_call);
     let store_cache = store_statement(cache, key, Expression::identifier(result));
     let store_loaded = store_statement(loaded, key, Expression::from(true));
@@ -822,8 +823,8 @@ fn build_module_definition(modules: &str, path: &str, block: Block) -> Statement
         StringExpression::from_value(path).into(),
     ));
     // A module is a chunk; its top-level `...` is its own varargs. The loader
-    // invokes it with no extra arguments, so keep the wrapper variadic instead
-    // of turning valid module code into a non-vararg function error.
+    // invokes it with the normalized module key, matching Lua's module loader
+    // convention and keeping `local name = ...` useful.
     let function = FunctionExpression::from_block(block).variadic();
 
     AssignStatement::from_variable(variable, Expression::from(function)).into()
@@ -922,12 +923,16 @@ mod test {
     fn bundles_modules_with_chunk_varargs() {
         let (mut block, model) = analyze("local module = require('./module')\nreturn module");
         let mut provider = MemoryModuleProvider::new();
-        provider.insert("module", "return { args = { ... } }");
+        provider.insert("module", "local name = ...\nreturn { name = name }");
 
         bundle_modules(&mut block, &model, &provider).expect("chunk varargs must bundle");
 
         let output = generate(&block);
         assert!(output.contains("function(...)"), "unexpected: {output}");
+        assert!(
+            output.contains("__R4_MODULES['module'](__R4_KEY)"),
+            "the module key was not forwarded: {output}"
+        );
         parse(&output);
     }
 

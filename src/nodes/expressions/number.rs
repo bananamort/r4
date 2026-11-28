@@ -163,6 +163,7 @@ impl DecimalNumber {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HexNumber {
     integer: u64,
+    digits: String,
     exponent: Option<(i64, bool)>,
     is_x_uppercase: bool,
     token: Option<Token>,
@@ -176,6 +177,7 @@ impl HexNumber {
     pub fn new(integer: u64, is_x_uppercase: bool) -> Self {
         Self {
             integer,
+            digits: format!("{integer:x}"),
             exponent: None,
             is_x_uppercase,
             token: None,
@@ -239,6 +241,16 @@ impl HexNumber {
         self.integer
     }
 
+    /// Returns the normalized hexadecimal digits of the mantissa.
+    ///
+    /// Unlike [`Self::get_raw_integer`], this retains every digit of a literal
+    /// that does not fit in `u64`, which is required for accurate hexadecimal
+    /// float round-trips.
+    #[inline]
+    pub fn get_raw_digits(&self) -> &str {
+        &self.digits
+    }
+
     /// Returns the exponent value, if one is present.
     #[inline]
     pub fn get_exponent(&self) -> Option<i64> {
@@ -247,16 +259,32 @@ impl HexNumber {
 
     /// Computes the actual numerical value represented by this hexadecimal number.
     pub fn compute_value(&self) -> f64 {
+        let value = if self.digits.len() <= 16 {
+            u64::from_str_radix(&self.digits, 16)
+                .map(|value| value as f64)
+                .unwrap_or_else(|_| self.accumulate_digits())
+        } else {
+            self.accumulate_digits()
+        };
+
         if let Some((exponent, _)) = self.exponent {
             // `2_u64.pow(exponent)` overflows for `exponent >= 64`. Scale in
             // `f64` instead, clamping the exponent so a huge power saturates to
             // infinity (or zero for a huge negative exponent) the way Lua's own
             // conversion does.
             let exponent = exponent.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-            self.integer as f64 * 2_f64.powi(exponent)
+            value * 2_f64.powi(exponent)
         } else {
-            self.integer as f64
+            value
         }
+    }
+
+    fn accumulate_digits(&self) -> f64 {
+        let mut value = 0.0;
+        for digit in self.digits.bytes() {
+            value = value * 16.0 + hex_digit_value(digit) as f64;
+        }
+        value
     }
 
     super::impl_token_fns!(iter = [token]);
@@ -547,6 +575,32 @@ fn filter_underscore(number: &str) -> String {
     number.chars().filter(|c| c != &'_').collect()
 }
 
+fn hex_digit_value(digit: u8) -> u8 {
+    match digit {
+        b'0'..=b'9' => digit - b'0',
+        b'a'..=b'f' => digit - b'a' + 10,
+        b'A'..=b'F' => digit - b'A' + 10,
+        _ => panic!("hex digits are validated before they reach HexNumber"),
+    }
+}
+
+fn normalize_hex_digits(digits: &str) -> String {
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        "0".to_owned()
+    } else {
+        digits.to_ascii_lowercase()
+    }
+}
+
+fn hex_digits_to_u64(digits: &str) -> u64 {
+    digits.bytes().fold(0u64, |value, digit| {
+        value
+            .wrapping_mul(16)
+            .wrapping_add(u64::from(hex_digit_value(digit)))
+    })
+}
+
 impl FromStr for NumberExpression {
     type Err = NumberParsingError;
 
@@ -563,6 +617,13 @@ impl FromStr for NumberExpression {
                 let is_uppercase = notation.is_uppercase();
 
                 if notation == 'x' || notation == 'X' {
+                    if value.contains("._") {
+                        return Err(Self::Err::InvalidHexadecimalNumber);
+                    }
+                    if value.contains("_-") || value.contains("_+") {
+                        return Err(Self::Err::InvalidHexadecimalExponent);
+                    }
+
                     let filtered = filter_underscore(value);
                     let body = filtered
                         .get(2..)
@@ -600,9 +661,9 @@ impl FromStr for NumberExpression {
                     {
                         return Err(Self::Err::InvalidHexadecimalNumber);
                     }
-                    let digits = format!("{integer_digits}{fractional_digits}");
-                    let number = u64::from_str_radix(&digits, 16)
-                        .map_err(|_| Self::Err::InvalidHexadecimalNumber)?;
+                    let digits =
+                        normalize_hex_digits(&format!("{integer_digits}{fractional_digits}"));
+                    let integer = hex_digits_to_u64(&digits);
 
                     let exponent = match (exponent, fractional_digits.len()) {
                         (None, 0) if !mantissa.contains('.') => None,
@@ -620,11 +681,14 @@ impl FromStr for NumberExpression {
                         }
                     };
 
-                    let mut hex = HexNumber::new(number, is_uppercase);
-                    if let Some(exponent) = exponent {
-                        hex = hex.with_exponent(exponent, exponent_is_uppercase);
+                    HexNumber {
+                        integer,
+                        digits,
+                        exponent: exponent.map(|exponent| (exponent, exponent_is_uppercase)),
+                        is_x_uppercase: is_uppercase,
+                        token: None,
                     }
-                    hex.into()
+                    .into()
                 } else {
                     // The guard above admits only `x`/`X`/`b`/`B`; `x`/`X` is
                     // handled above, so this is the binary case.
@@ -872,6 +936,40 @@ mod test {
             parse_binary_zero_uppercase_with_underscore_before_b("0_B1") => BinaryNumber::new(1, true),
         );
 
+        #[test]
+        fn parses_hex_floats_with_more_than_sixteen_digits() {
+            let number: NumberExpression = "0x1.0000000000000001p0".parse().unwrap();
+            assert_eq!(number.compute_value(), 1.0);
+            assert_eq!(number.compute_integer(), None);
+            match number {
+                NumberExpression::Hex(hex) => {
+                    assert_eq!(hex.get_raw_digits(), "10000000000000001");
+                    assert_eq!(hex.get_exponent(), Some(-64));
+                }
+                _ => panic!("expected a hexadecimal number"),
+            }
+
+            let number: NumberExpression = "0x0.00000000000000001p64".parse().unwrap();
+            assert_eq!(number.compute_value(), 0.0625);
+            match number {
+                NumberExpression::Hex(hex) => {
+                    assert_eq!(hex.get_raw_digits(), "1");
+                    assert_eq!(hex.get_exponent(), Some(-4));
+                }
+                _ => panic!("expected a hexadecimal number"),
+            }
+        }
+
+        #[test]
+        fn wraps_large_hex_integers_like_lua_integer_literals() {
+            let number: NumberExpression = "0x1_0000_0000_0000_0000".parse().unwrap();
+            assert_eq!(number.compute_integer(), Some(0));
+            assert_eq!(number.compute_value(), 2_f64.powi(64));
+
+            let number: NumberExpression = "0xffffffffffffffff".parse().unwrap();
+            assert_eq!(number.compute_integer(), Some(-1));
+        }
+
         test_parse_errors!(
             parse_empty_string("") => NumberParsingError::InvalidDecimalNumber,
             missing_exponent_value("1e") => NumberParsingError::InvalidDecimalExponent,
@@ -879,6 +977,9 @@ mod test {
             invalid_underscore_position("._1") => NumberParsingError::InvalidDecimalNumber,
             invalid_underscore_after_point("0._24") => NumberParsingError::InvalidDecimalNumber,
             invalid_underscore_after_point_mid_literal("1._2") => NumberParsingError::InvalidDecimalNumber,
+            invalid_hex_underscore_after_point("0x1._2") => NumberParsingError::InvalidHexadecimalNumber,
+            invalid_hex_underscore_before_negative_exponent("0x1_p_-2") => NumberParsingError::InvalidHexadecimalExponent,
+            invalid_hex_underscore_before_positive_exponent("0x1_p_+2") => NumberParsingError::InvalidHexadecimalExponent,
             missing_negative_exponent_value("1e-") => NumberParsingError::InvalidDecimalExponent,
             missing_negative_exponent_value_uppercase("1E-") => NumberParsingError::InvalidDecimalExponent,
             invalid_underscore_before_negative_exponent("1e_-1") => NumberParsingError::InvalidDecimalExponent,
@@ -950,7 +1051,14 @@ mod test {
     #[test]
     fn signed_and_fractional_hex_literals_round_trip() {
         for input in [
-            "0x1p-2", "0x1.8p2", "0x1.8p-2", "0x1_0p2", "0x1.8", "0X1.8P2",
+            "0x1p-2",
+            "0x1.8p2",
+            "0x1.8p-2",
+            "0x1_0p2",
+            "0x1.8",
+            "0X1.8P2",
+            "0x1.0000000000000001p0",
+            "0x0.00000000000000001p64",
         ] {
             let number: NumberExpression = input
                 .parse()

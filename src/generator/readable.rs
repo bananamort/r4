@@ -498,7 +498,7 @@ impl LuaGenerator for ReadableLuaGenerator {
 
     fn write_block(&mut self, block: &nodes::Block) {
         if self.throwaway_identifier.is_none() {
-            self.throwaway_identifier = Some(utils::throwaway_identifier(block));
+            self.throwaway_identifier = utils::throwaway_identifier(block);
         }
         let mut statements = block.iter_statements().peekable();
 
