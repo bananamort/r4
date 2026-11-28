@@ -351,7 +351,6 @@ fn default_reads_goto_as_an_identifier_for_lua51() {
         .expect("a Lua 5.2 goto statement");
 }
 
-
 #[test]
 fn default_reads_a_conflated_hex_integer_as_a_concatenation() {
     // The permissive lexer greedily reads `0xf3ad..x` as a malformed hex float
@@ -391,5 +390,4 @@ fn default_distinguishes_shift_prefixes_from_instantiation_calls() {
             .parse(code)
             .unwrap_or_else(|error| panic!("the default must detect Luau for `{code}`: {error}"));
     }
-
 }

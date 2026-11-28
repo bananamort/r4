@@ -3,8 +3,7 @@
 use r4::nodes::{
     BinaryExpression, BinaryOperator, DecimalNumber, ElseIfExpressionBranch, Expression,
     IfExpression, InterpolatedStringExpression, InterpolationSegment, ParentheseExpression,
-    StringSegment,
-    TypeCastExpression, TypeName, UnaryExpression, UnaryOperator, ValueSegment,
+    StringSegment, TypeCastExpression, TypeName, UnaryExpression, UnaryOperator, ValueSegment,
 };
 use r4::process::{Evaluator, LuaValue};
 
@@ -38,11 +37,7 @@ fn integer_arithmetic_follows_lua_53_floor_and_subtype_rules() {
     }
 
     assert_eq!(
-        evaluator.evaluate(&binary(
-            BinaryOperator::DoubleSlash,
-            integer(7),
-            integer(0)
-        )),
+        evaluator.evaluate(&binary(BinaryOperator::DoubleSlash, integer(7), integer(0))),
         LuaValue::Unknown
     );
     assert_eq!(
@@ -204,7 +199,10 @@ fn lua_values_convert_to_expressions_and_lua_number_strings() {
         assert!(value.to_expression().is_none());
     }
 
-    assert_eq!(LuaValue::from(vec![b'a', b'b']).to_expression(), Some(Expression::from("ab")));
+    assert_eq!(
+        LuaValue::from(vec![b'a', b'b']).to_expression(),
+        Some(Expression::from("ab"))
+    );
     assert_eq!(
         LuaValue::from(&b"cd"[..]).to_expression(),
         Some(Expression::from("cd"))
@@ -226,10 +224,7 @@ fn lua_values_convert_to_expressions_and_lua_number_strings() {
             LuaValue::from(expected)
         );
     }
-    assert_eq!(
-        LuaValue::Integer(7).string_coercion(),
-        LuaValue::from("7")
-    );
+    assert_eq!(LuaValue::Integer(7).string_coercion(), LuaValue::from("7"));
     assert_eq!(
         LuaValue::Number(1.25).string_coercion(),
         LuaValue::from("1.25")

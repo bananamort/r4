@@ -5,10 +5,9 @@ use r4::nodes::{
     Arguments, Block, Expression, FunctionBodyTokens, FunctionCall, FunctionCallTokens,
     FunctionStatement, Identifier, InterpolatedStringExpression, InterpolationSegment,
     LastStatement, OptionalType, ReturnStatement, Statement, StringSegment, StringType,
-    TableEntryType, TableExpression, TableIndexerType, TableLiteralPropertyType,
-    TablePropertyType, TableTokens, TableType,
-    Token, TupleArguments, Type, TypeDeclarationStatement, TypeName, TypedIdentifier, UnionType,
-    UnionTypeTokens, ValueSegment, VariableAssignment,
+    TableEntryType, TableExpression, TableIndexerType, TableLiteralPropertyType, TablePropertyType,
+    TableTokens, TableType, Token, TupleArguments, Type, TypeDeclarationStatement, TypeName,
+    TypedIdentifier, UnionType, UnionTypeTokens, ValueSegment, VariableAssignment,
 };
 use r4::Parser;
 
@@ -36,12 +35,15 @@ fn method_type_instantiation_falls_back_without_tokens() {
     });
     let block = Block::new(
         Vec::new(),
-        Some(LastStatement::Return(ReturnStatement::one(Expression::from(
-            call,
-        )))),
+        Some(LastStatement::Return(ReturnStatement::one(
+            Expression::from(call),
+        ))),
     );
     let output = generate(&block);
-    assert!(output.contains("object:method<<number,string>>()"), "{output}");
+    assert!(
+        output.contains("object:method<<number,string>>()"),
+        "{output}"
+    );
     Parser::default()
         .luau()
         .parse(&output)
@@ -78,12 +80,11 @@ fn function_return_type_and_typed_identifier_missing_tokens_are_synthesized() {
 
 #[test]
 fn union_intersection_optional_and_table_types_synthesize_separators() {
-    let union = UnionType::new(type_name("number"), type_name("string")).with_tokens(
-        UnionTypeTokens {
+    let union =
+        UnionType::new(type_name("number"), type_name("string")).with_tokens(UnionTypeTokens {
             leading_token: Some(Token::from_content("|")),
             separators: Vec::new(),
-        },
-    );
+        });
     let optional = OptionalType::new(union.clone()).with_token(Token::from_content("?"));
     let table = TableType::default()
         .with_property(TableEntryType::Property(TablePropertyType::new(
@@ -108,8 +109,8 @@ fn union_intersection_optional_and_table_types_synthesize_separators() {
     assert!(output.contains("\"key\""), "{output}");
     assert!(output.contains("["), "{output}");
 
-    let union = UnionType::new(type_name("number"), TypeName::new("string").into())
-        .with_tokens(UnionTypeTokens {
+    let union =
+        UnionType::new(type_name("number"), type_name("string")).with_tokens(UnionTypeTokens {
             leading_token: None,
             separators: Vec::new(),
         });

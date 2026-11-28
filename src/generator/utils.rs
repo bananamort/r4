@@ -745,30 +745,31 @@ mod test {
         let parenthesized = Prefix::Parenthese(Box::new(ParentheseExpression::new(
             Expression::identifier("x"),
         )));
-        let instantiation = Prefix::TypeInstantiation(Box::new(
-            TypeInstantiationExpression::new(parenthesized, vec![TypeName::new("T").into()]),
-        ));
+        let instantiation = Prefix::TypeInstantiation(Box::new(TypeInstantiationExpression::new(
+            parenthesized,
+            vec![TypeName::new("T").into()],
+        )));
         let call = FunctionCall::from_prefix(instantiation).with_arguments(Arguments::default());
         assert!(starts_with_parenthese(&call.into()));
 
-        let field = Prefix::Field(crate::nodes::FieldExpression::new(
+        let field = Prefix::Field(Box::new(crate::nodes::FieldExpression::new(
             Prefix::from_name("obj"),
             "field",
-        ));
+        )));
         let call = FunctionCall::from_prefix(field);
         assert!(!starts_with_parenthese(&call.into()));
 
-        let index = Prefix::Index(crate::nodes::IndexExpression::new(
+        let index = Prefix::Index(Box::new(crate::nodes::IndexExpression::new(
             Prefix::from_name("obj"),
             Expression::from(1.0),
-        ));
+        )));
         let call = FunctionCall::from_prefix(index);
         assert!(!starts_with_parenthese(&call.into()));
 
-        let variable = Variable::Field(crate::nodes::FieldExpression::new(
+        let variable = Variable::Field(Box::new(crate::nodes::FieldExpression::new(
             Prefix::from_name("obj"),
             "field",
-        ));
+        )));
         let assign = AssignStatement::new(vec![variable], vec![Expression::from(1.0)]);
         assert!(!starts_with_parenthese(&assign.into()));
     }

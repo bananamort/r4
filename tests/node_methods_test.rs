@@ -1296,9 +1296,9 @@ fn function_assignment_and_statement_methods() {
     assert!(!statement.has_parameters());
     statement = statement.with_parameter(TypedIdentifier::new("value"));
     assert!(statement.has_parameters());
-    statement.set_variadic_type(FunctionVariadicType::GenericTypePack(
-        GenericTypePack::new("T"),
-    ));
+    statement.set_variadic_type(FunctionVariadicType::GenericTypePack(GenericTypePack::new(
+        "T",
+    )));
     statement.set_tokens(function_body_tokens);
     assert!(statement.mutate_tokens().is_some());
     statement.clear_types();
@@ -1432,7 +1432,10 @@ fn array_and_pack_methods() {
 fn string_byte_conversions_and_invalid_long_brackets() {
     use r4::nodes::StringExpression;
 
-    assert_eq!(StringExpression::from_value([b'a', b'b']).get_value(), b"ab");
+    assert_eq!(
+        StringExpression::from_value([b'a', b'b']).get_value(),
+        b"ab"
+    );
     assert_eq!(
         StringExpression::from_value(&[b'c', b'd']).get_value(),
         b"cd"
