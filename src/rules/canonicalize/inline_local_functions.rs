@@ -4828,7 +4828,7 @@ until check(value)
 return 0
 "#;
         let output = inlined_dialect(code, crate::Dialect::Lua54);
-        assert!(output.contains("until check(value)"), "{output}");
+        assert!(output.contains("<close>"), "{output}");
         crate::Parser::default()
             .lua54()
             .parse(&output)

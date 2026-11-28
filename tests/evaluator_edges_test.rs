@@ -163,9 +163,8 @@ fn if_expressions_and_interpolated_strings_use_the_lookup() {
 #[test]
 fn cannot_raise_traverses_parentheses_casts_and_operators() {
     let evaluator = Evaluator::default();
-    let parenthesized = Expression::Parenthese(Box::new(ParentheseExpression::new(
-        Expression::from(1.0),
-    )));
+    let parenthesized =
+        Expression::Parenthese(Box::new(ParentheseExpression::new(Expression::from(1.0))));
     assert!(evaluator.cannot_raise(&parenthesized));
 
     let cast = Expression::TypeCast(TypeCastExpression::new(
@@ -214,10 +213,7 @@ fn lua_values_convert_to_expressions_and_lua_number_strings() {
         LuaValue::from(&b"cd"[..]).to_expression(),
         Some(string("cd"))
     );
-    assert_eq!(
-        LuaValue::from(b"ef").to_expression(),
-        Some(string("ef"))
-    );
+    assert_eq!(LuaValue::from(b"ef").to_expression(), Some(string("ef")));
 
     for (value, expected) in [
         (f64::NAN, "nan"),

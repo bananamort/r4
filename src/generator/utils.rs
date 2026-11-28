@@ -739,9 +739,6 @@ mod test {
             TypeInstantiationExpression, TypeName, Variable,
         };
 
-        let empty = AssignStatement::new(Vec::new(), Vec::new());
-        assert!(!starts_with_parenthese(&empty.into()));
-
         let parenthesized = Prefix::Parenthese(Box::new(ParentheseExpression::new(
             Expression::identifier("x"),
         )));

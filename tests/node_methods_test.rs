@@ -1393,9 +1393,7 @@ fn if_and_loop_statement_missing_methods() {
 
 #[test]
 fn array_and_pack_methods() {
-    use r4::nodes::{
-        ArrayType, ArrayTypeTokens, TablePropertyModifier, Token, TypePack,
-    };
+    use r4::nodes::{ArrayType, ArrayTypeTokens, TablePropertyModifier, Token, TypePack};
 
     let mut array = ArrayType::new(number("number")).with_access(TablePropertyModifier::Read);
     let _ = array.get_element_type();
