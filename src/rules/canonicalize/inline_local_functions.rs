@@ -4714,6 +4714,159 @@ mod test {
     }
 
     #[test]
+    fn body_scans_every_statement_and_expression_shape() {
+        let code = r#"
+local outer = 1
+local function shaped(a: number, b: number)
+    local t = { a, key = b, [a] = b }
+    t[1] = a
+    local function nested(x: number): number
+        return x
+    end
+    local x = if a < b then b else t[1]
+    local y = `{a}:{b}`
+    local z = #t + -b
+    a += 1
+    while a < b do
+        a += 1
+    end
+    for i = 1, 3, 1 do
+        if i == 2 then
+            break
+        else
+            t[1] = i
+        end
+    end
+    for k, v in pairs(t) do
+        t[k] = v
+    end
+    repeat
+        a = a + 1
+    until a > b
+    return (x :: number) + z + nested(a) + #y
+end
+return shaped(outer, 2)
+"#;
+        let output = inlined_dialect(code, crate::Dialect::Luau);
+        assert!(!output.contains("shaped(outer, 2)"), "{output}");
+        crate::Parser::default()
+            .luau()
+            .parse(&output)
+            .unwrap_or_else(|error| panic!("failed to reparse:\n{error}\n{output}"));
+    }
+
+    #[test]
+    fn inlines_calls_in_keys_if_expressions_and_parentheses() {
+        let code = r#"
+local function value(x: number): number
+    return x
+end
+local t = { 1, 2 }
+local key = 1
+return (value(key)), { [value(1)] = t[value(2)] }, if value(true) then value(3) else value(4)
+"#;
+        let output = inlined_dialect(code, crate::Dialect::Luau);
+        assert!(!output.contains("value(key)"), "{output}");
+        assert!(!output.contains("value(1)"), "{output}");
+        assert!(!output.contains("value(2)"), "{output}");
+        assert!(!output.contains("value(true)"), "{output}");
+        crate::Parser::default()
+            .luau()
+            .parse(&output)
+            .unwrap_or_else(|error| panic!("failed to reparse:\n{error}\n{output}"));
+    }
+
+    #[test]
+    fn lowers_returns_from_every_loop_and_nested_function() {
+        let code = r#"
+local function classify(n)
+    if n < 0 then
+        return 0
+    else
+        return 1
+    end
+    while n > 0 do
+        return 2
+    end
+    repeat
+        return 3
+    until true
+    for i = 1, n do
+        return 4
+    end
+    for k, v in pairs({}) do
+        return 5
+    end
+    local function inner()
+        return 6
+    end
+    local result = inner()
+    return result
+end
+return classify(1)
+"#;
+        let output = inlined_output(code);
+        assert!(!output.contains("classify(1)"), "{output}");
+        parse(&output);
+    }
+
+    #[test]
+    fn repeat_condition_with_a_nested_close_local_uses_the_fallback() {
+        let code = r#"
+local function check(value)
+    return value > 2
+end
+repeat
+    local value = 1
+    if value then
+        print(value)
+    else
+        local resource <close> = open()
+        print(resource)
+    end
+until check(value)
+return 0
+"#;
+        let output = inlined_dialect(code, crate::Dialect::Lua54);
+        assert!(output.contains("until check(value)"), "{output}");
+        crate::Parser::default()
+            .lua54()
+            .parse(&output)
+            .unwrap_or_else(|error| panic!("failed to reparse:\n{error}\n{output}"));
+    }
+
+    #[test]
+    fn repeat_continue_in_an_else_branch_is_lowered() {
+        let code = r#"
+local i = 0
+local function check()
+    return i >= 4
+end
+repeat
+    i = i + 1
+    if i == 2 then
+        if i < 0 then
+            print(0)
+        else
+            continue
+        end
+    else
+        print(i)
+    end
+    if i == 3 then continue end
+until check()
+return i
+"#;
+        let output = inlined_dialect(code, crate::Dialect::Luau);
+        assert!(!output.contains("until check"), "{output}");
+        assert!(!output.contains("continue"), "{output}");
+        crate::Parser::default()
+            .luau()
+            .parse(&output)
+            .unwrap_or_else(|error| panic!("failed to reparse:\n{error}\n{output}"));
+    }
+
+    #[test]
     fn the_inlined_output_reparses() {
         for code in [
             "local function add(a, b)\n    local sum = a + b\n    return sum\nend\nreturn add(1, 2)",

@@ -57,7 +57,7 @@ builds the crate on that exact version as well as the latest stable.
 ```sh
 cargo test --workspace --all-targets
 cargo clippy --all-targets --all-features -- -D warnings
-cargo llvm-cov --workspace --all-features --fail-under-lines 94
+cargo llvm-cov --workspace --all-features --fail-under-lines 95
 ```
 
 The `luau_execution_oracle_test` integration test runs a corpus of programs in

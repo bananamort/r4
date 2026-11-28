@@ -45,3 +45,28 @@ fn parser_error_kinds_and_diagnostics() {
     assert!(matches!(converted, AnalyzedParseError::Parse(_)));
     assert!(!converted.to_string().is_empty());
 }
+
+#[test]
+fn ambiguous_and_panic_errors_have_structured_diagnostics() {
+    let ambiguous = Parser::default()
+        .parse("local x = a << b >> (c)")
+        .expect_err("the overlap is ambiguous");
+    let diagnostics = ambiguous.to_diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, Some("parse/ambiguous-dialect"));
+    assert_eq!(ambiguous.to_diagnostic(), diagnostics[0]);
+
+    let panic = Parser::default()
+        .luau()
+        .parse("return 3 & 1")
+        .expect_err("the upstream panic becomes an error");
+    let diagnostics = panic.to_diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, Some("parse/panic"));
+    assert!(
+        diagnostics[0].message.contains("panicked"),
+        "{:?}",
+        diagnostics[0]
+    );
+    assert_eq!(panic.to_diagnostic(), diagnostics[0]);
+}

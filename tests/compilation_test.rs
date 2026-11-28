@@ -237,11 +237,44 @@ fn compilation_cache_diagnostics_and_resolution_surface() {
     let _ = compilation.binding_of(tree, &identifier);
 
     let provider = MemoryModuleProvider::new();
-    assert!(compilation
+    let unknown = compilation
         .resolve_modules(TreeId(9999), &provider)
-        .is_err());
+        .expect_err("an unknown root cannot resolve");
+    assert_eq!(unknown.code, Some("compile/unknown-tree"));
     let _ = compilation.model(tree);
     let _ = compilation.source(tree);
+}
+
+#[test]
+fn recovering_fatal_parse_errors_and_refresh_failures_are_recorded() {
+    let mut compilation = Compilation::with_parser(Parser::default().luau());
+    let error = compilation
+        .add_tree_recovering("return 3 & 1")
+        .expect_err("the upstream panic is fatal even with recovery");
+    assert_eq!(error.code, Some("parse/panic"));
+    assert!(compilation.diagnostics().contains(&error));
+    assert!(compilation.is_empty());
+
+    let mut compilation = Compilation::new();
+    compilation.set_options(SemanticOptions {
+        strict_globals: true,
+        strict_types: false,
+    });
+    let tree = compilation
+        .add_tree("return 1")
+        .expect("the initial tree analyzes");
+    compilation
+        .block_mut(tree)
+        .expect("the tree exists")
+        .set_last_statement(r4::nodes::ReturnStatement::one(Expression::identifier(
+            "missing",
+        )));
+    let error = compilation
+        .refresh_tree(tree)
+        .expect_err("the refreshed tree has an undeclared symbol");
+    assert_eq!(error.code, Some("semantic/undeclared-symbol"));
+    assert!(compilation.diagnostics().contains(&error));
+    assert!(compilation.tree(tree).unwrap().is_stale());
 }
 
 #[test]

@@ -668,6 +668,109 @@ mod test {
             vec![true.into()],
         ));
         assert!(throwaway_identifier(&ordinary).is_none());
+
+        let mut collisions = Block::default();
+        collisions.push_statement(crate::nodes::VariableAssignment::new(
+            vec![
+                TypedIdentifier::new("____r4_throwaway"),
+                TypedIdentifier::new("____r4_throwaway_1"),
+            ],
+            vec![true.into(), false.into()],
+        ));
+        collisions.push_statement(crate::nodes::VariableAssignment::new(
+            Vec::new(),
+            Vec::new(),
+        ));
+        assert_eq!(
+            throwaway_identifier(&collisions).map(|identifier| identifier.get_name().to_owned()),
+            Some("____r4_throwaway_2".to_owned())
+        );
+    }
+
+    #[test]
+    fn break_helpers_cover_empty_and_boundary_strings() {
+        assert!(!break_long_string(""));
+        assert!(break_long_string("["));
+        assert!(!break_long_string("x"));
+
+        assert!(!break_variable_arguments(""));
+        assert!(break_variable_arguments("."));
+        assert!(break_variable_arguments(".x"));
+        assert!(break_variable_arguments("1x"));
+        assert!(!break_variable_arguments("x"));
+
+        assert!(!break_minus(""));
+        assert!(break_minus("-"));
+        assert!(!break_minus("x"));
+
+        assert!(!break_equal(""));
+        assert!(break_equal(">"));
+        assert!(!break_equal("x"));
+
+        assert!(!break_concat(""));
+        assert!(break_concat("."));
+        assert!(break_concat(".x"));
+        assert!(break_concat("1x"));
+        assert!(!break_concat("x"));
+    }
+
+    #[test]
+    fn interpolated_segments_escape_delimiters_and_empty_segments() {
+        use crate::nodes::StringSegment;
+
+        assert_eq!(
+            write_interpolated_string_segment(&StringSegment::from_value("")),
+            ""
+        );
+        assert_eq!(
+            write_interpolated_string_segment(&StringSegment::from_value("`{x}")),
+            "\\`\\{x}"
+        );
+        assert_eq!(
+            write_interpolated_string_segment(&StringSegment::from_value("a\nb")),
+            "a\\nb"
+        );
+    }
+
+    #[test]
+    fn statement_prefix_helpers_cover_empty_and_parenthesized_forms() {
+        use crate::nodes::{
+            Arguments, AssignStatement, Expression, FunctionCall, ParentheseExpression, Prefix,
+            TypeInstantiationExpression, TypeName, Variable,
+        };
+
+        let empty = AssignStatement::new(Vec::new(), Vec::new());
+        assert!(!starts_with_parenthese(&empty.into()));
+
+        let parenthesized = Prefix::Parenthese(Box::new(ParentheseExpression::new(
+            Expression::identifier("x"),
+        )));
+        let instantiation = Prefix::TypeInstantiation(Box::new(
+            TypeInstantiationExpression::new(parenthesized, vec![TypeName::new("T").into()]),
+        ));
+        let call = FunctionCall::from_prefix(instantiation).with_arguments(Arguments::default());
+        assert!(starts_with_parenthese(&call.into()));
+
+        let field = Prefix::Field(crate::nodes::FieldExpression::new(
+            Prefix::from_name("obj"),
+            "field",
+        ));
+        let call = FunctionCall::from_prefix(field);
+        assert!(!starts_with_parenthese(&call.into()));
+
+        let index = Prefix::Index(crate::nodes::IndexExpression::new(
+            Prefix::from_name("obj"),
+            Expression::from(1.0),
+        ));
+        let call = FunctionCall::from_prefix(index);
+        assert!(!starts_with_parenthese(&call.into()));
+
+        let variable = Variable::Field(crate::nodes::FieldExpression::new(
+            Prefix::from_name("obj"),
+            "field",
+        ));
+        let assign = AssignStatement::new(vec![variable], vec![Expression::from(1.0)]);
+        assert!(!starts_with_parenthese(&assign.into()));
     }
 
     mod write_string {

@@ -350,3 +350,46 @@ fn default_reads_goto_as_an_identifier_for_lua51() {
         .parse("::again::\ngoto again")
         .expect("a Lua 5.2 goto statement");
 }
+
+
+#[test]
+fn default_reads_a_conflated_hex_integer_as_a_concatenation() {
+    // The permissive lexer greedily reads `0xf3ad..x` as a malformed hex float
+    // token. The dialects with a non-greedy number lexer read the source as the
+    // concatenation `0xf3ad .. x`.
+    for code in ["return 0xf3ad..x", "local value = 0xf3ad..x\nreturn value"] {
+        let block = Parser::default()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("the default must parse `{code}`: {error}"));
+        r4::semantic::SemanticAnalyzer::new()
+            .analyze(&block)
+            .unwrap_or_else(|error| panic!("`{code}` must analyze: {error}"));
+        assert!(generate(&block).contains(".."), "{code}");
+    }
+}
+
+#[test]
+fn default_distinguishes_shift_prefixes_from_instantiation_calls() {
+    // A parenthesized or indexed prefix is walked back to its start so a `<<`
+    // at statement position is not mistaken for an expression-position shift.
+    for code in [
+        "return (a) << b >> c",
+        "return a[b] << c >> d",
+        "return a.b << c >> d",
+        "f<<T>>(x)",
+        "obj:m<<T>>(x)",
+        "return obj:m<<T>>(x)",
+    ] {
+        Parser::default()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("the default must parse `{code}`: {error}"));
+    }
+
+    // A `>>` followed by a token that cannot continue a shift is Luau-only.
+    for code in ["return f<<T>>", "return f<<T>>.x", "return f<<T>>:m()"] {
+        Parser::default()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("the default must detect Luau for `{code}`: {error}"));
+    }
+
+}
