@@ -970,6 +970,35 @@ mod test {
             assert_eq!(number.compute_integer(), Some(-1));
         }
 
+        #[test]
+        fn large_hex_values_follow_the_evaluator_dialect() {
+            use crate::nodes::Expression;
+            use crate::process::{Evaluator, LuaValue};
+            use crate::Dialect;
+
+            let expression: Expression = "0x1_0000_0000_0000_0000"
+                .parse::<NumberExpression>()
+                .unwrap()
+                .into();
+            assert_eq!(
+                Evaluator::for_dialect(Dialect::Lua54).evaluate(&expression),
+                LuaValue::Integer(0)
+            );
+            assert_eq!(
+                Evaluator::for_dialect(Dialect::Luau).evaluate(&expression),
+                LuaValue::Number(2_f64.powi(64))
+            );
+
+            let expression: Expression = "0x1.0000000000000001p0"
+                .parse::<NumberExpression>()
+                .unwrap()
+                .into();
+            assert_eq!(
+                Evaluator::for_dialect(Dialect::Lua54).evaluate(&expression),
+                LuaValue::Number(1.0)
+            );
+        }
+
         test_parse_errors!(
             parse_empty_string("") => NumberParsingError::InvalidDecimalNumber,
             missing_exponent_value("1e") => NumberParsingError::InvalidDecimalExponent,
