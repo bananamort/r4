@@ -183,7 +183,10 @@ fn complex_expressions_and_function_types_generate_valid_output() {
         "local x: { [number]: string } = t\nreturn x",
         "local x: (number | string)? = nil\nreturn x",
         "local x: { read number } = t\nreturn x",
+        "type function f<T>(x: T) return x end",
+        "type I = (number | string) & boolean",
         "return `a {b} c`",
+        "return [[a long string value that is comfortably longer than sixty characters]]",
     ] {
         let block = Parser::default()
             .luau()

@@ -596,6 +596,12 @@ mod test {
         let tokens = significant(") << T >> (x)");
         let refs: Vec<&Token> = tokens.iter().collect();
         assert_eq!(prefix_start(&refs, angle(&tokens)), 1);
+        let tokens = significant("( << T >> (x)");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(prefix_start(&refs, angle(&tokens)), 1);
+        let tokens = significant("+ << T >> (x)");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(prefix_start(&refs, angle(&tokens)), 1);
     }
 
     #[test]
@@ -696,6 +702,8 @@ mod test {
         assert!(is_statement_boundary(&tokens[0]));
         let tokens = significant("(");
         assert!(!is_statement_boundary(&tokens[0]));
+        let tokens = significant("return");
+        assert!(!is_statement_boundary(&tokens[0]));
 
         let tokens = significant("@");
         assert!(!is_expression_token(&tokens[0], false));
@@ -708,6 +716,8 @@ mod test {
         assert!(!is_type_token(&tokens[0]));
 
         let tokens = significant("a");
+        assert!(is_type_token(&tokens[0]));
+        let tokens = significant(".");
         assert!(is_type_token(&tokens[0]));
     }
 }
