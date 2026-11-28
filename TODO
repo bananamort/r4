@@ -1,0 +1,44 @@
+# r4 Audit Remediation Tasks
+
+Work through tasks in order (`T1` -> `T7`). Guardrails (non-negotiable): no dummy stubs or partial deferrals; zero heuristic fallbacks (fail fast with typed errors, never guess dialects or drop trivia/types); keep AST nodes clean and `Send + Sync`; maintain `#![deny(clippy::all)]`, clean `rustfmt`, MSRV `1.89.0`, `>= 94%` coverage, and zero warnings; **validate purely via CI (no local `cargo test`/`build`/`check`/`clippy`/`fmt` runs)**; check off each item only after both the fix and its automated tests are implemented. Do not inspect or modify `references/`.
+
+## T1: Desugar Correctness & Luau Metadata Preservation (High)
+- [x] `src/rules/desugar/remove_if_expression.rs:63-80` — Change `iter_branches().fold(...)` to right-to-left (`iter_branches().rev().fold(...)`) so `elseif` chains preserve source priority and condition evaluation order. Add 2+ `elseif` branch + execution oracle tests.
+- [x] `src/rules/desugar/remove_interpolated_string.rs:136-141, 175-184` — Adjust interpolated value segments to a single value (e.g., parenthesize zero/multi-return expressions) so `` `{none()}` `` and `` `x{none()}y` `` do not crash `tostring(...)` / `string.format(...)` with `missing argument #1`. Cover both strategies in unit and Luau execution oracle tests.
+- [x] `src/rules/desugar/remove_method_call.rs:48-55` & `src/nodes/function_call.rs:186-192` — Preserve `method.types` (`type_instantiation_tokens`) when lowering `obj:m<<T>>(...)` to `obj.m<<T>>(obj, ...)` instead of dropping `method.types` and leaving dangling tokens.
+- [x] `src/rules/desugar/convert_function_to_assignment.rs:39-52` & `src/rules/desugar/convert_local_function_to_assignment.rs:92-101` — Preserve `attributes`, `generic_parameters`, `variadic_type`, and `return_type` on the lowered `FunctionExpression` so parameter annotations do not retain dangling `<T>` references or lose attributes/types.
+
+## T2: Escape Analysis, Purity & Stability Guards (High)
+- [x] `src/rules/canonicalize/compute_expression.rs:25-49` — In `fold`, verify `evaluator.is_pure(binary.left())` before short-circuiting `BinaryOperator::And` / `BinaryOperator::Or`, so `{ side_effect() } and 42` or `(not { side_effect() }) or 42` does not delete impure subexpressions.
+- [x] `src/semantic/escape.rs:215` — Analyze `Statement::Function(function)` target names (`function.get_name()` base/fields/method) using the same environment-write, prefix-base, and `field_writes` tracking as `AssignStatement` (`function math.floor()`, `function _G.foo()`, `function tbl.f()`).
+- [x] `src/rules/canonicalize/remove_debug_profiling.rs:56-66` — Add `!model.global_table_is_stable(DEBUG_LIBRARY_NAME)` alongside `model.global_environment_is_open()` so `debug.profilebegin = custom` / `function debug.profilebegin() end` prevents removal.
+
+## T3: Bundler, Linker, Alias & Module Path Resolution (High / Medium)
+- [x] `src/rules/require/link.rs:177-182` & `src/semantic/module.rs:705-795` — Detect non-final/early `return` statements in `extract_interface` / module linking and withhold static value linking when a module can return early (preventing uninitialized `nil` reads on `__R4_VALUE_*`).
+- [x] `src/rules/require/bundler.rs:307-401, 533-581` & `src/nodes/children.rs:1301-1312` — Stop treating `TypeField::get_type_name()` (`M.ExportedType`) as an unqualified `TypeName` in `TypeValidator` / `TypeRenamer`; resolve module-qualified `TypeField`s properly (e.g., to the hoisted `TypeName(__R4_TYPE_...)` instead of invalid `M.__R4_TYPE_...`), and reject or avoid hoisting `export type` aliases whose `typeof(local)` (`ExpressionType`) would escape module scope.
+- [x] `src/rules/require/bundler.rs:694-702` — Support chunk-level varargs (`...`) inside `build_module_definition` instead of unconditionally wrapping modules in non-variadic `function() ... end`.
+- [x] `src/rules/require/alias.rs:180-218` — Implement `process_prefix_expression` in `validate_aliased_paths` so `require("@missing/mod").field` / `require("@missing/mod")()` returns `AliasError::UnresolvedAlias` rather than silently skipping.
+- [x] `src/rules/require/alias.rs:233-253` & `src/modules.rs:207-217, 623-644` — Fix `..` segment underflow in `join_paths` (preserve leading `..` when `target` starts with `../`) and `join_relative` (preserve/reject leading `..` instead of dropping above root into in-root paths), and harden `FileSystemModuleProvider::safe_join` / `path_for` with canonicalized path checks against symlink escapes outside `self.root`.
+
+## T4: Number Parsing & Generator Boundary Fixes (Medium / Low)
+- [x] `src/nodes/expressions/number.rs:565-603` (& `src/generator/utils.rs:221-292` if needed) — Support negative hex exponents (`0x1p-2`), fractional hex literals (`0x1.8p2`), underscores inside hex literals with `p`/`P` exponents (`0x1_0p2`), and reject `._` anywhere inside decimal literals (not only `starts_with("._")`). Cover round-trips in unit and multi-dialect execution oracle tests.
+- [x] `src/generator/dense.rs:54-79, 144-147` (& check `src/generator/readable.rs`) — Fix `merge_char` popping `self.last_push_length` (UTF-8 byte length) as `char`s; pop/slice by exact char or byte boundaries so multi-byte UTF-8 prefixes (e.g., `f"α"()` at `column_span`) do not corrupt output.
+- [x] `src/generator/token_based.rs:1333-1345` — Index `tokens.commas.get(i + type_variables_len)` in `write_generic_parameters_with_tokens`'s `iter_generic_type_pack` loop (`<T, U..., V...>`).
+
+## T5: AST Converter, Throwaway Var & Diagnostics (Low)
+- [x] `src/ast_converter.rs:2254-2262` — Preserve `read`/`write` `access` modifiers on `TypeInfo::Array` (`{ read number }`) in the AST node, generators, and converter.
+- [x] `src/ast_converter.rs:427-436` — Copy `next_literal.leading_trivia()` onto synthesized `closing_brace` tokens in `MakeInterpolatedString`.
+- [x] `src/nodes/statements/local_assign.rs:326-371` & `src/generator/utils.rs:19` — Avoid hardcoded `"____darklua_throwaway_var"` identifier collisions when lowering empty-LHS `local` statements, and guard `VariableAssignment::mutate_last_token` against empty `variables` + `values`.
+- [x] `src/diagnostic.rs:582-598` — Preserve trailing-newline EOF lines (`split('\n')` vs `.lines()`) and validate multi-line `location.end.column` against `location.end.line` rather than `location.start.line`.
+
+## T6: Fuzzing, Pass Oracle & CI Hardening
+- [x] `tests/ast_fuzzer/random.rs:99-104` — Fix `full_range(start, bound)` to return `start` (not `0`) when `start == bound`.
+- [x] `tests/ast_fuzzer/random.rs:424-438` — Include valid multi-byte UTF-8 strings in `generate_string_content` (or dedicated fuzzer corpus) so UTF-8 generator wrapping bugs are fuzzed.
+- [x] `tests/ast_fuzzer/seed.rs:11-19` — Support `0x`/`0X`-prefixed hex seeds in `R4_FUZZ_SEED` in addition to decimal `u64` (still failing loudly on invalid values).
+- [x] `tests/fuzz_generator.rs:329-357` — Derive inner `fuzz_column_span` seeds with `ast_fuzzer::seed::iteration_seed(seed, i)` in both `dense_generator/column_span` (line 336) and `readable_generator/column_span` (line 352).
+- [x] `tests/pass_oracle_test.rs` — Add `debug.profilebegin(...)` to `LUAU_PROGRAMS`, extend `canonicalize_passes_make_observed_progress` beyond the current 5 passes to cover the remaining 13 canonicalize passes (`convert_index_to_field`, `remove_nil_declarations`, `remove_empty_do`, `remove_call_parens`, `compute_expression`, `remove_assertions`, `remove_debug_profiling`, `remove_unused_variables`, `remove_unused_labels`, `remove_dead_stores`, `remove_unreachable_code`, `group_local`, `hoist_loop_invariants`), add non-trivial `require` fixtures to the `require` pass oracle, and add execution-equivalence oracle checks (Luau & Lua 5.4) covering `elseif` chains, `{none()}`, impure `and`/`or`, `function tbl.fn()` overrides, and hex floats.
+- [x] `.github/workflows/test.yml:120-152` — Ensure the `dialect: luau` CI oracle job actually executes against a current Luau runtime supporting modern Luau syntax (`g<<Box<number>>>(1)`, `{ read number }`, `@[native]`) rather than skipping or relying on stale parser support.
+
+## T7: Post-Implementation Check & CI Validation
+- [x] Audit all changes against every non-negotiable guardrail (`Send + Sync`, zero heuristic fallbacks, no dummy stubs, `#![deny(clippy::all)]`, `rustfmt`, MSRV `1.89.0`, `>= 94%` coverage) and all supported dialects (`Lua51`, `Lua52`, `Lua53`, `Lua54`, `LuaJit`, `Luau`, `Default`).
+- [x] Confirm all `T1`-`T6` items above are checked off, push commits without running local `cargo` test/build commands, and verify all 11 CI jobs pass with zero warnings and zero failures.
