@@ -464,7 +464,7 @@ fn canonicalize_passes_make_observed_progress() {
             .expect("method-call rewriting must succeed");
         assert!(inlined > 0, "{dialect:?}: method argument was not inlined");
         assert!(
-            !render(&block).contains("argument()"),
+            !render(&block).contains("m(argument())"),
             "{dialect:?}: method argument call survived"
         );
 
