@@ -109,12 +109,11 @@ mod test {
             "unexpected: {output}"
         );
 
-        let mut token_generator =
-            crate::generator::TokenBasedLuaGenerator::new("obj:m<<T>>(1)");
+        let mut token_generator = crate::generator::TokenBasedLuaGenerator::new("obj:m<<T>>(1)");
         crate::generator::LuaGenerator::write_block(&mut token_generator, &block);
         let token_output = token_generator.into_string();
         assert!(
-            token_output.contains("obj.m<<T>>(obj, 1)"),
+            token_output.replace(' ', "") == "obj.m<<T>>(obj,1)",
             "tokens were not preserved: {token_output}"
         );
     }
