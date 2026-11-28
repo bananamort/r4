@@ -1635,7 +1635,10 @@ fn argument_conversion_and_type_parameter_iterators_are_observable() {
         panic!("inserting into a string argument must produce a tuple");
     };
     assert_eq!(tuple.len(), 2);
-    assert!(matches!(tuple.iter_values().next(), Some(Expression::Number(_))));
+    assert!(matches!(
+        tuple.iter_values().next(),
+        Some(Expression::Number(_))
+    ));
 
     use r4::nodes::{TupleArguments, TupleArgumentsTokens};
     let mut tuple = TupleArguments::default().with_tokens(TupleArgumentsTokens {

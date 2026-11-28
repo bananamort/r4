@@ -1,6 +1,8 @@
 //! Token-preserving generator branches for synthetic and partially-tokened ASTs.
 
-use r4::generator::{DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
+use r4::generator::{
+    DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator,
+};
 use r4::nodes::{
     Arguments, Block, Expression, FunctionBodyTokens, FunctionCall, FunctionCallTokens,
     FunctionStatement, Identifier, InterpolatedStringExpression, InterpolationSegment,
@@ -180,7 +182,6 @@ fn generated_variadic_signatures_include_their_type_colons() {
         .parse(&output)
         .unwrap_or_else(|error| panic!("failed to parse `{output}`: {error}"));
 }
-
 
 #[test]
 fn readable_and_dense_function_signatures_keep_commas_and_variadic_types() {
