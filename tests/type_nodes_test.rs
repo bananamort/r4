@@ -108,3 +108,56 @@ fn exported_types_round_trip() {
         assert!(output.contains("export"), "{code} -> {output}");
     }
 }
+
+#[test]
+fn nested_type_generators_parenthesize_required_components() {
+    use r4::nodes::{
+        Block, IntersectionType, OptionalType, Statement, TableIndexerType, TableType,
+        TypeDeclarationStatement, TypeName, UnionType,
+    };
+
+    fn name(value: &str) -> r4::nodes::Type {
+        TypeName::new(value).into()
+    }
+
+    let block = Block::new(
+        vec![
+            Statement::TypeDeclaration(TypeDeclarationStatement::new(
+                "Optional",
+                OptionalType::new(UnionType::new(name("number"), name("string"))),
+            )),
+            Statement::TypeDeclaration(TypeDeclarationStatement::new(
+                "Mixed",
+                UnionType::new(
+                    IntersectionType::new(name("number"), name("string")),
+                    name("boolean"),
+                ),
+            )),
+            Statement::TypeDeclaration(TypeDeclarationStatement::new(
+                "Indexed",
+                TableType::default().with_indexer_type(TableIndexerType::new(
+                    OptionalType::new(UnionType::new(name("number"), name("string"))),
+                    name("boolean"),
+                )),
+            )),
+        ],
+        None,
+    );
+
+    let readable_output = readable(&block);
+    assert!(readable_output.contains("(number | string)?"), "{readable_output}");
+    assert!(readable_output.contains("(number & string) | boolean"), "{readable_output}");
+    assert!(readable_output.contains("[("), "{readable_output}");
+    Parser::default()
+        .luau()
+        .parse_analyzed(&readable_output)
+        .unwrap_or_else(|error| panic!("readable nested types do not analyze: {error}\n{readable_output}"));
+
+    let dense_output = dense(&block);
+    assert!(dense_output.contains("(number|string)?"), "{dense_output}");
+    assert!(dense_output.contains("(number&string)|boolean"), "{dense_output}");
+    Parser::default()
+        .luau()
+        .parse_analyzed(&dense_output)
+        .unwrap_or_else(|error| panic!("dense nested types do not analyze: {error}\n{dense_output}"));
+}

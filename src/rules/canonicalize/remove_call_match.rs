@@ -218,6 +218,18 @@ mod test {
     }
 
     #[test]
+    fn reuses_a_reserved_name_for_repeated_matches() {
+        let (mut block, model) = analyze_with_tokens("foo()
+foo()
+return 1");
+
+        let removed = remove_call_matches(&mut block, &model, &RemoveFoo);
+
+        assert_eq!(removed, 2);
+        assert!(!generate(&block).contains("foo()"));
+    }
+
+    #[test]
     fn matches_read_only_aliases() {
         let (mut block, model) = analyze_with_tokens("local foo = foo\nfoo()\nreturn 1");
 

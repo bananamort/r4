@@ -104,3 +104,14 @@ fn token_based(block: &r4::nodes::Block) -> String {
     generator.write_block(block);
     generator.into_string()
 }
+
+
+#[test]
+fn generators_expose_and_update_their_target_dialect() {
+    let mut generator = DenseLuaGenerator::default();
+    assert_eq!(generator.target_dialect(), r4::Dialect::Default);
+    generator.set_dialect(r4::Dialect::Lua51);
+    assert_eq!(generator.target_dialect(), r4::Dialect::Lua51);
+    let generator = generator.with_dialect(r4::Dialect::Luau);
+    assert_eq!(generator.target_dialect(), r4::Dialect::Luau);
+}

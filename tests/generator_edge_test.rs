@@ -116,10 +116,15 @@ fn union_intersection_optional_and_table_types_synthesize_separators() {
             separators: Vec::new(),
         });
     let declaration = TypeDeclarationStatement::new("U", Type::Union(union));
-    generate(&Block::new(
+    let output = generate(&Block::new(
         vec![Statement::TypeDeclaration(declaration)],
         None,
     ));
+    assert_eq!(output, "type U=number|string");
+    Parser::default()
+        .luau()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("failed to parse `{output}`: {error}"));
 }
 
 #[test]
