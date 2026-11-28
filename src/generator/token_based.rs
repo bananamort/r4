@@ -825,7 +825,7 @@ impl<'a> TokenBasedLuaGenerator<'a> {
             let identifier = self
                 .throwaway_identifier
                 .clone()
-                .expect("write_block chooses a throwaway identifier");
+                .unwrap_or_else(|| TypedIdentifier::new("____r4_throwaway"));
             self.write_typed_identifier(&identifier);
         }
 

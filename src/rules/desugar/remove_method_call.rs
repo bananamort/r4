@@ -47,11 +47,11 @@ impl NodeProcessor for Processor {
         };
 
         if let Some(new_prefix) = replace_with {
+            let method_types = call.take_method_type_instantiation();
+            let type_tokens = call.take_type_instantiation_tokens();
             let method_name = call
                 .take_method()
                 .expect("method name is expected to exist");
-            let method_types = call.take_method_type_instantiation();
-            let type_tokens = call.take_type_instantiation_tokens();
             assert!(
                 method_types.is_some() || type_tokens.is_none(),
                 "method type instantiation tokens require method types"

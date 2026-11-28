@@ -337,10 +337,9 @@ mod test {
 
         remove_interpolated_string(&mut block, &model).expect("the libraries are stable");
 
-        insta::assert_snapshot!(
+        assert_eq!(
             generate(&block).trim(),
-            @"local function none() end
-        return tostring((none()))"
+            "local function none() end\n\nreturn tostring((none()))"
         );
     }
 
@@ -350,10 +349,9 @@ mod test {
 
         remove_interpolated_string(&mut block, &model).expect("the libraries are stable");
 
-        insta::assert_snapshot!(
+        assert_eq!(
             generate(&block).trim(),
-            @"local function none() end
-        return string.format('x%sy', tostring((none())))"
+            "local function none() end\n\nreturn string.format('x%sy', tostring((none())))"
         );
     }
 
@@ -364,10 +362,9 @@ mod test {
         remove_interpolated_string_with_tostring(&mut block, &model)
             .expect("the libraries are stable");
 
-        insta::assert_snapshot!(
+        assert_eq!(
             generate(&block).trim(),
-            @"local function none() end
-        return string.format('x%*y', (none()))"
+            "local function none() end\n\nreturn string.format('x%*y', (none()))"
         );
     }
 
@@ -378,10 +375,9 @@ mod test {
 
         remove_interpolated_string(&mut block, &model).expect("the libraries are stable");
 
-        insta::assert_snapshot!(
+        assert_eq!(
             generate(&block).trim(),
-            @"local function many() return 1, 2 end
-        return tostring((many()))"
+            "local function many() return 1, 2 end\n\nreturn tostring((many()))"
         );
     }
 
