@@ -3,7 +3,10 @@
 use r4::generator::{
     DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator,
 };
-use r4::nodes::VariableAssignment;
+use r4::nodes::{
+    AssignmentKind, Block, Expression, FunctionExpression, ReturnStatement, TypedIdentifier,
+    VariableAssignment,
+};
 use r4::Parser;
 
 #[test]
@@ -40,6 +43,40 @@ fn bare_local_throwaway_does_not_shadow_a_user_binding() {
         Parser::default()
             .parse_analyzed(&output)
             .unwrap_or_else(|error| panic!("generated output does not analyze: {error}\n{output}"));
+    }
+}
+
+#[test]
+fn nested_function_throwaways_avoid_the_user_binding() {
+    let bare = VariableAssignment::new(Vec::new(), Vec::new());
+    let short_const = VariableAssignment::new(
+        vec![TypedIdentifier::new("value")],
+        vec![true.into(), false.into()],
+    )
+    .with_assignment_kind(AssignmentKind::Const);
+
+    for inner in [bare, short_const] {
+        let function = FunctionExpression::from_block(Block::from(inner));
+        let mut block = Block::default();
+        block
+            .push_statement(VariableAssignment::from_variable("____r4_throwaway").with_value(true));
+        block.push_statement(
+            VariableAssignment::from_variable("f").with_value(Expression::from(function)),
+        );
+        block.set_last_statement(ReturnStatement::one(Expression::identifier("f")));
+
+        for output in [readable(&block), dense(&block), token_based(&block)] {
+            assert!(
+                output.contains("____r4_throwaway_1"),
+                "the nested function reused the user binding: {output}"
+            );
+            Parser::default()
+                .luau()
+                .parse_analyzed(&output)
+                .unwrap_or_else(|error| {
+                    panic!("nested throwaway output does not analyze: {error}\n{output}")
+                });
+        }
     }
 }
 
