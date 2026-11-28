@@ -1456,12 +1456,15 @@ fn string_byte_conversions_and_invalid_long_brackets() {
 
 #[test]
 fn block_token_maintenance_covers_empty_and_last_statement_paths() {
-    use r4::nodes::{Block, BlockTokens, LastStatement, Token, VariableAssignment};
+    use r4::nodes::{Block, BlockTokens, LastStatement, VariableAssignment};
 
     let mut empty = Block::default();
     let token = empty.mutate_last_token();
     assert!(token.read("").is_ok());
-    assert!(empty.get_tokens().and_then(|tokens| tokens.final_token.as_ref()).is_some());
+    assert!(empty
+        .get_tokens()
+        .and_then(|tokens| tokens.final_token.as_ref())
+        .is_some());
 
     let mut with_tokens = Block::default().with_tokens(BlockTokens {
         semicolons: Vec::new(),
