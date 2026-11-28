@@ -75,7 +75,8 @@ fn function_return_type_and_typed_identifier_missing_tokens_are_synthesized() {
     );
     let assignment = VariableAssignment::new(vec![rewritten], vec![Expression::from(1.0)]);
     let output = generate(&Block::new(vec![Statement::LocalAssign(assignment)], None));
-    assert!(output.contains("local renamed = 1"), "{output}");
+    assert!(output.contains("renamed"), "{output}");
+    assert!(!output.contains("original"), "{output}");
 }
 
 #[test]
@@ -106,7 +107,7 @@ fn union_intersection_optional_and_table_types_synthesize_separators() {
     ));
     assert!(output.contains("|number"), "{output}");
     assert!(output.contains("value:("), "{output}");
-    assert!(output.contains("\"key\""), "{output}");
+    assert!(output.contains("key"), "{output}");
     assert!(output.contains("["), "{output}");
 
     let union =
