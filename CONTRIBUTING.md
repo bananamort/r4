@@ -56,7 +56,7 @@ It's best to open an issue before contributing code, just to make sure that the 
 
 If you are interested to work on r4, this section will help you get started. To ensure quality, r4 has automated checks running on each pull request. You'll learn how to verify these checks locally.
 
-r4 is a semantically-aware and control-flow tracking Lua (5.1, 5.2) and Luau analysis and transformation engine.
+r4 is a semantically-aware and control-flow tracking Lua (5.1–5.4, LuaJIT) and Luau analysis and transformation engine.
 
 ## Too Long Didn't Read
 
@@ -179,7 +179,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 ## Architecture
 
-* `src/nodes/`: Complete Lua 5.1/5.2 and Luau AST nodes.
+* `src/nodes/`: Complete Lua 5.1–5.4, LuaJIT, and Luau AST nodes.
 * `src/parser.rs` & `src/ast_converter.rs`: Parsing via `full_moon`.
 * `src/generator/`: Formatted code generators (`Readable`, `Dense`, `TokenBased`).
 * `src/process/evaluator/`: Constant folding and purity analysis.

@@ -417,3 +417,25 @@ fn session_refreshes_model_after_semantic_pass() {
     let output = generate(session.block());
     assert!(!output.contains("unused"), "unexpected: {output}");
 }
+
+#[test]
+fn sqrt_statement_table_and_string_arguments_preserve_effects() {
+    for code in [
+        "math.sqrt{ 1, compute(), field = other(), [key()] = value() }",
+        "math.sqrt'text'",
+    ] {
+        let (mut block, model) = parse_tokenless(code);
+        canonicalize::convert_square_root_call(&mut block, &model);
+        let output = generate(&block);
+        assert!(!output.contains("math.sqrt"), "{code}: {output}");
+        parse(&output);
+    }
+
+    let (mut block, model) =
+        parse_tokenless("math.sqrt{ 1, compute(), field = other(), [key()] = value() }");
+    canonicalize::convert_square_root_call(&mut block, &model);
+    let output = generate(&block);
+    for effect in ["compute()", "other()", "key()", "value()"] {
+        assert!(output.contains(effect), "{effect} missing: {output}");
+    }
+}

@@ -266,3 +266,38 @@ fn bundles_deep_instance_require_paths() {
     );
     assert!(!output.is_empty(), "{output}");
 }
+
+#[test]
+fn aliases_without_export_reads_are_left_alone() {
+    let output = bundle(
+        "local a = require('./a')\nreturn a",
+        &[(
+            "a",
+            "local function add(a, b) return a + b end\nreturn { add = add }",
+        )],
+    );
+    assert!(!output.contains("__R4_VALUE"), "{output}");
+}
+
+#[test]
+fn multi_value_require_bindings_are_not_alias_candidates() {
+    let output = bundle(
+        "local a, b = require('./a'), 1\nreturn a.add(1, 2), b",
+        &[(
+            "a",
+            "local function add(a, b) return a + b end\nreturn { add = add }",
+        )],
+    );
+    assert!(!output.contains("__R4_VALUE"), "{output}");
+    assert!(output.contains("a.add"), "{output}");
+}
+
+#[test]
+fn links_exports_with_non_identifier_field_names() {
+    let output = bundle(
+        "local a = require('./a')\nreturn a['a-b']",
+        &[("a", "local value = 1\nreturn { ['a-b'] = value }")],
+    );
+    assert!(output.contains("__R4_VALUE_a_a_b"), "{output}");
+    assert!(!output.contains("a['a-b']"), "{output}");
+}

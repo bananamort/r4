@@ -1921,3 +1921,38 @@ fn tokenful_and_tokenless_trees_are_equivalent_for_type_arguments() {
         );
     }
 }
+
+#[test]
+fn token_conversion_covers_typed_and_attribute_forms() {
+    for (code, dialect) in [
+        ("const function f() end\nreturn f", Dialect::Luau),
+        ("local value: &string = input\nreturn value", Dialect::Luau),
+        ("for i: number = 1, 10, 2 do end\nreturn 0", Dialect::Luau),
+        ("for key: string in input do end\nreturn 0", Dialect::Luau),
+        (
+            "function module.field<A>(value: A): A\n    return value\nend\nreturn module",
+            Dialect::Luau,
+        ),
+        (
+            "type T<A, B... = ...number> = (A, B...) -> A\nreturn 0",
+            Dialect::Luau,
+        ),
+        ("type T = { ['end']: boolean }\nreturn 0", Dialect::Luau),
+        ("type T = { [number]: boolean }\nreturn 0", Dialect::Luau),
+        (
+            "type T = { read value: number, write other: string }\nreturn 0",
+            Dialect::Luau,
+        ),
+        ("return f\"text\", f{ 1 }, f[[long]]", Dialect::Luau),
+        ("return `first { { value = 1 } } last`", Dialect::Luau),
+        ("return (value :: number) :: string", Dialect::Luau),
+        ("return object:method<<T, U>>(1)", Dialect::Luau),
+        (
+            "local a <const>, b <close> = x, y\nreturn a, b",
+            Dialect::Lua54,
+        ),
+    ] {
+        let block = parse_tokens(code, dialect);
+        assert_generates(&block, code, dialect);
+    }
+}

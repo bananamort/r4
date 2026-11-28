@@ -1242,3 +1242,256 @@ fn parenthesization_helpers_handle_if_and_type_cast_operands() {
     ));
     assert!(!BinaryOperator::Asterisk.right_needs_parentheses(&unary));
 }
+
+#[test]
+fn function_assignment_and_statement_methods() {
+    use r4::nodes::{
+        AssignmentKind, FunctionAssignment, FunctionAssignmentTokens, FunctionBodyTokens,
+        FunctionName, FunctionStatement, FunctionVariadicType, GenericTypePack, Token,
+    };
+
+    let mut local = FunctionAssignment::from_name("f", Block::default());
+    assert!(!local.has_parameters());
+    local = local.with_parameter(TypedIdentifier::new("value"));
+    assert!(local.has_parameters());
+    assert!(local.has_parameter("value"));
+    local = local.with_variadic_type(TypeName::new("number"));
+    assert!(local.is_variadic());
+    assert!(local.has_variadic_type());
+    assert!(local.get_variadic_type().is_some());
+
+    let function_body_tokens = FunctionBodyTokens {
+        function: Token::from_content("function"),
+        opening_parenthese: Token::from_content("("),
+        closing_parenthese: Token::from_content(")"),
+        end: Token::from_content("end"),
+        parameter_commas: Vec::new(),
+        variable_arguments: Some(Token::from_content("...")),
+        variable_arguments_colon: Some(Token::from_content(":")),
+        return_type_colon: Some(Token::from_content(":")),
+    };
+    local = local.with_tokens(FunctionAssignmentTokens {
+        keyword: Token::from_content("local"),
+        function_body: function_body_tokens.clone(),
+    });
+    assert!(local.mutate_tokens().is_some());
+    local.set_assignment_kind(AssignmentKind::Const);
+    assert_eq!(local.get_assignment_kind(), AssignmentKind::Const);
+    local.set_assignment_kind(AssignmentKind::Const);
+    local.set_assignment_kind(AssignmentKind::Local);
+    local.clear_types();
+    assert!(local.get_variadic_type().is_none());
+    assert!(local.mutate_tokens().is_some());
+
+    let mut name = FunctionName::from_name("mod");
+    assert!(!name.has_method());
+    name.set_name(Identifier::new("renamed"));
+    assert_eq!(name.get_name().get_name(), "renamed");
+    name = name.with_method("method");
+    assert!(name.has_method());
+    assert!(name.remove_method().is_some());
+    assert!(!name.has_method());
+
+    let mut statement = FunctionStatement::new(name, Block::default(), Vec::new(), false);
+    assert!(!statement.has_parameters());
+    statement = statement.with_parameter(TypedIdentifier::new("value"));
+    assert!(statement.has_parameters());
+    statement.set_variadic_type(FunctionVariadicType::GenericTypePack(GenericTypePack::new(
+        "T",
+    )));
+    statement.set_tokens(function_body_tokens);
+    assert!(statement.mutate_tokens().is_some());
+    statement.clear_types();
+    statement.clear_attributes();
+    let _ = statement.mutate_first_token();
+    let _ = statement.mutate_last_token();
+
+    // Removing a method promotes it to a field and inserts `self`; removing a
+    // field-only name is a no-op.
+    let method_name = statement.get_name().clone().with_method("method");
+    *statement.mutate_function_name() = method_name;
+    statement.remove_method();
+    let name = statement.get_name();
+    assert_eq!(name.get_field_names().len(), 1);
+    assert!(!name.has_method());
+    assert!(statement.has_parameters());
+    statement.remove_method();
+
+    let mut defaults = FunctionStatement::from_name("defaults", Block::default());
+    let _ = defaults.mutate_first_token();
+    let _ = defaults.mutate_last_token();
+    assert!(defaults.get_tokens().is_some());
+
+    let mut default_local = FunctionAssignment::from_name("default_local", Block::default());
+    let _ = default_local.mutate_first_token();
+    let _ = default_local.mutate_last_token();
+    assert!(default_local.get_tokens().is_some());
+}
+
+#[test]
+fn if_and_loop_statement_missing_methods() {
+    use r4::nodes::{IfBranch, IfBranchTokens, IfStatement, NumericForStatement, Token};
+
+    let branch = IfBranch::empty(Expression::identifier("condition"));
+    assert!(branch.get_block().is_empty());
+    let branch = branch.with_tokens(IfBranchTokens {
+        elseif: Token::from_content("elseif"),
+        then: Token::from_content("then"),
+    });
+    assert!(branch.get_tokens().is_some());
+    let mut branch = branch;
+    branch.set_tokens(IfBranchTokens {
+        elseif: Token::from_content("elseif"),
+        then: Token::from_content("then"),
+    });
+
+    let mut statement = IfStatement::new(
+        vec![branch],
+        Some(Block::from(r4::nodes::ReturnStatement::one(1))),
+    );
+    assert_eq!(statement.mutate_all_blocks().len(), 2);
+    assert!(statement.take_else_block().is_some());
+    assert!(statement.get_else_block().is_none());
+    assert!(statement.retain_branches_mut(|_| false));
+    assert_eq!(statement.iter_branches().count(), 1);
+    assert!(!statement.retain_branches_mut(|_| true));
+    let _ = statement.mutate_first_token();
+    let _ = statement.mutate_last_token();
+    assert!(statement.get_tokens().is_some());
+
+    let mut numeric = NumericForStatement::new(
+        TypedIdentifier::new("i"),
+        Expression::from(1.0),
+        Expression::from(10.0),
+        Some(Expression::from(2.0)),
+        Block::default(),
+    );
+    assert!(numeric.mutate_tokens().is_none());
+    numeric.set_tokens(r4::nodes::NumericForTokens {
+        r#for: Token::from_content("for"),
+        equal: Token::from_content("="),
+        r#do: Token::from_content("do"),
+        end: Token::from_content("end"),
+        end_comma: Token::from_content(","),
+        step_comma: Some(Token::from_content(",")),
+    });
+    assert!(numeric.get_tokens().is_some());
+    assert!(numeric.mutate_tokens().is_some());
+    numeric.clear_types();
+    numeric.clear_attributes();
+    numeric.set_identifier("j");
+    assert_eq!(numeric.get_identifier().get_name(), "j");
+    let _ = numeric.mutate_identifier();
+    let _ = numeric.mutate_block();
+    let _ = numeric.get_block();
+    let mut default_tokens = NumericForStatement::new(
+        TypedIdentifier::new("i"),
+        Expression::from(1.0),
+        Expression::from(10.0),
+        None,
+        Block::default(),
+    );
+    let _ = default_tokens.mutate_first_token();
+    let _ = default_tokens.mutate_last_token();
+    assert!(default_tokens.get_tokens().is_some());
+}
+
+#[test]
+fn array_and_pack_methods() {
+    use r4::nodes::{ArrayType, ArrayTypeTokens, TablePropertyModifier, Token, TypePack};
+
+    let mut array = ArrayType::new(number("number")).with_access(TablePropertyModifier::Read);
+    let _ = array.get_element_type();
+    let _ = array.mutate_element_type();
+    array.set_access(TablePropertyModifier::Read);
+    array = array.with_tokens(ArrayTypeTokens {
+        opening_brace: Token::from_content("{"),
+        modifier: Some(Token::from_content("read")),
+        closing_brace: Token::from_content("}"),
+    });
+    array.set_access(TablePropertyModifier::Write);
+    assert!(array.get_tokens().unwrap().modifier.is_none());
+    array.remove_access();
+    assert!(array.get_access().is_none());
+    array.set_access(TablePropertyModifier::Read);
+    assert!(array.get_access().is_some());
+    let _ = array.mutate_last_token();
+
+    let mut pack: TypePack = vec![number("number"), number("string")]
+        .into_iter()
+        .collect();
+    assert_eq!(pack.len(), 2);
+    assert_eq!(pack.iter().count(), 2);
+    assert_eq!((&mut pack).into_iter().count(), 2);
+    let owned: Vec<Type> = pack.clone().into_iter().collect();
+    assert_eq!(owned.len(), 2);
+    let _ = pack.get_tokens();
+    let _ = pack.mutate_tokens();
+    let _ = pack.mutate_last_token();
+    assert!(pack.get_tokens().is_some());
+}
+
+#[test]
+fn string_byte_conversions_and_invalid_long_brackets() {
+    use r4::nodes::StringExpression;
+
+    assert_eq!(StringExpression::from_value(*b"ab").get_value(), b"ab");
+    let borrowed_slice: &[u8] = b"cd";
+    assert_eq!(
+        StringExpression::from_value(borrowed_slice).get_value(),
+        b"cd"
+    );
+    assert_eq!(
+        StringExpression::from_value(vec![b'e', b'f']).get_value(),
+        b"ef"
+    );
+    let borrowed_array: &[u8; 2] = b"gh";
+    assert_eq!(
+        StringExpression::from_value(borrowed_array).get_value(),
+        b"gh"
+    );
+    assert!(StringExpression::new("[").is_err());
+    assert!(StringExpression::new("[[").is_err());
+}
+
+#[test]
+fn block_token_maintenance_covers_empty_and_last_statement_paths() {
+    use r4::nodes::{Block, BlockTokens, LastStatement, VariableAssignment};
+
+    let mut empty = Block::default();
+    let token = empty.mutate_last_token();
+    assert!(token.read("").is_ok());
+    assert!(empty
+        .get_tokens()
+        .and_then(|tokens| tokens.final_token.as_ref())
+        .is_some());
+
+    let mut with_tokens = Block::default().with_tokens(BlockTokens {
+        semicolons: Vec::new(),
+        last_semicolon: None,
+        final_token: None,
+    });
+    with_tokens.mutate_last_token();
+    assert!(with_tokens
+        .get_tokens()
+        .and_then(|tokens| tokens.final_token.as_ref())
+        .is_some());
+
+    let mut pushed = Block::default().with_tokens(BlockTokens {
+        semicolons: Vec::new(),
+        last_semicolon: None,
+        final_token: None,
+    });
+    pushed.push_statement(VariableAssignment::from_variable("value"));
+    assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 1);
+
+    pushed.insert_statement(0, VariableAssignment::from_variable("first"));
+    assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 2);
+    pushed.truncate(1);
+    assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 1);
+
+    for last in [LastStatement::Break(None), LastStatement::Continue(None)] {
+        let mut block = Block::new(Vec::new(), Some(last));
+        let _ = block.mutate_first_token();
+    }
+}

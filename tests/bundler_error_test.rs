@@ -98,3 +98,51 @@ fn bundle_error_conversions_render() {
         assert!(!bundle.to_string().is_empty());
     }
 }
+
+#[test]
+fn bundling_rejects_invalid_qualified_types() {
+    let (mut block, model) =
+        analyze("local types = require('./types')\ntype Local = missing.Box<number>\nreturn 0");
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert("types", "export type Box<T> = { value: T }\nreturn {}");
+    let error = bundle_modules(&mut block, &model, &provider)
+        .expect_err("an unresolved namespace cannot be bundled");
+    assert!(
+        matches!(
+            error,
+            BundleError::Module(ModuleError::UnknownImportAlias { ref name, .. })
+                if name == "missing"
+        ),
+        "{error:?}"
+    );
+
+    let (mut block, model) =
+        analyze("local types = require('./types')\ntype Local = types.Missing\nreturn 0");
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert("types", "return { value = 1 }");
+    let error = bundle_modules(&mut block, &model, &provider)
+        .expect_err("an unknown exported type cannot be bundled");
+    assert!(
+        matches!(
+            error,
+            BundleError::Module(ModuleError::UnknownExport { ref module, ref name })
+                if module == "types" && name == "Missing"
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn bundling_rejects_duplicate_exported_type_names() {
+    let (mut block, model) =
+        analyze("local a = require('./a')\nlocal b = require('./b')\nreturn a, b");
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert("a", "export type Shared = number\nreturn {}");
+    provider.insert("b", "export type Shared = string\nreturn {}");
+    let error = bundle_modules(&mut block, &model, &provider)
+        .expect_err("duplicate exported type names must be rejected");
+    assert!(
+        matches!(error, BundleError::DuplicateExportedType { ref name } if name == "Shared"),
+        "{error:?}"
+    );
+}
