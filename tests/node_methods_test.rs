@@ -1453,3 +1453,42 @@ fn string_byte_conversions_and_invalid_long_brackets() {
     assert!(StringExpression::new("[").is_err());
     assert!(StringExpression::new("[[").is_err());
 }
+
+#[test]
+fn block_token_maintenance_covers_empty_and_last_statement_paths() {
+    use r4::nodes::{Block, BlockTokens, LastStatement, Token, VariableAssignment};
+
+    let mut empty = Block::default();
+    let token = empty.mutate_last_token();
+    assert!(token.read("").is_ok());
+    assert!(empty.get_tokens().and_then(|tokens| tokens.final_token.as_ref()).is_some());
+
+    let mut with_tokens = Block::default().with_tokens(BlockTokens {
+        semicolons: Vec::new(),
+        last_semicolon: None,
+        final_token: None,
+    });
+    with_tokens.mutate_last_token();
+    assert!(with_tokens
+        .get_tokens()
+        .and_then(|tokens| tokens.final_token.as_ref())
+        .is_some());
+
+    let mut pushed = Block::default().with_tokens(BlockTokens {
+        semicolons: Vec::new(),
+        last_semicolon: None,
+        final_token: None,
+    });
+    pushed.push_statement(VariableAssignment::from_variable("value"));
+    assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 1);
+
+    pushed.insert_statement(0, VariableAssignment::from_variable("first"));
+    assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 2);
+    pushed.truncate(1);
+    assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 1);
+
+    for last in [LastStatement::Break(None), LastStatement::Continue(None)] {
+        let mut block = Block::new(Vec::new(), Some(last));
+        let _ = block.mutate_first_token();
+    }
+}
