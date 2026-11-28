@@ -769,6 +769,24 @@ mod test {
         )));
         let assign = AssignStatement::new(vec![variable], vec![Expression::from(1.0)]);
         assert!(!starts_with_parenthese(&assign.into()));
+
+        let table = crate::nodes::TableExpression::default();
+        let binary = crate::nodes::BinaryExpression::new(
+            crate::nodes::BinaryOperator::Plus,
+            Expression::Table(table),
+            Expression::from(1.0),
+        );
+        assert!(starts_with_table(&Expression::from(binary)).is_some());
+    }
+
+    #[test]
+    fn invalid_utf8_strings_and_long_bracket_collisions_are_written() {
+        assert_eq!(write_string(&[0xFF, 0xFE]), "'ÿþ'");
+
+        let nested = format!("line\n{}]]\nend", "x".repeat(60));
+        let written = write_string(nested.as_bytes());
+        assert!(written.starts_with("[=["), "{written}");
+        assert!(written.ends_with("]=]"), "{written}");
     }
 
     mod write_string {

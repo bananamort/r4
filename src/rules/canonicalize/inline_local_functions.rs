@@ -4867,6 +4867,44 @@ return i
     }
 
     #[test]
+    fn prefix_expression_conversions_round_trip_every_variant() {
+        use crate::nodes::{
+            FieldExpression, FunctionCall, Identifier, IndexExpression, ParentheseExpression,
+            TypeInstantiationExpression, TypeName,
+        };
+
+        let expressions = vec![
+            Expression::Call(Box::new(FunctionCall::from_name("f"))),
+            Expression::Field(Box::new(FieldExpression::new(
+                Prefix::from_name("object"),
+                "field",
+            ))),
+            Expression::Identifier(Identifier::new("name")),
+            Expression::Index(Box::new(IndexExpression::new(
+                Prefix::from_name("table"),
+                Expression::from(1.0),
+            ))),
+            Expression::Parenthese(Box::new(ParentheseExpression::new(Expression::from(1.0)))),
+            Expression::TypeInstantiation(Box::new(TypeInstantiationExpression::new(
+                Prefix::from_name("generic"),
+                vec![TypeName::new("T").into()],
+            ))),
+        ];
+
+        for expression in expressions {
+            let prefix = prefix_from_expression(expression.clone());
+            assert_eq!(prefix_into_expression(prefix), expression);
+        }
+
+        let non_prefix = prefix_from_expression(Expression::from(1.0));
+        assert!(matches!(non_prefix, Prefix::Parenthese(_)));
+        assert!(matches!(
+            prefix_into_expression(non_prefix),
+            Expression::Parenthese(_)
+        ));
+    }
+
+    #[test]
     fn the_inlined_output_reparses() {
         for code in [
             "local function add(a, b)\n    local sum = a + b\n    return sum\nend\nreturn add(1, 2)",

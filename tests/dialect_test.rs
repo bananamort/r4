@@ -391,3 +391,16 @@ fn default_distinguishes_shift_prefixes_from_instantiation_calls() {
             .unwrap_or_else(|error| panic!("the default must detect Luau for `{code}`: {error}"));
     }
 }
+
+#[test]
+fn default_resolves_a_conflated_hex_integer_with_one_non_greedy_candidate() {
+    // The `+=` marker rules out every dialect except Luau before the conflated
+    // hex token is reparsed, so the single survivor is known without guessing.
+    let block = Parser::default()
+        .parse("local value = 0xf3ad..name\nvalue += 1\nreturn value")
+        .expect("the single non-greedy candidate must parse");
+    r4::semantic::SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("the resolved source must analyze");
+    assert!(generate(&block).contains(".."), "{block:?}");
+}

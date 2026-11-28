@@ -146,3 +146,34 @@ fn interpolated_table_values_keep_the_separating_space() {
         .parse(&output)
         .unwrap_or_else(|error| panic!("failed to parse `{output}`: {error}"));
 }
+
+#[test]
+fn generated_variadic_signatures_include_their_type_colons() {
+    use r4::nodes::{
+        FunctionAssignment, FunctionVariadicType, GenericTypePack, TypeFunctionStatement,
+    };
+
+    let local = FunctionAssignment::from_name("f", Block::default())
+        .with_variadic_type(FunctionVariadicType::GenericTypePack(GenericTypePack::new(
+            "T",
+        )));
+    let output = generate(&Block::new(
+        vec![Statement::LocalFunction(Box::new(local))],
+        None,
+    ));
+    assert!(output.contains("...:T"), "{output}");
+
+    let type_function = TypeFunctionStatement::from_name("f", Block::default())
+        .with_variadic_type(FunctionVariadicType::GenericTypePack(GenericTypePack::new(
+            "T",
+        )));
+    let output = generate(&Block::new(
+        vec![Statement::TypeFunction(Box::new(type_function))],
+        None,
+    ));
+    assert!(output.contains("...:T"), "{output}");
+    Parser::default()
+        .luau()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("failed to parse `{output}`: {error}"));
+}

@@ -1321,6 +1321,11 @@ fn function_assignment_and_statement_methods() {
     let _ = defaults.mutate_first_token();
     let _ = defaults.mutate_last_token();
     assert!(defaults.get_tokens().is_some());
+
+    let mut default_local = FunctionAssignment::from_name("default_local", Block::default());
+    let _ = default_local.mutate_first_token();
+    let _ = default_local.mutate_last_token();
+    assert!(default_local.get_tokens().is_some());
 }
 
 #[test]
