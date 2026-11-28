@@ -428,20 +428,21 @@ fn canonicalize_passes_make_observed_progress() {
             "{dialect:?}: inline did not replace the call:\n{output}"
         );
 
-        let (mut block, model) = prepare_dialect("local value = \"x\"\nreturn value", dialect);
+        let (mut block, model) =
+            prepare_dialect("local value = \"x\"\nprint(value)\nreturn 0", dialect);
         let replaced = canonicalize::propagate_constants(&mut block, &model)
             .expect("constant propagation must succeed");
         assert!(replaced > 0, "{dialect:?}: no constant was propagated");
         let output = render(&block);
         assert!(
-            !output.contains("return value"),
+            !output.contains("print(value)"),
             "{dialect:?}: constant propagation did not replace the read:\n{output}"
         );
     }
 
     for dialect in [Dialect::Lua53, Dialect::Lua54] {
         let (mut block, model) = prepare_dialect(
-            "local integer = 1\nlocal float_value = 1.0\nreturn integer + 1, float_value + 1",
+            "local integer = 1\nlocal float_value = 1.0\nprint(integer + 1, float_value + 1)\nreturn 0",
             dialect,
         );
         let replaced = canonicalize::propagate_constants(&mut block, &model)
