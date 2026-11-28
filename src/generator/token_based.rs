@@ -2156,7 +2156,7 @@ impl LuaGenerator for TokenBasedLuaGenerator<'_> {
 
     fn write_block(&mut self, block: &Block) {
         if self.throwaway_identifier.is_none() {
-            self.throwaway_identifier = Some(utils::throwaway_identifier(block));
+            self.throwaway_identifier = utils::throwaway_identifier(block);
         }
         if let Some(tokens) = block.get_tokens() {
             self.write_block_with_tokens(block, tokens);

@@ -34,26 +34,63 @@ impl NodeProcessor for IdentifierCollector {
     }
 }
 
+/// Returns whether `block` contains an assignment that needs a synthetic
+/// throwaway variable.
+///
+/// Bare `local` statements and `const` assignments with more values than
+/// variables need a binding to keep the generated syntax valid. Nested
+/// function and control-flow blocks are included because the generator may
+/// emit them while writing the same top-level block.
+fn needs_throwaway(block: &Block) -> bool {
+    block.iter_statements().any(|statement| match statement {
+        Statement::LocalAssign(assignment) => assignment.required_new_variables() > 0,
+        Statement::Do(do_statement) => needs_throwaway(do_statement.get_block()),
+        Statement::If(if_statement) => {
+            if_statement
+                .iter_branches()
+                .any(|branch| needs_throwaway(branch.get_block()))
+                || if_statement.get_else_block().is_some_and(needs_throwaway)
+        }
+        Statement::GenericFor(generic_for) => needs_throwaway(generic_for.get_block()),
+        Statement::NumericFor(numeric_for) => needs_throwaway(numeric_for.get_block()),
+        Statement::Repeat(repeat) => needs_throwaway(repeat.get_block()),
+        Statement::While(while_statement) => needs_throwaway(while_statement.get_block()),
+        Statement::Function(function) => needs_throwaway(function.get_block()),
+        Statement::LocalFunction(function) => needs_throwaway(function.get_block()),
+        Statement::TypeFunction(function) => needs_throwaway(function.get_block()),
+        Statement::Assign(_)
+        | Statement::Call(_)
+        | Statement::CompoundAssign(_)
+        | Statement::Goto(_)
+        | Statement::Label(_)
+        | Statement::TypeDeclaration(_) => false,
+    })
+}
+
 /// Returns a throwaway binding name that cannot capture any identifier in
-/// `block`.
+/// `block`, or `None` when no assignment in the block needs one.
 ///
 /// A bare `local` is represented by an assignment with no variables; the
 /// generators must supply a name to make the statement valid. Reusing a fixed
 /// name would shadow a user binding with that name, so the name is derived from
-/// the block's complete identifier set.
-pub(crate) fn throwaway_identifier(block: &Block) -> TypedIdentifier {
+/// the block's complete identifier set. The identifier clone/scan is skipped
+/// entirely for blocks with no synthetic-variable requirement.
+pub(crate) fn throwaway_identifier(block: &Block) -> Option<TypedIdentifier> {
+    if !needs_throwaway(block) {
+        return None;
+    }
+
     let mut collector = IdentifierCollector::default();
     DefaultVisitor::visit_block(&mut block.clone(), &mut collector);
-
     let base = "____r4_throwaway";
     if !collector.names.contains(base) {
-        return TypedIdentifier::new(base);
+        return Some(TypedIdentifier::new(base));
     }
     let mut suffix = 1usize;
     loop {
         let name = format!("{base}_{suffix}");
         if !collector.names.contains(&name) {
-            return TypedIdentifier::new(name);
+            return Some(TypedIdentifier::new(name));
         }
         suffix += 1;
     }
@@ -306,9 +343,9 @@ pub fn write_number(number: &NumberExpression) -> String {
         }
         NumberExpression::Hex(number) => {
             format!(
-                "0{}{:x}{}",
+                "0{}{}{}",
                 if number.is_x_uppercase() { 'X' } else { 'x' },
-                number.get_raw_integer(),
+                number.get_raw_digits(),
                 number
                     .get_exponent()
                     .map(|exponent| {
@@ -523,6 +560,32 @@ fn get_quote_symbol(value: &[u8]) -> char {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn only_blocks_with_a_synthetic_variable_need_a_throwaway() {
+        assert!(throwaway_identifier(&Block::default()).is_none());
+
+        let bare = Block::from(crate::nodes::VariableAssignment::new(
+            Vec::new(),
+            Vec::new(),
+        ));
+        assert!(throwaway_identifier(&bare).is_some());
+
+        let short_const = Block::from(
+            crate::nodes::VariableAssignment::new(
+                vec![TypedIdentifier::new("value")],
+                vec![true.into(), false.into()],
+            )
+            .with_assignment_kind(crate::nodes::AssignmentKind::Const),
+        );
+        assert!(throwaway_identifier(&short_const).is_some());
+
+        let ordinary = Block::from(crate::nodes::VariableAssignment::new(
+            vec![TypedIdentifier::new("value")],
+            vec![true.into()],
+        ));
+        assert!(throwaway_identifier(&ordinary).is_none());
+    }
 
     mod write_string {
         use super::*;

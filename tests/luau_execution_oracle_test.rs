@@ -1976,8 +1976,8 @@ return n, x
     (
         "hex floats with signed binary exponents",
         r#"
-print(0x1p-2, 0x1.8p2)
-return 0x1p-2, 0x1.8p2
+print(0x1p-2, 0x1.8p2, 0x1.0000000000000001p0, 0x0.00000000000000001p64)
+return 0x1p-2, 0x1.8p2, 0x1.0000000000000001p0, 0x0.00000000000000001p64
 "#,
     ),
 ];
@@ -2255,6 +2255,32 @@ fn the_harness_distinguishes_different_behavior() {
     let left = observe("print('a')\nreturn 1");
     let right = observe("print('a')\nreturn 2");
     assert_ne!(left, right);
+}
+
+#[test]
+fn bundled_module_varargs_receive_the_module_key() {
+    use r4::modules::MemoryModuleProvider;
+    use r4::rules::require::bundle_modules;
+
+    let (mut block, model) = Parser::default()
+        .luau()
+        .parse_analyzed(
+            "local module = require('./module')\nprint(module.name)\nreturn module.name",
+        )
+        .expect("the root module must analyze");
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert("module", "local name = ...\nreturn { name = name }");
+
+    bundle_modules(&mut block, &model, &provider).expect("the module must bundle");
+
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let bundled = generator.into_string();
+    let observed = observe(&bundled);
+    assert!(
+        observed.contains("module"),
+        "the module key was not forwarded through chunk varargs: {observed}\n{bundled}"
+    );
 }
 
 #[test]

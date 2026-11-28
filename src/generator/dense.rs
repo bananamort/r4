@@ -342,7 +342,7 @@ impl LuaGenerator for DenseLuaGenerator {
 
     fn write_block(&mut self, block: &nodes::Block) {
         if self.throwaway_identifier.is_none() {
-            self.throwaway_identifier = Some(utils::throwaway_identifier(block));
+            self.throwaway_identifier = utils::throwaway_identifier(block);
         }
         let mut statements = block.iter_statements().peekable();
 
@@ -987,9 +987,9 @@ impl LuaGenerator for DenseLuaGenerator {
             }
             Hex(number) => {
                 let mut result = format!(
-                    "0{}{:x}",
+                    "0{}{}",
                     if number.is_x_uppercase() { 'X' } else { 'x' },
-                    number.get_raw_integer()
+                    number.get_raw_digits()
                 );
 
                 if let Some(exponent) = number.get_exponent() {
