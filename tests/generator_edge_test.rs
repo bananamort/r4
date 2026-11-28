@@ -153,20 +153,18 @@ fn generated_variadic_signatures_include_their_type_colons() {
         FunctionAssignment, FunctionVariadicType, GenericTypePack, TypeFunctionStatement,
     };
 
-    let local = FunctionAssignment::from_name("f", Block::default())
-        .with_variadic_type(FunctionVariadicType::GenericTypePack(GenericTypePack::new(
-            "T",
-        )));
+    let local = FunctionAssignment::from_name("f", Block::default()).with_variadic_type(
+        FunctionVariadicType::GenericTypePack(GenericTypePack::new("T")),
+    );
     let output = generate(&Block::new(
         vec![Statement::LocalFunction(Box::new(local))],
         None,
     ));
     assert!(output.contains("...:T"), "{output}");
 
-    let type_function = TypeFunctionStatement::from_name("f", Block::default())
-        .with_variadic_type(FunctionVariadicType::GenericTypePack(GenericTypePack::new(
-            "T",
-        )));
+    let type_function = TypeFunctionStatement::from_name("f", Block::default()).with_variadic_type(
+        FunctionVariadicType::GenericTypePack(GenericTypePack::new("T")),
+    );
     let output = generate(&Block::new(
         vec![Statement::TypeFunction(Box::new(type_function))],
         None,

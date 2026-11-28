@@ -781,7 +781,7 @@ mod test {
 
     #[test]
     fn invalid_utf8_strings_and_long_bracket_collisions_are_written() {
-        assert_eq!(write_string(&[0xFF, 0xFE]), "'ÿþ'");
+        assert_eq!(write_string(&[0xFF, 0xFE]), "'\\255\\254'");
 
         let nested = format!("line\n{}]]\nend", "x".repeat(60));
         let written = write_string(nested.as_bytes());
