@@ -2,7 +2,7 @@ use std::mem;
 
 use crate::nodes::{
     AssignStatement, Block, FieldExpression, FunctionExpression, FunctionStatement, Identifier,
-    Statement, Token, TypedIdentifier, Variable,
+    Statement, Token, TriviaKind, TypedIdentifier, Variable,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::semantic::SemanticModel;
@@ -65,7 +65,11 @@ impl Processor {
                 .insert(0, TypedIdentifier::from(Identifier::new("self")));
             if original_parameter_count > 0 {
                 if let Some(tokens) = tokens.as_mut() {
-                    tokens.parameter_commas.insert(0, Token::from_content(", "));
+                    tokens.parameter_commas.insert(
+                        0,
+                        Token::from_content(",")
+                            .with_trailing_trivia(TriviaKind::Whitespace.with_content(" ")),
+                    );
                 }
             }
         }
@@ -176,6 +180,22 @@ mod test {
             .parse_analyzed(&output)
             .unwrap_or_else(|error| {
                 panic!("token-preserving output must parse: {error}\n{output}")
+            });
+
+        let mut stripped = block.clone();
+        crate::rules::formatting::remove_spaces(&mut stripped);
+        let mut generator = crate::generator::TokenBasedLuaGenerator::new(code);
+        crate::generator::LuaGenerator::write_block(&mut generator, &stripped);
+        let output = generator.into_string();
+        assert!(
+            output.contains("self,x: number"),
+            "remove_spaces did not strip the inserted comma space: {output}"
+        );
+        crate::Parser::default()
+            .luau()
+            .parse_analyzed(&output)
+            .unwrap_or_else(|error| {
+                panic!("stripped token-preserving output must parse: {error}\n{output}")
             });
     }
 }

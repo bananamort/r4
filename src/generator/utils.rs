@@ -6,10 +6,13 @@ use std::{cell::LazyCell, collections::HashSet, convert::TryInto};
 use bstr::ByteSlice;
 
 use crate::nodes::{
-    Block, Expression, FieldExpression, FunctionCall, Identifier, IndexExpression,
-    NumberExpression, Prefix, Statement, StringSegment, TableExpression, TypedIdentifier, Variable,
+    Arguments, Attributes, Block, ChildVisitor, Expression, FieldExpression, FunctionCall,
+    FunctionReturnType, FunctionVariadicType, GenericParameters, GenericParametersWithDefaults,
+    GenericTypePack, Identifier, IndexExpression, LastStatement, LiteralExpression, LiteralTable,
+    NumberExpression, Prefix, ReadOnlyChildren, Statement, StringExpression, StringSegment,
+    StringType, TableExpression, Type, TypeName, TypePack, TypedIdentifier,
+    VariadicArgumentType, VariadicTypePack, Variable,
 };
-use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 
 const QUOTED_STRING_MAX_LENGTH: usize = 60;
 const LONG_STRING_MIN_LENGTH: usize = 20;
@@ -20,76 +23,156 @@ thread_local! {
 }
 
 #[derive(Default)]
-struct IdentifierCollector {
+struct ThrowawayScanner {
+    needed: bool,
     names: HashSet<String>,
 }
 
-impl NodeProcessor for IdentifierCollector {
-    fn process_identifier(&mut self, identifier: &mut Identifier) {
-        self.names.insert(identifier.get_name().clone());
+impl ChildVisitor for ThrowawayScanner {
+    fn block(&mut self, block: &Block) {
+        block.for_each_child(self);
     }
 
-    fn process_variable_expression(&mut self, identifier: &mut Identifier) {
-        self.names.insert(identifier.get_name().clone());
-    }
-}
-
-/// Returns whether `block` contains an assignment that needs a synthetic
-/// throwaway variable.
-///
-/// Bare `local` statements and `const` assignments with more values than
-/// variables need a binding to keep the generated syntax valid. Nested
-/// function and control-flow blocks are included because the generator may
-/// emit them while writing the same top-level block.
-fn needs_throwaway(block: &Block) -> bool {
-    block.iter_statements().any(|statement| match statement {
-        Statement::LocalAssign(assignment) => assignment.required_new_variables() > 0,
-        Statement::Do(do_statement) => needs_throwaway(do_statement.get_block()),
-        Statement::If(if_statement) => {
-            if_statement
-                .iter_branches()
-                .any(|branch| needs_throwaway(branch.get_block()))
-                || if_statement.get_else_block().is_some_and(needs_throwaway)
+    fn statement(&mut self, statement: &Statement) {
+        if let Statement::LocalAssign(assignment) = statement {
+            self.needed |= assignment.required_new_variables() > 0;
         }
-        Statement::GenericFor(generic_for) => needs_throwaway(generic_for.get_block()),
-        Statement::NumericFor(numeric_for) => needs_throwaway(numeric_for.get_block()),
-        Statement::Repeat(repeat) => needs_throwaway(repeat.get_block()),
-        Statement::While(while_statement) => needs_throwaway(while_statement.get_block()),
-        Statement::Function(function) => needs_throwaway(function.get_block()),
-        Statement::LocalFunction(function) => needs_throwaway(function.get_block()),
-        Statement::TypeFunction(function) => needs_throwaway(function.get_block()),
-        Statement::Assign(_)
-        | Statement::Call(_)
-        | Statement::CompoundAssign(_)
-        | Statement::Goto(_)
-        | Statement::Label(_)
-        | Statement::TypeDeclaration(_) => false,
-    })
+        statement.for_each_child(self);
+    }
+
+    fn last_statement(&mut self, statement: &LastStatement) {
+        statement.for_each_child(self);
+    }
+
+    fn expression(&mut self, expression: &Expression) {
+        expression.for_each_child(self);
+    }
+
+    fn prefix(&mut self, prefix: &Prefix) {
+        prefix.for_each_child(self);
+    }
+
+    fn variable(&mut self, variable: &Variable) {
+        variable.for_each_child(self);
+    }
+
+    fn identifier(&mut self, identifier: &Identifier) {
+        self.names.insert(identifier.get_name().clone());
+        identifier.for_each_child(self);
+    }
+
+    fn variable_expression(&mut self, identifier: &Identifier) {
+        self.names.insert(identifier.get_name().clone());
+        identifier.for_each_child(self);
+    }
+
+    fn attributes(&mut self, attributes: &Attributes) {
+        attributes.for_each_child(self);
+    }
+
+    fn typed_identifier(&mut self, identifier: &TypedIdentifier) {
+        identifier.for_each_child(self);
+    }
+
+    fn r#type(&mut self, r#type: &Type) {
+        r#type.for_each_child(self);
+    }
+
+    fn type_name(&mut self, type_name: &TypeName) {
+        type_name.for_each_child(self);
+    }
+
+    fn type_pack(&mut self, type_pack: &TypePack) {
+        type_pack.for_each_child(self);
+    }
+
+    fn generic_type_pack(&mut self, generic_type_pack: &GenericTypePack) {
+        generic_type_pack.for_each_child(self);
+    }
+
+    fn variadic_type_pack(&mut self, variadic_type_pack: &VariadicTypePack) {
+        variadic_type_pack.for_each_child(self);
+    }
+
+    fn variadic_argument_type(&mut self, argument: &VariadicArgumentType) {
+        argument.for_each_child(self);
+    }
+
+    fn function_variadic_type(&mut self, variadic: &FunctionVariadicType) {
+        variadic.for_each_child(self);
+    }
+
+    fn function_return_type(&mut self, r#type: &FunctionReturnType) {
+        r#type.for_each_child(self);
+    }
+
+    fn generic_parameters(&mut self, parameters: &GenericParameters) {
+        parameters.for_each_child(self);
+    }
+
+    fn generic_parameters_with_defaults(&mut self, parameters: &GenericParametersWithDefaults) {
+        parameters.for_each_child(self);
+    }
+
+    fn table(&mut self, table: &TableExpression) {
+        table.for_each_child(self);
+    }
+
+    fn arguments(&mut self, arguments: &Arguments) {
+        arguments.for_each_child(self);
+    }
+
+    fn string_argument(&mut self, string: &StringExpression) {
+        string.for_each_child(self);
+    }
+
+    fn literal_expression(&mut self, expression: &LiteralExpression) {
+        expression.for_each_child(self);
+    }
+
+    fn literal_argument(&mut self, expression: &LiteralExpression) {
+        expression.for_each_child(self);
+    }
+
+    fn literal_table(&mut self, table: &LiteralTable) {
+        table.for_each_child(self);
+    }
+
+    fn string_type(&mut self, string: &StringType) {
+        string.for_each_child(self);
+    }
+
+    fn number_expression(&mut self, number: &NumberExpression) {
+        number.for_each_child(self);
+    }
+
+    fn string_expression(&mut self, string: &StringExpression) {
+        string.for_each_child(self);
+    }
 }
 
 /// Returns a throwaway binding name that cannot capture any identifier in
 /// `block`, or `None` when no assignment in the block needs one.
 ///
-/// A bare `local` is represented by an assignment with no variables; the
-/// generators must supply a name to make the statement valid. Reusing a fixed
-/// name would shadow a user binding with that name, so the name is derived from
-/// the block's complete identifier set. The identifier clone/scan is skipped
-/// entirely for blocks with no synthetic-variable requirement.
+/// The scan is read-only and covers the whole AST, including assignments nested
+/// inside `FunctionExpression` bodies in statement values, calls and table
+/// entries. It therefore detects synthetic-variable requirements and names
+/// without cloning the block.
 pub(crate) fn throwaway_identifier(block: &Block) -> Option<TypedIdentifier> {
-    if !needs_throwaway(block) {
+    let mut scanner = ThrowawayScanner::default();
+    block.for_each_child(&mut scanner);
+    if !scanner.needed {
         return None;
     }
 
-    let mut collector = IdentifierCollector::default();
-    DefaultVisitor::visit_block(&mut block.clone(), &mut collector);
     let base = "____r4_throwaway";
-    if !collector.names.contains(base) {
+    if !scanner.names.contains(base) {
         return Some(TypedIdentifier::new(base));
     }
     let mut suffix = 1usize;
     loop {
         let name = format!("{base}_{suffix}");
-        if !collector.names.contains(&name) {
+        if !scanner.names.contains(&name) {
             return Some(TypedIdentifier::new(name));
         }
         suffix += 1;
