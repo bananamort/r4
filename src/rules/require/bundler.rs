@@ -930,7 +930,7 @@ mod test {
         let output = generate(&block);
         assert!(output.contains("function(...)"), "unexpected: {output}");
         assert!(
-            output.contains("__R4_MODULES['module'](__R4_KEY)"),
+            output.contains("__R4_MODULES[__R4_KEY](__R4_KEY)"),
             "the module key was not forwarded: {output}"
         );
         parse(&output);

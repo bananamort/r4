@@ -49,9 +49,7 @@ fn needs_throwaway(block: &Block) -> bool {
             if_statement
                 .iter_branches()
                 .any(|branch| needs_throwaway(branch.get_block()))
-                || if_statement
-                    .get_else_block()
-                    .is_some_and(needs_throwaway)
+                || if_statement.get_else_block().is_some_and(needs_throwaway)
         }
         Statement::GenericFor(generic_for) => needs_throwaway(generic_for.get_block()),
         Statement::NumericFor(numeric_for) => needs_throwaway(numeric_for.get_block()),
