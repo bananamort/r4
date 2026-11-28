@@ -377,7 +377,7 @@ mod test {
 
         assert_eq!(
             generate(&block).trim(),
-            "local function many() return 1, 2 end\n\nreturn tostring((many()))"
+            "local function many()\n    return 1, 2\nend\n\nreturn tostring((many()))"
         );
     }
 

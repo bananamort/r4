@@ -109,7 +109,8 @@ mod test {
             "unexpected: {output}"
         );
 
-        let mut token_generator = crate::generator::TokenBasedLuaGenerator::new("");
+        let mut token_generator =
+            crate::generator::TokenBasedLuaGenerator::new("obj:m<<T>>(1)");
         crate::generator::LuaGenerator::write_block(&mut token_generator, &block);
         let token_output = token_generator.into_string();
         assert!(

@@ -949,7 +949,9 @@ mod test {
 
     #[test]
     fn signed_and_fractional_hex_literals_round_trip() {
-        for input in ["0x1p-2", "0x1.8p2", "0x1.8p-2", "0x1_0p2", "0x1.8", "0X1.8P2"] {
+        for input in [
+            "0x1p-2", "0x1.8p2", "0x1.8p-2", "0x1_0p2", "0x1.8", "0X1.8P2",
+        ] {
             let number: NumberExpression = input
                 .parse()
                 .unwrap_or_else(|error| panic!("`{input}` must parse: {error}"));
