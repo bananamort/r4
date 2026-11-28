@@ -74,9 +74,10 @@ impl Default for RandomAst {
 impl RandomAst {
     /// Creates a fuzzer RNG from a stable seed.
     pub fn with_seed(seed: u64) -> Self {
-        let mut random = Self::default();
-        random.rng = RefCell::new(StdRng::seed_from_u64(seed));
-        random
+        Self {
+            rng: RefCell::new(StdRng::seed_from_u64(seed)),
+            ..Self::default()
+        }
     }
 
     fn rng(&self) -> std::cell::RefMut<'_, StdRng> {

@@ -298,94 +298,103 @@ fn canonicalize_passes_produce_valid_output() {
                 "convert_index_to_field",
                 dialect,
                 code,
-                |block, model| canonicalize::convert_index_to_field(block, model),
+                canonicalize::convert_index_to_field,
             );
             check_structural_pass_in_dialect(
                 "convert_square_root_call",
                 dialect,
                 code,
-                |block, model| canonicalize::convert_square_root_call(block, model),
+                canonicalize::convert_square_root_call,
             );
             check_structural_pass_in_dialect(
                 "remove_nil_declarations",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_nil_declarations(block, model),
+                canonicalize::remove_nil_declarations,
             );
-            check_structural_pass_in_dialect("remove_empty_do", dialect, code, |block, model| {
-                canonicalize::remove_empty_do(block, model)
-            });
+            check_structural_pass_in_dialect(
+                "remove_empty_do",
+                dialect,
+                code,
+                canonicalize::remove_empty_do,
+            );
             check_structural_pass_in_dialect(
                 "remove_call_parens",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_call_parens(block, model),
+                canonicalize::remove_call_parens,
             );
             check_structural_pass_in_dialect(
                 "compute_expression",
                 dialect,
                 code,
-                |block, model| canonicalize::compute_expression(block, model),
+                canonicalize::compute_expression,
             );
-            check_structural_pass_in_dialect("remove_assertions", dialect, code, |block, model| {
-                canonicalize::remove_assertions(block, model)
-            });
+            check_structural_pass_in_dialect(
+                "remove_assertions",
+                dialect,
+                code,
+                canonicalize::remove_assertions,
+            );
             check_structural_pass_in_dialect(
                 "remove_debug_profiling",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_debug_profiling(block, model),
+                canonicalize::remove_debug_profiling,
             );
             check_structural_pass_in_dialect(
                 "remove_unused_variables",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_unused_variables(block, model),
+                canonicalize::remove_unused_variables,
             );
             check_structural_pass_in_dialect(
                 "remove_unused_labels",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_unused_labels(block, model),
+                canonicalize::remove_unused_labels,
             );
             check_structural_pass_in_dialect(
                 "remove_dead_stores",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_dead_stores(block, model),
+                canonicalize::remove_dead_stores,
             );
             check_structural_pass_in_dialect(
                 "remove_dead_table_stores",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_dead_table_stores(block, model),
+                canonicalize::remove_dead_table_stores,
             );
             check_structural_pass_in_dialect(
                 "remove_unreachable_code",
                 dialect,
                 code,
-                |block, model| canonicalize::remove_unreachable_code(block, model),
+                canonicalize::remove_unreachable_code,
             );
-            check_structural_pass_in_dialect("group_local", dialect, code, |block, model| {
-                canonicalize::group_local(block, model)
-            });
+            check_structural_pass_in_dialect(
+                "group_local",
+                dialect,
+                code,
+                canonicalize::group_local,
+            );
             check_structural_pass_in_dialect(
                 "hoist_loop_invariants",
                 dialect,
                 code,
-                |block, model| canonicalize::hoist_loop_invariants(block, model),
+                canonicalize::hoist_loop_invariants,
             );
             check_structural_pass_in_dialect(
                 "inline_local_functions",
                 dialect,
                 code,
-                |block, model| canonicalize::inline_local_functions(block, model),
+                canonicalize::inline_local_functions,
             );
             check_structural_pass_in_dialect(
                 "propagate_constants",
                 dialect,
                 code,
-                |block, model| canonicalize::propagate_constants(block, model),
+                canonicalize::propagate_constants,
             );
             check_structural_pass_in_dialect(
                 "remove_call_matches",
@@ -419,13 +428,13 @@ fn canonicalize_passes_make_observed_progress() {
             "{dialect:?}: inline did not replace the call:\n{output}"
         );
 
-        let (mut block, model) = prepare_dialect("local value = 1\nreturn value + 1", dialect);
+        let (mut block, model) = prepare_dialect("local value = \"x\"\nreturn value", dialect);
         let replaced = canonicalize::propagate_constants(&mut block, &model)
             .expect("constant propagation must succeed");
         assert!(replaced > 0, "{dialect:?}: no constant was propagated");
         let output = render(&block);
         assert!(
-            !output.contains("value + 1"),
+            !output.contains("return value"),
             "{dialect:?}: constant propagation did not replace the read:\n{output}"
         );
     }
@@ -483,7 +492,7 @@ fn canonicalize_passes_make_observed_progress() {
 #[test]
 fn typed_canonicalize_passes_fail_fast_on_malformed_state() {
     let block = parse("local function f()\n    return 1\nend\nreturn f()");
-    let model = analyze(&block);
+    let _model = analyze(&block);
     let other = parse("return 0");
     let other_model = analyze(&other);
 
