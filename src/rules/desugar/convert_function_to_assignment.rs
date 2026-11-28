@@ -99,6 +99,7 @@ pub fn convert_function_to_assignment(block: &mut Block, _model: &SemanticModel)
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::generator::LuaGenerator;
     use crate::rules::test_support::{analyze, generate};
 
     #[test]
@@ -173,6 +174,8 @@ mod test {
         crate::Parser::default()
             .luau()
             .parse_analyzed(&output)
-            .unwrap_or_else(|error| panic!("token-preserving output must parse: {error}\n{output}"));
+            .unwrap_or_else(|error| {
+                panic!("token-preserving output must parse: {error}\n{output}")
+            });
     }
 }

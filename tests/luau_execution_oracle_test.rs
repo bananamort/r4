@@ -2264,7 +2264,9 @@ fn bundled_module_varargs_receive_the_module_key() {
 
     let (mut block, model) = Parser::default()
         .luau()
-        .parse_analyzed("local module = require('./module')\nprint(module.name)\nreturn module.name")
+        .parse_analyzed(
+            "local module = require('./module')\nprint(module.name)\nreturn module.name",
+        )
         .expect("the root module must analyze");
     let mut provider = MemoryModuleProvider::new();
     provider.insert("module", "local name = ...\nreturn { name = name }");

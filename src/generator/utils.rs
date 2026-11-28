@@ -51,7 +51,7 @@ fn needs_throwaway(block: &Block) -> bool {
                 .any(|branch| needs_throwaway(branch.get_block()))
                 || if_statement
                     .get_else_block()
-                    .is_some_and(|block| needs_throwaway(block))
+                    .is_some_and(needs_throwaway)
         }
         Statement::GenericFor(generic_for) => needs_throwaway(generic_for.get_block()),
         Statement::NumericFor(numeric_for) => needs_throwaway(numeric_for.get_block()),
@@ -567,7 +567,10 @@ mod test {
     fn only_blocks_with_a_synthetic_variable_need_a_throwaway() {
         assert!(throwaway_identifier(&Block::default()).is_none());
 
-        let bare = Block::from(crate::nodes::VariableAssignment::new(Vec::new(), Vec::new()));
+        let bare = Block::from(crate::nodes::VariableAssignment::new(
+            Vec::new(),
+            Vec::new(),
+        ));
         assert!(throwaway_identifier(&bare).is_some());
 
         let short_const = Block::from(
@@ -579,12 +582,10 @@ mod test {
         );
         assert!(throwaway_identifier(&short_const).is_some());
 
-        let ordinary = Block::from(
-            crate::nodes::VariableAssignment::new(
-                vec![TypedIdentifier::new("value")],
-                vec![true.into()],
-            ),
-        );
+        let ordinary = Block::from(crate::nodes::VariableAssignment::new(
+            vec![TypedIdentifier::new("value")],
+            vec![true.into()],
+        ));
         assert!(throwaway_identifier(&ordinary).is_none());
     }
 
