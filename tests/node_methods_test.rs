@@ -1587,6 +1587,10 @@ fn block_token_maintenance_covers_empty_and_last_statement_paths() {
     assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 2);
     pushed.truncate(1);
     assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 1);
+    pushed.filter_mut_statements(|_| true);
+    assert_eq!(pushed.statements_len(), 1);
+    pushed.filter_mut_statements(|_| false);
+    assert!(pushed.is_empty());
 
     for (last, expected) in [
         (LastStatement::Break(None), "break"),
@@ -1625,6 +1629,21 @@ fn argument_conversion_and_type_parameter_iterators_are_observable() {
     table_arguments.insert(0, Expression::from(2.0));
     assert!(matches!(table_arguments, Arguments::Tuple(_)));
 
+    string_arguments.insert(0, Expression::from(0.0));
+    assert!(matches!(string_arguments, Arguments::Tuple(_)));
+
+    use r4::nodes::{TupleArguments, TupleArgumentsTokens};
+    let mut tuple = TupleArguments::default().with_tokens(TupleArgumentsTokens {
+        opening_parenthese: Token::from_content("("),
+        closing_parenthese: Token::from_content(")"),
+        commas: Vec::new(),
+    });
+    tuple.push(Expression::from(1.0));
+    tuple.push(Expression::from(2.0));
+    assert_eq!(tuple.get_tokens().unwrap().commas.len(), 1);
+    tuple.insert(0, Expression::from(0.0));
+    assert_eq!(tuple.get_tokens().unwrap().commas.len(), 2);
+
     let mut string_arguments = Arguments::String(StringExpression::from_value("text"));
     assert!(string_arguments.mutate_last_token().read("").is_ok());
 
@@ -1645,6 +1664,20 @@ fn argument_conversion_and_type_parameter_iterators_are_observable() {
             .read("")
             .expect("closing generic"),
         ">"
+    );
+    assert_eq!(
+        name.mutate_last_token()
+            .read("")
+            .expect("the type name parameter list ends in `>`"),
+        ">"
+    );
+    let mut simple_name = TypeName::new("number");
+    assert_eq!(
+        simple_name
+            .mutate_last_token()
+            .read("")
+            .expect("a simple type name keeps its identifier"),
+        "number"
     );
     let parenthesized = TypeParameter::from(ParentheseType::new(TypeName::new("number")));
     assert!(matches!(parenthesized, TypeParameter::TypePack(_)));

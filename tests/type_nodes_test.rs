@@ -174,3 +174,33 @@ fn nested_type_generators_parenthesize_required_components() {
             panic!("dense nested types do not analyze: {error}\n{dense_output}")
         });
 }
+
+#[test]
+fn complex_expressions_and_function_types_generate_valid_output() {
+    for code in [
+        "return (a + b) * c",
+        "local f: (number, string) -> (boolean, ...number) = g\nreturn f",
+        "local x: { [number]: string } = t\nreturn x",
+        "local x: (number | string)? = nil\nreturn x",
+        "local x: { read number } = t\nreturn x",
+        "return `a {b} c`",
+    ] {
+        let block = Parser::default()
+            .luau()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("failed to parse `{code}`: {error}"));
+        let readable_output = readable(&block);
+        assert!(!readable_output.is_empty(), "{code}");
+        Parser::default()
+            .luau()
+            .parse(&readable_output)
+            .unwrap_or_else(|error| panic!("readable `{code}` does not parse: {error}"));
+
+        let dense_output = dense(&block);
+        assert!(!dense_output.is_empty(), "{code}");
+        Parser::default()
+            .luau()
+            .parse(&dense_output)
+            .unwrap_or_else(|error| panic!("dense `{code}` does not parse: {error}"));
+    }
+}
