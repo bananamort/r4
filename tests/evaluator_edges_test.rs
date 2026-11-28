@@ -252,23 +252,43 @@ fn evaluator_declines_unknown_and_unsupported_operands() {
         LuaValue::Unknown
     );
     assert_eq!(
-        evaluator.evaluate(&binary(BinaryOperator::LowerThan, integer(1), Expression::from(f64::NEG_INFINITY))),
+        evaluator.evaluate(&binary(
+            BinaryOperator::LowerThan,
+            integer(1),
+            Expression::from(f64::NEG_INFINITY)
+        )),
         LuaValue::False
     );
     assert_eq!(
-        evaluator.evaluate(&binary(BinaryOperator::GreaterThan, integer(1), Expression::from(f64::NEG_INFINITY))),
+        evaluator.evaluate(&binary(
+            BinaryOperator::GreaterThan,
+            integer(1),
+            Expression::from(f64::NEG_INFINITY)
+        )),
         LuaValue::True
     );
     assert_eq!(
-        evaluator.evaluate(&binary(BinaryOperator::LowerThan, Expression::from(1.5), integer(2))),
+        evaluator.evaluate(&binary(
+            BinaryOperator::LowerThan,
+            Expression::from(1.5),
+            integer(2)
+        )),
         LuaValue::True
     );
     assert_eq!(
-        evaluator.evaluate(&binary(BinaryOperator::GreaterThan, string("b"), string("a"))),
+        evaluator.evaluate(&binary(
+            BinaryOperator::GreaterThan,
+            string("b"),
+            string("a")
+        )),
         LuaValue::True
     );
     assert_eq!(
-        evaluator.evaluate(&binary(BinaryOperator::GreaterOrEqualThan, string("a"), string("a"))),
+        evaluator.evaluate(&binary(
+            BinaryOperator::GreaterOrEqualThan,
+            string("a"),
+            string("a")
+        )),
         LuaValue::True
     );
     assert_eq!(
@@ -296,7 +316,10 @@ fn evaluator_declines_unknown_and_unsupported_operands() {
         Expression::identifier("unknown"),
         integer(1),
     );
-    assert_eq!(evaluator.evaluate_with(&concatenated, &unknown_lookup), None);
+    assert_eq!(
+        evaluator.evaluate_with(&concatenated, &unknown_lookup),
+        None
+    );
 
     let conditional = IfExpression::new(Expression::identifier("unknown"), 1, 2);
     assert_eq!(

@@ -567,8 +567,7 @@ mod test {
         tokens
             .into_iter()
             .filter(|token| {
-                !matches!(token.token_type(), TokenType::Eof)
-                    && !is_trivia(token.token_type())
+                !matches!(token.token_type(), TokenType::Eof) && !is_trivia(token.token_type())
             })
             .collect()
     }

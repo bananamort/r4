@@ -219,9 +219,11 @@ mod test {
 
     #[test]
     fn reuses_a_reserved_name_for_repeated_matches() {
-        let (mut block, model) = analyze_with_tokens("foo()
+        let (mut block, model) = analyze_with_tokens(
+            "foo()
 foo()
-return 1");
+return 1",
+        );
 
         let removed = remove_call_matches(&mut block, &model, &RemoveFoo);
 

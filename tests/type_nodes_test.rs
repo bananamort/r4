@@ -145,19 +145,32 @@ fn nested_type_generators_parenthesize_required_components() {
     );
 
     let readable_output = readable(&block);
-    assert!(readable_output.contains("(number | string)?"), "{readable_output}");
-    assert!(readable_output.contains("(number & string) | boolean"), "{readable_output}");
+    assert!(
+        readable_output.contains("(number | string)?"),
+        "{readable_output}"
+    );
+    assert!(
+        readable_output.contains("(number & string) | boolean"),
+        "{readable_output}"
+    );
     assert!(readable_output.contains("[("), "{readable_output}");
     Parser::default()
         .luau()
         .parse_analyzed(&readable_output)
-        .unwrap_or_else(|error| panic!("readable nested types do not analyze: {error}\n{readable_output}"));
+        .unwrap_or_else(|error| {
+            panic!("readable nested types do not analyze: {error}\n{readable_output}")
+        });
 
     let dense_output = dense(&block);
     assert!(dense_output.contains("(number|string)?"), "{dense_output}");
-    assert!(dense_output.contains("(number&string)|boolean"), "{dense_output}");
+    assert!(
+        dense_output.contains("(number&string)|boolean"),
+        "{dense_output}"
+    );
     Parser::default()
         .luau()
         .parse_analyzed(&dense_output)
-        .unwrap_or_else(|error| panic!("dense nested types do not analyze: {error}\n{dense_output}"));
+        .unwrap_or_else(|error| {
+            panic!("dense nested types do not analyze: {error}\n{dense_output}")
+        });
 }

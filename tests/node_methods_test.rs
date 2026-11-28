@@ -1328,7 +1328,15 @@ fn function_assignment_and_statement_methods() {
     assert!(!name.has_method());
     assert!(statement.has_parameters());
     statement.remove_method();
-    assert!(statement.has_parameter("self"));
+    assert_eq!(statement.parameters_count(), 2);
+    assert_eq!(
+        statement
+            .iter_parameters()
+            .next()
+            .expect("the promoted method keeps a self parameter")
+            .get_name(),
+        "self"
+    );
     assert_eq!(statement.get_name().get_field_names().len(), 1);
 
     let mut defaults = FunctionStatement::from_name("defaults", Block::default());
@@ -1608,37 +1616,34 @@ fn argument_conversion_and_type_parameter_iterators_are_observable() {
         panic!("a string argument converts to a tuple when extended");
     };
     assert_eq!(tuple.len(), 2);
-    assert!(matches!(tuple.iter_values().next(), Some(Expression::String(_))));
+    assert!(matches!(
+        tuple.iter_values().next(),
+        Some(Expression::String(_))
+    ));
 
     let mut table_arguments = Arguments::Table(TableExpression::default());
     table_arguments.insert(0, Expression::from(2.0));
     assert!(matches!(table_arguments, Arguments::Tuple(_)));
 
     let mut string_arguments = Arguments::String(StringExpression::from_value("text"));
-    assert!(string_arguments
-        .mutate_last_token()
-        .read("")
-        .is_ok());
+    assert!(string_arguments.mutate_last_token().read("").is_ok());
 
-    let mut name = TypeName::new("Array")
-        .with_type_parameter(TypeName::new("number"));
+    let mut name = TypeName::new("Array").with_type_parameter(TypeName::new("number"));
     name.push_type_parameter(TypeName::new("string"));
     let parameters = name.get_type_parameters().expect("two type parameters");
     assert_eq!(parameters.iter().count(), 2);
-    assert_eq!(
-        parameters
-            .clone()
-            .into_iter()
-            .count(),
-        2
-    );
-    let mut mutable_parameters = parameters.clone();
+    assert_eq!(parameters.into_iter().count(), 2);
+    let owned: Vec<TypeParameter> = (*parameters).clone().into_iter().collect();
+    assert_eq!(owned.len(), 2);
+    let mut mutable_parameters = (*parameters).clone();
     assert_eq!((&mut mutable_parameters).into_iter().count(), 2);
-    assert_eq!((parameters).into_iter().count(), 2);
 
     let mut parameters: TypeParameters = TypeParameters::new(TypeName::new("number"));
     assert_eq!(
-        parameters.mutate_last_token().read("").expect("closing generic"),
+        parameters
+            .mutate_last_token()
+            .read("")
+            .expect("closing generic"),
         ">"
     );
     let parenthesized = TypeParameter::from(ParentheseType::new(TypeName::new("number")));

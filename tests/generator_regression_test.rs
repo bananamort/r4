@@ -105,7 +105,6 @@ fn token_based(block: &r4::nodes::Block) -> String {
     generator.into_string()
 }
 
-
 #[test]
 fn generators_expose_and_update_their_target_dialect() {
     let mut generator = DenseLuaGenerator::default();
