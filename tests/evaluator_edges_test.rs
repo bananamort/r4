@@ -136,7 +136,7 @@ fn if_expressions_and_interpolated_strings_use_the_lookup() {
     ));
     assert_eq!(
         evaluator.evaluate_with(&conditional.into(), &lookup),
-        Some(LuaValue::Integer(2))
+        Some(LuaValue::Number(2.0))
     );
 
     let string = InterpolatedStringExpression::new(vec![
