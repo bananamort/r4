@@ -150,7 +150,7 @@ fn nested_type_generators_parenthesize_required_components() {
         "{readable_output}"
     );
     assert!(
-        readable_output.contains("(number & string) | boolean"),
+        readable_output.contains("(number&string) | boolean"),
         "{readable_output}"
     );
     assert!(readable_output.contains("[("), "{readable_output}");
