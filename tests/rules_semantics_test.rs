@@ -373,13 +373,14 @@ fn colon_method_receiver_is_not_renamed() {
         receivers[0].read_count, 2,
         "both `self` reads must still bind to the receiver: {output}"
     );
-    assert!(
-        !after
-            .symbols
-            .iter()
-            .any(|symbol| symbol.kind == SymbolKind::Parameter && symbol.name == "a"),
-        "the explicit parameter must be renamed: {output}"
-    );
+    let explicit = after
+        .symbols
+        .iter()
+        .find(|symbol| {
+            symbol.kind == SymbolKind::Parameter && !symbol.is_implicit() && symbol.name == "a"
+        })
+        .unwrap_or_else(|| panic!("the explicit parameter must stay bound as `a`: {output}"));
+    assert_eq!(explicit.read_count, 1);
 }
 
 #[test]
