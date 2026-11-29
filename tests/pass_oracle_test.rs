@@ -836,6 +836,11 @@ fn symbol_shape(model: &SemanticModel) -> Vec<(&'static str, bool, usize, usize)
 const RENAME_PROGRAMS: &[&str] = &[
     "local t = {}\nfunction t:m(x) return self, x end\nreturn t",
     "local t = {}\nfunction t:m() local y = self return y end\nreturn t",
+    // Reusing a short name must preserve the static binding graph even when
+    // the shadowing declaration or its use is unreachable at runtime.
+    "local a = 1\nif false then local b = 2\nprint(a) end\nreturn a",
+    "local a = 1\nlocal b = 2\nif false then print(a) end\nreturn b",
+    "local a = 1\nif false then local b = 2 end\nreturn a",
 ];
 
 #[test]

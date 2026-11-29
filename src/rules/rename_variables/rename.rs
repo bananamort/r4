@@ -10,7 +10,7 @@ use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 use crate::utils::Permutator;
 
-use super::conflicts::{rename_would_conflict, rename_would_conflict_with_bindings};
+use super::conflicts::{rename_would_conflict, rename_would_conflict_in_plan};
 use super::globals::ENVIRONMENT_NAME;
 
 type CharPermutator = Permutator<std::str::Chars<'static>>;
@@ -134,7 +134,7 @@ pub fn rename_variables_with_options(
                 })
                 .map(|fixed| fixed.id)
                 .collect::<Vec<_>>();
-            if !rename_would_conflict_with_bindings(block, model, symbol, &targets, &globals) {
+            if !rename_would_conflict_in_plan(block, model, symbol, &targets, &globals) {
                 assigned.entry(candidate.clone()).or_default().push(symbol);
                 break candidate;
             }

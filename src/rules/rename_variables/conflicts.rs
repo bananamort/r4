@@ -51,20 +51,33 @@ pub(super) fn rename_would_conflict(
         .map(|candidate| candidate.id)
         .collect();
 
-    rename_would_conflict_with_bindings(block, model, symbol, &targets, &globals)
+    rename_would_conflict_with_bindings(block, model, symbol, &targets, &globals, false)
 }
 
-/// Returns whether renaming `symbol` would conflict with any binding in
-/// `targets` or any global in `globals`.
+/// Plan-time conflict check that also preserves the static binding graph in
+/// unreachable code.
 ///
-/// This is the plan-aware counterpart of [`rename_would_conflict`]: callers
-/// choose which same-name bindings will actually share the final spelling.
-pub(super) fn rename_would_conflict_with_bindings(
+/// The normal targeted proof may ignore a declaration that can never execute.
+/// A whole-file plan must not: re-analysis still sees unreachable statements, so
+/// assigning two bindings the same spelling there would change the symbol shape
+/// even though it cannot change runtime behavior.
+pub(super) fn rename_would_conflict_in_plan(
     block: &Block,
     model: &SemanticModel,
     symbol: SymbolId,
     targets: &[SymbolId],
     globals: &[SymbolId],
+) -> bool {
+    rename_would_conflict_with_bindings(block, model, symbol, targets, globals, true)
+}
+
+fn rename_would_conflict_with_bindings(
+    block: &Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    targets: &[SymbolId],
+    globals: &[SymbolId],
+    strict: bool,
 ) -> bool {
     let Some(symbol_info) = model.try_symbol(symbol) else {
         return true;
@@ -120,11 +133,35 @@ pub(super) fn rename_would_conflict_with_bindings(
 
         let relation = if target_scope == declaring {
             let order = scope_order(model, declaring, target);
-            context.same_scope_conflict(model, symbol, target, symbol_order, order)
+            if strict {
+                context.same_scope_shape_conflict(
+                    model,
+                    closure_facts.as_ref(),
+                    symbol,
+                    target,
+                    symbol_order,
+                    order,
+                )
+            } else {
+                context.same_scope_conflict(model, symbol, target, symbol_order, order)
+            }
         } else if scope_is_within(declaring, target_scope, model) {
-            context.inner_symbol_outer_target(model, closure_facts.as_ref(), symbol, target)
+            context.inner_symbol_outer_target(
+                model,
+                closure_facts.as_ref(),
+                symbol,
+                target,
+                strict,
+            )
         } else if scope_is_within(target_scope, declaring, model) {
-            context.outer_symbol_inner_target(block, model, symbol, target)
+            context.outer_symbol_inner_target(
+                block,
+                model,
+                closure_facts.as_ref(),
+                symbol,
+                target,
+                strict,
+            )
         } else {
             Some(false)
         };
@@ -135,9 +172,10 @@ pub(super) fn rename_would_conflict_with_bindings(
         if conflict {
             return true;
         }
-        if !same_function {
-            // The cross-function proof above already accounts for every use
-            // of the other binding, including uses inside nested closures.
+        if strict || !same_function {
+            // Strict shape proofs already account for every use of the other
+            // binding, including uses inside nested closures. Cross-function
+            // runtime proofs do the same.
             continue;
         }
 
@@ -188,8 +226,13 @@ pub(super) fn rename_would_conflict_with_bindings(
     }
 
     for global in globals {
-        let conflict = match context.global_conflict(model, closure_facts.as_ref(), symbol, *global)
-        {
+        let conflict = match context.global_conflict(
+            model,
+            closure_facts.as_ref(),
+            symbol,
+            *global,
+            strict,
+        ) {
             Some(conflict) => conflict,
             None => return true,
         };
@@ -316,6 +359,56 @@ impl FunctionContext<'_> {
         }
 
         Some(self.writes_reachable_after(model, later, earlier))
+    }
+
+    fn same_scope_shape_conflict(
+        &self,
+        model: &SemanticModel,
+        facts: Option<&ClosureFacts>,
+        symbol: SymbolId,
+        target: SymbolId,
+        symbol_order: Option<usize>,
+        target_order: Option<usize>,
+    ) -> Option<bool> {
+        let symbol_site = self.declaration_site(model, symbol, false)?;
+        let target_site = self.declaration_site(model, target, false)?;
+        if simultaneously_bound(symbol_site, target_site) {
+            return Some(true);
+        }
+
+        let symbol_order = symbol_order?;
+        let target_order = target_order?;
+        if symbol_order == target_order {
+            return Some(true);
+        }
+        let (earlier, later, later_site) = if symbol_order < target_order {
+            (symbol, target, target_site)
+        } else {
+            (target, symbol, symbol_site)
+        };
+        if later_site.kind != SiteKind::Local {
+            return Some(true);
+        }
+
+        let shadow_scope = model.symbol(later).declaring_scope;
+        if self.uses_after_in_scope(model, later_site, earlier, shadow_scope)? {
+            return Some(true);
+        }
+        let Some(facts) = facts else {
+            return if self.has_nested_function_use(model, earlier, shadow_scope)? {
+                None
+            } else {
+                Some(false)
+            };
+        };
+        self.nested_function_uses_after(
+            model,
+            facts,
+            later_site,
+            later,
+            earlier,
+            true,
+        )
     }
 
     fn declaration_site(
@@ -480,8 +573,10 @@ impl FunctionContext<'_> {
         &self,
         block: &Block,
         model: &SemanticModel,
+        facts: Option<&ClosureFacts>,
         symbol: SymbolId,
         target: SymbolId,
+        strict: bool,
     ) -> Option<bool> {
         let target_scope = model.symbol(target).declaring_scope;
         if !Self::has_use_within(model, symbol, target_scope)? {
@@ -497,16 +592,30 @@ impl FunctionContext<'_> {
                 target,
                 target_function,
                 target_scope,
+                strict,
             );
         }
 
         self.declaration_site(model, target, false)?;
-        let Some(target_site) = self.declaration_site(model, target, true) else {
+        let Some(target_site) = self.declaration_site(model, target, !strict) else {
             // A declaration that cannot execute never shadows the outer
-            // binding.
+            // binding in the runtime proof.
             return Some(false);
         };
-        self.uses_after_in_scope(model, target_site, symbol, target_scope)
+        if self.uses_after_in_scope(model, target_site, symbol, target_scope)? {
+            return Some(true);
+        }
+        if !strict {
+            return Some(false);
+        }
+        let Some(facts) = facts else {
+            return if self.has_nested_function_use(model, symbol, target_scope)? {
+                None
+            } else {
+                Some(false)
+            };
+        };
+        self.nested_function_uses_after(model, facts, target_site, target, symbol, true)
     }
 
     fn outer_symbol_inner_target_cross(
@@ -517,6 +626,7 @@ impl FunctionContext<'_> {
         target: SymbolId,
         target_function: ScopeId,
         target_scope: ScopeId,
+        strict: bool,
     ) -> Option<bool> {
         let target_body = find_function_block(block, model, target_function)?;
         let cfg = build_function(&target_body, model, target_function).ok()?;
@@ -532,7 +642,7 @@ impl FunctionContext<'_> {
         };
 
         context.declaration_site(model, target, false)?;
-        let Some(target_site) = context.declaration_site(model, target, true) else {
+        let Some(target_site) = context.declaration_site(model, target, !strict) else {
             return Some(false);
         };
         if context.uses_after_in_scope(model, target_site, symbol, target_scope)? {
@@ -547,7 +657,14 @@ impl FunctionContext<'_> {
                 Some(false)
             };
         };
-        context.nested_function_uses_after(model, &facts, target_site, target, symbol)
+        context.nested_function_uses_after(
+            model,
+            &facts,
+            target_site,
+            target,
+            symbol,
+            strict,
+        )
     }
 
     fn inner_symbol_outer_target(
@@ -556,6 +673,7 @@ impl FunctionContext<'_> {
         facts: Option<&ClosureFacts>,
         symbol: SymbolId,
         target: SymbolId,
+        strict: bool,
     ) -> Option<bool> {
         let shadow_scope = model.symbol(symbol).declaring_scope;
         if !Self::has_use_within(model, target, shadow_scope)? {
@@ -563,7 +681,7 @@ impl FunctionContext<'_> {
         }
 
         self.declaration_site(model, symbol, false)?;
-        let Some(symbol_site) = self.declaration_site(model, symbol, true) else {
+        let Some(symbol_site) = self.declaration_site(model, symbol, !strict) else {
             return Some(false);
         };
         if self.uses_after_in_scope(model, symbol_site, target, shadow_scope)? {
@@ -577,7 +695,14 @@ impl FunctionContext<'_> {
                 Some(false)
             };
         };
-        self.nested_function_uses_after(model, facts, symbol_site, symbol, target)
+        self.nested_function_uses_after(
+            model,
+            facts,
+            symbol_site,
+            symbol,
+            target,
+            strict,
+        )
     }
 
     fn uses_after_in_scope(
@@ -700,6 +825,7 @@ impl FunctionContext<'_> {
         boundary: DeclarationSite,
         shadow_symbol: SymbolId,
         use_symbol: SymbolId,
+        strict: bool,
     ) -> Option<bool> {
         let shadow_scope = model.symbol(shadow_symbol).declaring_scope;
         for usage in model.try_uses_of(use_symbol)? {
@@ -726,7 +852,7 @@ impl FunctionContext<'_> {
             {
                 continue;
             }
-            if boundary.origin == Some(record.creation) {
+            if boundary.origin == Some(record.creation) || strict {
                 return Some(true);
             }
             let creation = self.metadata.point_of(self.cfg, record.creation)?;
@@ -743,9 +869,10 @@ impl FunctionContext<'_> {
         facts: Option<&ClosureFacts>,
         symbol: SymbolId,
         global: SymbolId,
+        strict: bool,
     ) -> Option<bool> {
         self.declaration_site(model, symbol, false)?;
-        let Some(site) = self.declaration_site(model, symbol, true) else {
+        let Some(site) = self.declaration_site(model, symbol, !strict) else {
             return Some(false);
         };
         let declaring = model.symbol(symbol).declaring_scope;
@@ -774,7 +901,7 @@ impl FunctionContext<'_> {
             {
                 continue;
             }
-            if site.origin == Some(record.creation) {
+            if site.origin == Some(record.creation) || strict {
                 return Some(true);
             }
             let creation = self.metadata.point_of(self.cfg, record.creation)?;
