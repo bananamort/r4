@@ -285,10 +285,9 @@ pub enum RenameSymbolError {
     UnknownSymbol,
     /// The symbol was synthesized by analysis and has no declaration to rename.
     ImplicitSymbol,
-    /// An identifier with the requested name is visible where the renamed
-    /// symbol is, or the requested name is a protected environment/host
-    /// binding, so the rename would capture, be captured, or change global
-    /// lookup.
+    /// A variable with the requested name is visible where the renamed symbol
+    /// is, or the requested name is a protected environment/host binding, so
+    /// the rename would capture, be captured, or change global lookup.
     Conflict {
         /// The requested name.
         name: String,
@@ -323,9 +322,10 @@ impl fmt::Display for RenameSymbolError {
             RenameSymbolError::ImplicitSymbol => {
                 write!(f, "the symbol has no declaration to rename")
             }
-            RenameSymbolError::Conflict { name } => {
-                write!(f, "renaming would conflict with identifier `{name}`")
-            }
+            RenameSymbolError::Conflict { name } => write!(
+                f,
+                "renaming to `{name}` would conflict with a visible variable"
+            ),
             RenameSymbolError::UnresolvedIdentifier { name } => {
                 write!(f, "identifier `{name}` is not bound in the semantic model")
             }

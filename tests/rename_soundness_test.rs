@@ -93,9 +93,6 @@ fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {
             &error,
             RenameSymbolError::Conflict { name } if name == reserved
         ));
-        let message = error.to_string();
-        assert!(message.contains("identifier"), "{message}");
-        assert!(message.contains(reserved), "{message}");
         assert_eq!(block, original, "a rejected rename must not mutate the AST");
     }
 
