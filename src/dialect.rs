@@ -456,6 +456,21 @@ fn cannot_continue_shift(token: &Token) -> bool {
                 | Symbol::Colon
                 | Symbol::TwoColons
                 | Symbol::GreaterThan
+                | Symbol::Return
+                | Symbol::End
+                | Symbol::Else
+                | Symbol::ElseIf
+                | Symbol::Until
+                | Symbol::Then
+                | Symbol::Do
+                | Symbol::Local
+                | Symbol::Function
+                | Symbol::For
+                | Symbol::While
+                | Symbol::If
+                | Symbol::Repeat
+                | Symbol::Break
+                | Symbol::Goto
         ),
         _ => false,
     }
