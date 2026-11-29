@@ -52,48 +52,62 @@ struct DeadTableStoreRemover<'a> {
 
 impl DeadTableStoreRemover<'_> {
     fn is_dead_store(&self, statement: &Statement) -> bool {
-        let Statement::Assign(assignment) = statement else {
-            return false;
-        };
-        if assignment.variables_len() != 1 || assignment.values_len() != 1 {
-            return false;
-        }
+        match statement {
+            Statement::Assign(assignment) => {
+                if assignment.variables_len() != 1 || assignment.values_len() != 1 {
+                    return false;
+                }
 
-        let value = assignment
-            .iter_values()
-            .next()
-            .expect("the assignment was checked to have one value");
-        if crate::semantic::has_observable_effect(self.model, &self.evaluator, value) {
-            return false;
-        }
+                let value = assignment
+                    .iter_values()
+                    .next()
+                    .expect("the assignment was checked to have one value");
+                if crate::semantic::has_observable_effect(self.model, &self.evaluator, value) {
+                    return false;
+                }
 
-        match assignment
-            .iter_variables()
-            .next()
-            .expect("the assignment was checked to have one variable")
-        {
-            Variable::Field(field) => {
-                let Prefix::Identifier(identifier) = field.get_prefix() else {
-                    return false;
-                };
-                let Some(symbol) = self.model.resolve_identifier(identifier) else {
-                    return false;
-                };
-                self.field_is_dead(symbol, field.get_field().get_name())
+                match assignment
+                    .iter_variables()
+                    .next()
+                    .expect("the assignment was checked to have one variable")
+                {
+                    Variable::Field(field) => {
+                        let Prefix::Identifier(identifier) = field.get_prefix() else {
+                            return false;
+                        };
+                        let Some(symbol) = self.model.resolve_identifier(identifier) else {
+                            return false;
+                        };
+                        self.field_is_dead(symbol, field.get_field().get_name())
+                    }
+                    Variable::Index(index) => {
+                        let Prefix::Identifier(identifier) = index.get_prefix() else {
+                            return false;
+                        };
+                        let Some(symbol) = self.model.resolve_identifier(identifier) else {
+                            return false;
+                        };
+                        let Some(name) = string_literal(index.get_index()) else {
+                            return false;
+                        };
+                        self.field_is_dead(symbol, &name)
+                    }
+                    Variable::Identifier(_) => false,
+                }
             }
-            Variable::Index(index) => {
-                let Prefix::Identifier(identifier) = index.get_prefix() else {
+            Statement::Function(function) => {
+                let name = function.get_name();
+                let field = match (name.get_field_names().as_slice(), name.get_method()) {
+                    ([field], None) => field,
+                    ([], Some(method)) => method,
+                    _ => return false,
+                };
+                let Some(symbol) = self.model.resolve_identifier(name.get_name()) else {
                     return false;
                 };
-                let Some(symbol) = self.model.resolve_identifier(identifier) else {
-                    return false;
-                };
-                let Some(name) = string_literal(index.get_index()) else {
-                    return false;
-                };
-                self.field_is_dead(symbol, &name)
+                self.field_is_dead(symbol, field.get_name())
             }
-            Variable::Identifier(_) => false,
+            _ => false,
         }
     }
 
@@ -154,15 +168,45 @@ mod test {
     }
 
     #[test]
-    fn keeps_stores_whose_value_can_raise() {
-        // `a + 1` raises when `a` is not a number, so the never-read store is
-        // observable and must stay.
+    fn removes_dead_direct_field_function_stores() {
         let (mut block, model) =
-            analyze_with_tokens("local a = 1\nlocal t = {}\nt.value = a + 1\nreturn 0");
+            analyze_with_tokens("local t = {}\nfunction t.foo() end\nreturn 0");
 
         let removed = remove_dead_table_stores(&mut block, &model);
 
-        assert_eq!(removed, 0, "the value can raise");
-        assert!(generate(&block).contains("a + 1"));
+        assert_eq!(removed, 1);
+        assert!(!generate(&block).contains("function t.foo"));
+    }
+
+    #[test]
+    fn removes_dead_direct_method_function_stores() {
+        let (mut block, model) =
+            analyze_with_tokens("local t = {}\nfunction t:foo() end\nreturn 0");
+
+        let removed = remove_dead_table_stores(&mut block, &model);
+
+        assert_eq!(removed, 1);
+        assert!(!generate(&block).contains("function t:foo"));
+    }
+
+    #[test]
+    fn keeps_function_stores_to_read_fields() {
+        let (mut block, model) =
+            analyze_with_tokens("local t = {}\nfunction t.foo() end\nreturn t.foo");
+
+        let removed = remove_dead_table_stores(&mut block, &model);
+
+        assert_eq!(removed, 0);
+        assert!(generate(&block).contains("function t.foo"));
+    }
+
+    #[test]
+    fn keeps_function_stores_when_the_body_exposes_the_table() {
+        let (mut block, model) =
+            analyze_with_tokens("local t = {}\nfunction t.foo() return t end\nreturn 0");
+
+        let removed = remove_dead_table_stores(&mut block, &model);
+
+        assert_eq!(removed, 0, "the body can expose the table");
     }
 }

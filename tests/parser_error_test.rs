@@ -4,10 +4,10 @@ use r4::{AnalyzedParseError, Parser};
 
 #[test]
 fn parser_error_kinds_and_diagnostics() {
-    // A conversion error (a type-pack type-instantiation argument).
+    // A conversion error (an invalid string escape that the lexer accepts).
     let error = Parser::default()
         .luau()
-        .parse("return f<<A...>>")
+        .parse(r#"return "\oo""#)
         .expect_err("the conversion is rejected");
     assert_eq!(error.code(), "parse/conversion");
     assert!(!error.to_diagnostic().message.is_empty());

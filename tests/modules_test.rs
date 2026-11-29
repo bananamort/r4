@@ -1086,3 +1086,193 @@ fn module_graph_accessors_have_fallible_variants() {
     );
     assert!(graph.try_module_mut(a).is_some());
 }
+
+fn scratch_directory(name: &str) -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "r4-modules-{name}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("the scratch directory is created");
+    directory
+}
+
+fn filesystem_is_case_insensitive(root: &std::path::Path) -> bool {
+    let probe = root.join("CaseProbe");
+    std::fs::write(&probe, "probe").expect("case probe file");
+    let alternate = root.join("caseprobe");
+    let insensitive = alternate.is_file();
+    let _ = std::fs::remove_file(probe);
+    insensitive
+}
+
+#[cfg(unix)]
+#[test]
+fn filesystem_identity_deduplicates_symlink_aliases() {
+    use r4::modules::{FileSystemModuleProvider, ModuleProvider};
+    use std::os::unix::fs::symlink;
+
+    let root = scratch_directory("symlink");
+    std::fs::write(root.join("target.lua"), "return { value = 1 }").expect("target module");
+    symlink("target.lua", root.join("alias.lua")).expect("module symlink");
+
+    let provider = FileSystemModuleProvider::new(&root);
+    let alias_key = provider
+        .canonical_key("alias")
+        .expect("the symlink has an identity");
+    let target_key = provider
+        .canonical_key("target")
+        .expect("the target has an identity");
+    assert_eq!(alias_key, target_key);
+
+    let (block, model) =
+        analyze("local a = require('./alias')\nlocal b = require('./target')\nreturn a, b");
+    let resolved = ModuleResolver::new(&provider)
+        .resolve(block, model, "main")
+        .expect("resolution must succeed");
+    assert_eq!(
+        resolved.graph.iter_ids().count(),
+        2,
+        "the symlink and target must share one module"
+    );
+    assert_eq!(resolved.order.len(), 2, "the shared module is ordered once");
+    let alias = symbol_named(&resolved.graph.module(resolved.root).model, "a");
+    let target_alias = symbol_named(&resolved.graph.module(resolved.root).model, "b");
+    let alias_target = resolved.graph.import_target(resolved.root, alias);
+    let target_target = resolved.graph.import_target(resolved.root, target_alias);
+    assert_eq!(alias_target, target_target);
+    assert!(alias_target.is_some());
+
+    let (mut block, model) =
+        analyze("local a = require('./alias')\nlocal b = require('./target')\nreturn a, b");
+    let bundled = bundle_modules(&mut block, &model, &provider).expect("bundling must succeed");
+    assert_eq!(bundled, 1, "the shared module must be bundled once");
+    let output = generate(&block);
+    assert!(
+        !output.contains("require("),
+        "the shared module was not bundled:\n{output}"
+    );
+    Parser::default()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("bundled output does not parse: {error}\n{output}"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn filesystem_identity_detects_cycles_through_symlinks() {
+    use r4::modules::{FileSystemModuleProvider, ModuleProvider};
+    use std::os::unix::fs::symlink;
+
+    let root = scratch_directory("symlink-cycle");
+    std::fs::write(
+        root.join("target.lua"),
+        "local self = require('./alias')\nreturn self",
+    )
+    .expect("target module");
+    symlink("target.lua", root.join("alias.lua")).expect("module symlink");
+
+    let provider = FileSystemModuleProvider::new(&root);
+    assert_eq!(
+        provider.canonical_key("alias"),
+        provider.canonical_key("target")
+    );
+    let (block, model) = analyze("return require('./target')");
+    let error = ModuleResolver::new(&provider)
+        .resolve(block, model, "main")
+        .expect_err("the alias cycle must be detected");
+    assert!(
+        matches!(error, ResolveError::CyclicRequire { ref path } if path.ends_with("target.lua")),
+        "unexpected error: {error}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn filesystem_identity_deduplicates_case_aliases_when_the_filesystem_does() {
+    use r4::modules::{FileSystemModuleProvider, ModuleProvider};
+
+    let root = scratch_directory("case");
+    std::fs::create_dir_all(root.join("Shared")).expect("module directory");
+    std::fs::write(root.join("Shared/Remote.lua"), "return { value = 2 }").expect("module file");
+    if !filesystem_is_case_insensitive(&root) {
+        std::fs::write(root.join("Shared/remote.lua"), "return { value = 3 }")
+            .expect("case-distinct module file");
+        let provider = FileSystemModuleProvider::new(&root);
+        assert_ne!(
+            provider.canonical_key("Shared/Remote"),
+            provider.canonical_key("Shared/remote"),
+            "case-distinct files must keep distinct identities"
+        );
+        let (block, model) = analyze(
+            "local a = require('./Shared/Remote')\nlocal b = require('./Shared/remote')\nreturn a, b",
+        );
+        let resolved = ModuleResolver::new(&provider)
+            .resolve(block, model, "main")
+            .expect("resolution must succeed");
+        assert_eq!(
+            resolved.graph.iter_ids().count(),
+            3,
+            "case-distinct files must stay distinct modules"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+
+    let provider = FileSystemModuleProvider::new(&root);
+    assert_eq!(
+        provider.canonical_key("Shared/Remote"),
+        provider.canonical_key("shared/remote")
+    );
+
+    let (block, model) = analyze(
+        "local a = require('./Shared/Remote')\nlocal b = require('./shared/remote')\nreturn a, b",
+    );
+    let resolved = ModuleResolver::new(&provider)
+        .resolve(block, model, "main")
+        .expect("resolution must succeed");
+    assert_eq!(
+        resolved.graph.iter_ids().count(),
+        2,
+        "case aliases must share one module"
+    );
+    assert_eq!(resolved.order.len(), 2, "the shared module is ordered once");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn memory_provider_keeps_exact_identity_by_default() {
+    use r4::modules::{MemoryModuleProvider, ModuleProvider};
+
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert("Remote", "return 1");
+    assert_eq!(provider.canonical_key("Remote"), None);
+}
+
+#[test]
+fn bundling_renames_module_types_inside_instantiation_packs() {
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert("a", "export type Point = number\nreturn 1");
+
+    let (mut block, model) =
+        analyze("local a = require('./a')\nlocal g = foo<<(a.Point, number)>>\nreturn g");
+    bundle_modules(&mut block, &model, &provider).expect("bundling must succeed");
+
+    let output = generate(&block);
+    assert!(
+        output.contains("__R4_TYPE_Point"),
+        "the type inside the pack was not retargeted: {output}"
+    );
+    assert!(output.contains("<<("), "{output}");
+    let reparsed = Parser::default()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("bundled output does not parse: {error}\n{output}"));
+    SemanticAnalyzer::new()
+        .strict_types()
+        .analyze(&reparsed)
+        .unwrap_or_else(|error| panic!("bundled type pack does not analyze: {error}\n{output}"));
+}

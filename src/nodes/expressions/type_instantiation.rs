@@ -1,4 +1,4 @@
-use crate::nodes::{Prefix, Token, Type};
+use crate::nodes::{Prefix, Token, Type, TypeParameter};
 
 /// Contains token information for a type instantiation expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,13 +30,22 @@ impl TypeInstantiationTokens {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeInstantiationExpression {
     prefix: Prefix,
-    types: Vec<Type>,
+    types: Vec<TypeParameter>,
     tokens: Option<TypeInstantiationTokens>,
 }
 
 impl TypeInstantiationExpression {
     /// Creates a new type instantiation expression with the given prefix and type arguments.
+    ///
+    /// This constructor accepts plain [`Type`] arguments for compatibility.
+    /// Use [`Self::from_type_parameters`] when one or more arguments are packs.
     pub fn new(prefix: impl Into<Prefix>, types: Vec<Type>) -> Self {
+        Self::from_type_parameters(prefix, types.into_iter().map(TypeParameter::Type).collect())
+    }
+
+    /// Creates a new type instantiation expression from arbitrary type
+    /// parameters, including tuple, variadic and generic packs.
+    pub fn from_type_parameters(prefix: impl Into<Prefix>, types: Vec<TypeParameter>) -> Self {
         Self {
             prefix: prefix.into(),
             types,
@@ -66,7 +75,7 @@ impl TypeInstantiationExpression {
     }
 
     /// Returns an iterator over the type arguments of this type instantiation expression.
-    pub fn iter_types(&self) -> impl Iterator<Item = &Type> {
+    pub fn iter_types(&self) -> impl Iterator<Item = &TypeParameter> {
         self.types.iter()
     }
 
@@ -81,7 +90,7 @@ impl TypeInstantiationExpression {
     }
 
     /// Returns an iterator over the mutable type arguments of this type instantiation expression.
-    pub fn iter_mut_types(&mut self) -> impl Iterator<Item = &mut Type> {
+    pub fn iter_mut_types(&mut self) -> impl Iterator<Item = &mut TypeParameter> {
         self.types.iter_mut()
     }
 

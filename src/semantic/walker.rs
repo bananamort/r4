@@ -416,8 +416,8 @@ impl AnalyzerState {
             Prefix::Parenthese(parenthese) => self.walk_expression(parenthese.inner_expression()),
             Prefix::TypeInstantiation(type_instantiation) => {
                 self.walk_prefix(type_instantiation.get_prefix())?;
-                for r#type in type_instantiation.iter_types() {
-                    self.walk_type(r#type)?;
+                for parameter in type_instantiation.iter_types() {
+                    self.walk_type_parameter(parameter)?;
                 }
                 Ok(())
             }
@@ -426,6 +426,9 @@ impl AnalyzerState {
 
     fn walk_call(&mut self, call: &FunctionCall) -> SemanticResult<()> {
         self.walk_prefix(call.get_prefix())?;
+        for parameter in call.get_method_type_instantiation() {
+            self.walk_type_parameter(parameter)?;
+        }
 
         match call.get_arguments() {
             Arguments::String(_) => Ok(()),
@@ -481,8 +484,8 @@ impl AnalyzerState {
             }
             Expression::TypeInstantiation(type_instantiation) => {
                 self.walk_prefix(type_instantiation.get_prefix())?;
-                for r#type in type_instantiation.iter_types() {
-                    self.walk_type(r#type)?;
+                for parameter in type_instantiation.iter_types() {
+                    self.walk_type_parameter(parameter)?;
                 }
                 Ok(())
             }
@@ -580,19 +583,19 @@ impl AnalyzerState {
     fn walk_type_name_parameters(&mut self, type_name: &TypeName) -> SemanticResult<()> {
         if let Some(parameters) = type_name.get_type_parameters() {
             for parameter in parameters.iter() {
-                match parameter {
-                    TypeParameter::Type(next_type) => self.walk_type(next_type)?,
-                    TypeParameter::TypePack(type_pack) => self.walk_type_pack(type_pack)?,
-                    TypeParameter::VariadicTypePack(variadic) => {
-                        self.walk_type(variadic.get_type())?
-                    }
-                    TypeParameter::GenericTypePack(pack) => {
-                        self.check_type_occurrence(pack.get_name())?;
-                    }
-                }
+                self.walk_type_parameter(parameter)?;
             }
         }
         Ok(())
+    }
+
+    fn walk_type_parameter(&mut self, parameter: &TypeParameter) -> SemanticResult<()> {
+        match parameter {
+            TypeParameter::Type(next_type) => self.walk_type(next_type),
+            TypeParameter::TypePack(type_pack) => self.walk_type_pack(type_pack),
+            TypeParameter::VariadicTypePack(variadic) => self.walk_type(variadic.get_type()),
+            TypeParameter::GenericTypePack(pack) => self.check_type_occurrence(pack.get_name()),
+        }
     }
 
     /// Walks a type declaration: the alias was already declared by

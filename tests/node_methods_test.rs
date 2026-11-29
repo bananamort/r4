@@ -1690,3 +1690,55 @@ fn argument_conversion_and_type_parameter_iterators_are_observable() {
     let parenthesized = TypeParameter::from(ParentheseType::new(TypeName::new("number")));
     assert!(matches!(parenthesized, TypeParameter::TypePack(_)));
 }
+
+#[test]
+fn type_instantiation_nodes_accept_pack_parameters() {
+    use r4::nodes::{
+        FunctionCall, GenericTypePack, Prefix, TypeInstantiationExpression, TypeName, TypePack,
+        TypeParameter, VariadicTypePack,
+    };
+
+    let type_pack = TypePack::default().with_type(TypeName::new("number"));
+    let variadic = VariadicTypePack::new(TypeName::new("string"));
+    let generic = GenericTypePack::new("T");
+    let mut instantiation = TypeInstantiationExpression::from_type_parameters(
+        Prefix::from_name("f"),
+        vec![
+            TypeParameter::TypePack(type_pack.clone()),
+            TypeParameter::VariadicTypePack(variadic.clone()),
+            TypeParameter::GenericTypePack(generic.clone()),
+        ],
+    );
+
+    assert_eq!(instantiation.types_len(), 3);
+    let parameters: Vec<_> = instantiation.iter_types().cloned().collect();
+    assert!(matches!(parameters[0], TypeParameter::TypePack(_)));
+    assert!(matches!(parameters[1], TypeParameter::VariadicTypePack(_)));
+    assert!(matches!(parameters[2], TypeParameter::GenericTypePack(_)));
+    assert!(instantiation
+        .iter_mut_types()
+        .next()
+        .is_some_and(|parameter| matches!(parameter, TypeParameter::TypePack(_))));
+    assert_eq!(
+        instantiation
+            .mutate_last_token()
+            .read("")
+            .expect("closing angle bracket"),
+        ">"
+    );
+
+    let mut call = FunctionCall::from_name("obj")
+        .with_type_parameter_instantiation_method("method", parameters.clone());
+    assert!(call.has_method_type_instantiation());
+    assert_eq!(call.get_method_type_instantiation().count(), 3);
+    assert_eq!(
+        call.iter_mut_method_type_instantiation().count(),
+        3,
+        "every type parameter is mutable"
+    );
+    let taken = call
+        .take_method_type_instantiation()
+        .expect("the method instantiation exists");
+    assert_eq!(taken.len(), 3);
+    assert!(matches!(taken[0], TypeParameter::TypePack(_)));
+}

@@ -1,5 +1,5 @@
 use crate::nodes::{
-    Arguments, Expression, Identifier, Prefix, Token, Type, TypeInstantiationTokens,
+    Arguments, Expression, Identifier, Prefix, Token, Type, TypeInstantiationTokens, TypeParameter,
 };
 
 /// Tokens associated with a function call.
@@ -25,7 +25,7 @@ pub struct FunctionCall {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Method {
     name: Identifier,
-    types: Option<Vec<Type>>,
+    types: Option<Vec<TypeParameter>>,
 }
 
 impl Method {
@@ -115,6 +115,28 @@ impl FunctionCall {
         method: impl Into<Identifier>,
         types: Vec<Type>,
     ) {
+        self.set_type_parameter_instantiation_method(
+            method,
+            types.into_iter().map(TypeParameter::Type).collect(),
+        );
+    }
+
+    /// Sets the method with arbitrary type parameters, including packs.
+    pub fn with_type_parameter_instantiation_method(
+        mut self,
+        method: impl Into<Identifier>,
+        types: Vec<TypeParameter>,
+    ) -> Self {
+        self.set_type_parameter_instantiation_method(method, types);
+        self
+    }
+
+    /// Sets the method with arbitrary type parameters, including packs.
+    pub fn set_type_parameter_instantiation_method(
+        &mut self,
+        method: impl Into<Identifier>,
+        types: Vec<TypeParameter>,
+    ) {
         self.method = Some(Method {
             name: method.into(),
             types: Some(types),
@@ -123,10 +145,17 @@ impl FunctionCall {
 
     /// Removes the type instantiation from the method, if any, and returns true if it was present.
     pub fn remove_type_instantiation_from_method(&mut self) -> bool {
-        self.method
+        let removed = self
+            .method
             .as_mut()
             .and_then(|method| method.types.take())
-            .is_some()
+            .is_some();
+        if removed {
+            if let Some(tokens) = &mut self.tokens {
+                tokens.type_instantiation_tokens = None;
+            }
+        }
+        removed
     }
 
     /// Returns the arguments of this function call.
@@ -148,14 +177,16 @@ impl FunctionCall {
     }
 
     /// Returns an iterator over the type instantiations of the method.
-    pub fn get_method_type_instantiation(&self) -> impl Iterator<Item = &Type> {
+    pub fn get_method_type_instantiation(&self) -> impl Iterator<Item = &TypeParameter> {
         self.method
             .iter()
             .flat_map(|method| method.types.iter().flatten())
     }
 
     /// Returns a mutable iterator over the type instantiations of the method.
-    pub fn iter_mut_method_type_instantiation(&mut self) -> impl Iterator<Item = &mut Type> {
+    pub fn iter_mut_method_type_instantiation(
+        &mut self,
+    ) -> impl Iterator<Item = &mut TypeParameter> {
         self.method
             .iter_mut()
             .flat_map(|method| method.types.iter_mut().flatten())
@@ -192,7 +223,7 @@ impl FunctionCall {
     }
 
     /// Removes and returns the method's type instantiation, if any.
-    pub fn take_method_type_instantiation(&mut self) -> Option<Vec<Type>> {
+    pub fn take_method_type_instantiation(&mut self) -> Option<Vec<TypeParameter>> {
         self.method.as_mut().and_then(|method| method.types.take())
     }
 

@@ -323,3 +323,19 @@ fn parenthesized_and_index_bases_record_the_right_facts() {
     let t = symbol_named(&model, "t");
     assert!(analysis.escapes(t)); // `return t` exposes it
 }
+
+#[test]
+fn typeof_inside_instantiation_packs_escapes_locals() {
+    for code in [
+        "local value = {}\nlocal f = g<<(typeof(value), number)>>\nreturn 0",
+        "local value = {}\nlocal result = obj:m<<(typeof(value), number)>>(x)\nreturn result",
+    ] {
+        let (block, model) = analyze(code);
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        let value = local_symbol_named(&model, "value");
+        assert!(
+            analysis.escapes(value),
+            "`{code}` did not escape the value through typeof"
+        );
+    }
+}

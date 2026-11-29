@@ -874,10 +874,11 @@ impl LuaGenerator for DenseLuaGenerator {
 
             if call.has_method_type_instantiation() {
                 self.push_str("<<");
-                let types: Vec<&nodes::Type> = call.get_method_type_instantiation().collect();
+                let types: Vec<&nodes::TypeParameter> =
+                    call.get_method_type_instantiation().collect();
                 let last_index = types.len().saturating_sub(1);
-                for (i, r#type) in types.iter().enumerate() {
-                    self.write_type(r#type);
+                for (i, parameter) in types.iter().enumerate() {
+                    self.write_type_parameter(parameter);
                     if i < last_index {
                         self.push_char(',');
                     }
@@ -1140,8 +1141,8 @@ impl LuaGenerator for DenseLuaGenerator {
         self.raw_push_char('<');
 
         let last_index = type_instantiation.types_len().saturating_sub(1);
-        for (index, r#type) in type_instantiation.iter_types().enumerate() {
-            self.write_type(r#type);
+        for (index, parameter) in type_instantiation.iter_types().enumerate() {
+            self.write_type_parameter(parameter);
             if index != last_index {
                 self.push_char(',');
             }

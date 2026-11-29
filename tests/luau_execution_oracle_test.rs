@@ -917,6 +917,45 @@ return ok
 "#,
     ),
     (
+        "dead function statements",
+        r#"
+local Unused
+
+do
+    local function helper(x)
+        return x + 1
+    end
+
+    function Unused(a)
+        return helper(a)
+    end
+end
+
+local t = {}
+function t.dead() end
+function t:dead_method() end
+print("ok")
+return "ok"
+"#,
+    ),
+    (
+        "explicit type instantiation packs",
+        r#"
+local function identity(value)
+    return value
+end
+local g = identity<<(unknown, number)>>
+print(g(1))
+local obj = { m = function(self, value) return value end }
+print(obj:m<<(unknown, number)>>(2))
+local function variadic(...: number): ...number
+    return ...
+end
+print(variadic<<...number>>(3, 4))
+return "ok"
+"#,
+    ),
+    (
         "raising value in a dead table store",
         r#"
 local ok = pcall(function()

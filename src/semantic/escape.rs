@@ -18,8 +18,8 @@ use crate::nodes::{
     Arguments, AssignStatement, Block, CompoundAssignStatement, Expression, ExpressionType,
     FieldExpression, FunctionCall, FunctionName, Identifier, IfExpression, IfStatement,
     IndexExpression, InterpolatedStringExpression, LastStatement, NumericForStatement, Prefix,
-    Statement, TableEntry, TableExpression, Type, TypeDeclarationStatement, UnaryExpression,
-    Variable, VariableAssignment,
+    Statement, TableEntry, TableExpression, Type, TypeDeclarationStatement, TypeParameter,
+    UnaryExpression, Variable, VariableAssignment, VariadicArgumentType,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 
@@ -422,6 +422,9 @@ impl EscapeAnalyzer<'_> {
         } else {
             self.analyze_prefix_base(prefix);
         }
+        for parameter in call.get_method_type_instantiation() {
+            self.analyze_type_parameter(parameter);
+        }
         self.analyze_arguments(call.get_arguments());
     }
 
@@ -443,6 +446,9 @@ impl EscapeAnalyzer<'_> {
             Prefix::Call(call) => self.analyze_call(call),
             Prefix::TypeInstantiation(instantiation) => {
                 self.mark_prefix_escaping(instantiation.get_prefix());
+                for parameter in instantiation.iter_types() {
+                    self.analyze_type_parameter(parameter);
+                }
             }
         }
     }
@@ -487,6 +493,9 @@ impl EscapeAnalyzer<'_> {
             Prefix::Call(call) => self.analyze_call(call),
             Prefix::TypeInstantiation(instantiation) => {
                 self.mark_prefix_escaping(instantiation.get_prefix());
+                for parameter in instantiation.iter_types() {
+                    self.analyze_type_parameter(parameter);
+                }
             }
         }
     }
@@ -537,6 +546,9 @@ impl EscapeAnalyzer<'_> {
             Expression::TypeCast(type_cast) => self.analyze_value(type_cast.get_expression()),
             Expression::TypeInstantiation(instantiation) => {
                 self.mark_prefix_escaping(instantiation.get_prefix());
+                for parameter in instantiation.iter_types() {
+                    self.analyze_type_parameter(parameter);
+                }
             }
             Expression::False(_)
             | Expression::Nil(_)
@@ -590,6 +602,25 @@ impl EscapeAnalyzer<'_> {
         let mut r#type = r#type.clone();
         let mut processor = TypeExpressionProcessor { analyzer: self };
         DefaultVisitor::visit_type(&mut r#type, &mut processor);
+    }
+
+    fn analyze_type_parameter(&mut self, parameter: &TypeParameter) {
+        match parameter {
+            TypeParameter::Type(r#type) => self.analyze_type(r#type),
+            TypeParameter::TypePack(type_pack) => {
+                for r#type in type_pack.iter() {
+                    self.analyze_type(r#type);
+                }
+                match type_pack.get_variadic_type() {
+                    Some(VariadicArgumentType::VariadicTypePack(pack)) => {
+                        self.analyze_type(pack.get_type());
+                    }
+                    Some(VariadicArgumentType::GenericTypePack(_)) | None => {}
+                }
+            }
+            TypeParameter::VariadicTypePack(variadic) => self.analyze_type(variadic.get_type()),
+            TypeParameter::GenericTypePack(_) => {}
+        }
     }
 }
 
