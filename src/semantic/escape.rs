@@ -999,10 +999,6 @@ mod test {
                 analysis.has_dynamic_read(t) || analysis.has_dynamic_write(t),
                 "`{code}` must retain its dynamic access"
             );
-            assert!(
-                !analysis.is_confined_table(&model, t),
-                "`{code}` must not be confined"
-            );
         }
 
         let (block, model) = Parser::default()

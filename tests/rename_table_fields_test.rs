@@ -129,7 +129,10 @@ fn nested_field_chains_only_rename_the_field_owned_by_the_table() {
     assert_eq!(renamed, 1, "only `t.nested` is owned by `t`");
     let output = assert_reanalyzes(&block);
     assert!(output.contains("t.a.inner"), "unexpected: {output}");
-    assert!(!output.contains("t.a.a"), "the inner key was rewritten: {output}");
+    assert!(
+        !output.contains("t.a.a"),
+        "the inner key was rewritten: {output}"
+    );
 }
 
 #[test]
@@ -183,7 +186,10 @@ fn invalid_static_string_keys_are_reserved_while_valid_fields_rename() {
     assert_eq!(renamed, 1, "only the valid identifier field is automatic");
     let output = assert_reanalyzes(&block);
     assert!(output.contains("foo-bar"), "unexpected: {output}");
-    assert!(output.contains("\"1\"") || output.contains("'1'"), "unexpected: {output}");
+    assert!(
+        output.contains("\"1\"") || output.contains("'1'"),
+        "unexpected: {output}"
+    );
     assert!(!output.contains("health"), "unexpected: {output}");
     assert!(
         !output.contains("[\"a\"] ="),
@@ -220,8 +226,14 @@ return t.health + t["mana"]
     rename_table_fields(&mut block, &model).expect("the table is confined");
 
     let output = generate_tokens(code, &block);
-    assert!(output.contains("-- keep field comment"), "unexpected: {output}");
-    assert!(output.contains("-- keep access comment"), "unexpected: {output}");
+    assert!(
+        output.contains("-- keep field comment"),
+        "unexpected: {output}"
+    );
+    assert!(
+        output.contains("-- keep access comment"),
+        "unexpected: {output}"
+    );
     assert!(!output.contains("health"), "unexpected: {output}");
     assert!(!output.contains("mana"), "unexpected: {output}");
 }
@@ -249,7 +261,10 @@ fn luau_compound_access_and_typeof_expressions_are_rewritten() {
         .with_dialect(r4::Dialect::Luau)
         .analyze(&reparsed)
         .unwrap_or_else(|error| panic!("renamed Luau output must analyze: {error}\n{output}"));
-    assert!(!output.contains("health"), "typeof was not updated: {output}");
+    assert!(
+        !output.contains("health"),
+        "typeof was not updated: {output}"
+    );
     assert!(!output.contains("mana"), "unexpected: {output}");
     assert!(output.contains("typeof(t.a)"), "unexpected: {output}");
 }
@@ -384,15 +399,9 @@ fn targeted_conflicts_include_reads_writes_literals_and_options() {
     let options = TableFieldRenameOptions {
         reserved_names: vec!["vitality".to_owned()],
     };
-    let error = rename_table_field_with_options(
-        &mut block,
-        &model,
-        table,
-        "health",
-        "vitality",
-        &options,
-    )
-    .expect_err("the replacement is reserved");
+    let error =
+        rename_table_field_with_options(&mut block, &model, table, "health", "vitality", &options)
+            .expect_err("the replacement is reserved");
     assert_eq!(
         error,
         RenameTableFieldError::Conflict {
@@ -407,8 +416,7 @@ fn targeted_conflicts_include_reads_writes_literals_and_options() {
 
 #[test]
 fn implicit_symbols_are_rejected() {
-    let (mut block, model) =
-        analyze("local t = {}\nfunction t:m() return self end\nreturn t.m");
+    let (mut block, model) = analyze("local t = {}\nfunction t:m() return self end\nreturn t.m");
     let implicit = model
         .symbols
         .iter()
@@ -439,10 +447,7 @@ fn a_stale_model_is_rejected_before_mutation() {
             name: "t".to_owned()
         }
     );
-    assert_eq!(
-        error.code(),
-        "rename-table-field/unresolved-identifier"
-    );
+    assert_eq!(error.code(), "rename-table-field/unresolved-identifier");
     assert_eq!(generate(&stale), before);
 
     let error = rename_table_fields(&mut stale, &model)
@@ -453,10 +458,7 @@ fn a_stale_model_is_rejected_before_mutation() {
             name: "t".to_owned()
         }
     );
-    assert_eq!(
-        error.code(),
-        "rename-table-fields/unresolved-identifier"
-    );
+    assert_eq!(error.code(), "rename-table-fields/unresolved-identifier");
     assert_eq!(generate(&stale), before);
 }
 
@@ -514,10 +516,7 @@ fn error_codes_and_messages_are_stable() {
     let error = RenameTableFieldsError::UnresolvedIdentifier {
         name: "t".to_owned(),
     };
-    assert_eq!(
-        error.code(),
-        "rename-table-fields/unresolved-identifier"
-    );
+    assert_eq!(error.code(), "rename-table-fields/unresolved-identifier");
     assert_eq!(
         error.to_string(),
         "identifier `t` is not bound in the semantic model"

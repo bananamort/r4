@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::nodes::{
-    is_valid_identifier, Block, Expression, FieldExpression, FunctionAssignment, FunctionExpression,
-    FunctionName, FunctionStatement, GenericForStatement, Identifier, IndexExpression,
-    NumericForStatement, Prefix, TableEntry, TypeField, TypeFunctionStatement, TypedIdentifier,
-    VariableAssignment,
+    is_valid_identifier, Block, Expression, FieldExpression, FunctionAssignment,
+    FunctionExpression, FunctionName, FunctionStatement, GenericForStatement, Identifier,
+    IndexExpression, NumericForStatement, Prefix, TableEntry, TypeField, TypeFunctionStatement,
+    TypedIdentifier, VariableAssignment,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::semantic::{EscapeAnalysis, SemanticModel, SymbolId, SymbolKind};
@@ -372,7 +372,8 @@ impl FieldRenamer<'_> {
             for entry in table.iter_mut_entries() {
                 match entry {
                     TableEntry::Field(entry) => {
-                        let Some(new_name) = fields.get(entry.get_field().get_name()).cloned() else {
+                        let Some(new_name) = fields.get(entry.get_field().get_name()).cloned()
+                        else {
                             continue;
                         };
                         entry.mutate_field().set_name(new_name);
@@ -426,19 +427,21 @@ impl NodeProcessor for FieldRenamer<'_> {
     }
 
     fn process_function_statement(&mut self, function: &mut FunctionStatement) {
-        let Some(symbol) = self.model.resolve_identifier(function.get_name().get_name()) else {
+        let Some(symbol) = self
+            .model
+            .resolve_identifier(function.get_name().get_name())
+        else {
             return;
         };
-        let (field, is_field_name) = if let Some(field) =
-            function.get_name().get_field_names().first()
-        {
-            (field.get_name().clone(), true)
-        } else {
-            let Some(method) = function.get_name().get_method() else {
-                return;
+        let (field, is_field_name) =
+            if let Some(field) = function.get_name().get_field_names().first() {
+                (field.get_name().clone(), true)
+            } else {
+                let Some(method) = function.get_name().get_method() else {
+                    return;
+                };
+                (method.get_name().clone(), false)
             };
-            (method.get_name().clone(), false)
-        };
         let Some(new_name) = self.renamed_field(symbol, &field) else {
             return;
         };
@@ -550,8 +553,9 @@ mod test {
 
     #[test]
     fn renames_confined_fields_with_tokens() {
-        let (mut block, model) =
-            analyze_with_tokens("local t = { health = 1, ['mana'] = 2 }\nreturn t.health + t['mana']");
+        let (mut block, model) = analyze_with_tokens(
+            "local t = { health = 1, ['mana'] = 2 }\nreturn t.health + t['mana']",
+        );
 
         let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
 
@@ -565,7 +569,8 @@ mod test {
     fn rejects_a_stale_model_before_mutation() {
         let (_, model) = analyze("local t = { health = 1 }\nreturn t.health");
         let table = table_symbol(&model, "t");
-        let mut stale = crate::rules::test_support::parse("local t = { health = 1 }\nreturn t.health");
+        let mut stale =
+            crate::rules::test_support::parse("local t = { health = 1 }\nreturn t.health");
         let original = stale.clone();
 
         let error = rename_table_field(&mut stale, &model, table, "health", "vitality")
