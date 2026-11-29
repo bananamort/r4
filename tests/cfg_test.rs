@@ -1795,9 +1795,8 @@ fn liveness_reads_type_fields_in_function_signatures() {
 fn liveness_marks_unrelated_environment_bindings_conservatively() {
     // Liveness does not retain lexical scope or nested function bodies yet, so
     // it deliberately marks every local `_ENV` live on any global access.
-    let (cfg, model) = build_with_tokens(
-        "if condition then\n    local _ENV = {}\nelse\n    print('x')\nend",
-    );
+    let (cfg, model) =
+        build_with_tokens("if condition then\n    local _ENV = {}\nelse\n    print('x')\nend");
     let liveness = Liveness::analyze(&cfg, &model).expect("liveness");
     let environment = symbol_named(&model, "_ENV");
     let print_block = block_with_call(&cfg, "print");
