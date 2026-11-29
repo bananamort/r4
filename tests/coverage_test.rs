@@ -1203,7 +1203,7 @@ fn partial_tokens_synthesize_keywords_and_commas() {
 fn type_instantiation_pack_arguments_are_supported() {
     for code in ["return f<<T, U>>", "return f<<(number), string>>"] {
         let block = parse_with(code, Dialect::Luau);
-        assert!(generate(&block).contains("<<"), "{code}");
+        assert_generates(&block, code, Dialect::Luau);
     }
 
     for (code, expected) in [("return f<<A...>>", 1), ("return f<<(number), A...>>", 2)] {
