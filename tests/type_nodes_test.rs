@@ -184,6 +184,7 @@ fn complex_expressions_and_function_types_generate_valid_output() {
         "local x: (number | string)? = nil\nreturn x",
         "local x: { read number } = t\nreturn x",
         "type function f<T>(x: T) return x end",
+        "type function f<T, U>(x: T, y: U) return x end",
         "type I = (number | string) & boolean",
         "return `a {b} c`",
         "return [[a long string value that is comfortably longer than sixty characters]]",
