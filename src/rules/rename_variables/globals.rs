@@ -2,7 +2,7 @@
 
 /// The lexical binding that names the environment in Lua 5.2 and later.
 ///
-/// It is reserved separately from the host global lists because renaming or
+/// It is reserved independently of the host global lists because renaming or
 /// removing a local `_ENV` changes the meaning of every global access in its
 /// scope.
 pub const ENVIRONMENT_NAME: &str = "_ENV";
@@ -140,8 +140,8 @@ mod test {
         assert!(ROBLOX.contains(&"game"));
         assert!(ROBLOX.contains(&"workspace"));
 
-        // The modern Luau/Roblox globals must be present so renaming never
-        // generates an identifier that collides with an engine global.
+        // The modern Luau/Roblox globals must be present so callers that
+        // explicitly reserve the host set protect every engine global.
         for name in [
             "buffer",
             "vector",
