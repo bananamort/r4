@@ -322,10 +322,9 @@ impl fmt::Display for RenameSymbolError {
             RenameSymbolError::ImplicitSymbol => {
                 write!(f, "the symbol has no declaration to rename")
             }
-            RenameSymbolError::Conflict { name } => write!(
-                f,
-                "renaming to `{name}` would conflict with a visible variable"
-            ),
+            RenameSymbolError::Conflict { name } => {
+                write!(f, "renaming would conflict with identifier `{name}`")
+            }
             RenameSymbolError::UnresolvedIdentifier { name } => {
                 write!(f, "identifier `{name}` is not bound in the semantic model")
             }

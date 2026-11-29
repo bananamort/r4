@@ -93,6 +93,9 @@ fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {
             &error,
             RenameSymbolError::Conflict { name } if name == reserved
         ));
+        let message = error.to_string();
+        assert!(message.contains("identifier"), "{message}");
+        assert!(message.contains(reserved), "{message}");
         assert_eq!(block, original, "a rejected rename must not mutate the AST");
     }
 
@@ -359,6 +362,16 @@ fn unreachable_same_scope_declarations_do_not_block_a_rename() {
     let a = local_symbol(&model, "a");
     rename_symbol(&mut block, &model, a, "b")
         .expect("the later declaration is unreachable and cannot conflict");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn function_expression_scopes_use_their_own_cfg() {
+    let code = "local factory = function()\n    local a = 1\n    print(a)\n    local b = 2\n    print(b)\nend\nreturn factory";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "b")
+        .expect("disjoint locals in a function expression are allowed");
     assert_renamed_code_reanalyzes(&block);
 }
 
