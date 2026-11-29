@@ -311,9 +311,7 @@ impl<'a> BlockAnalyzer<'a> {
             .model
             .symbols
             .iter()
-            .filter(|candidate| {
-                candidate.kind != SymbolKind::Global && candidate.name == "_ENV"
-            })
+            .filter(|candidate| candidate.kind != SymbolKind::Global && candidate.name == "_ENV")
             .map(|candidate| candidate.id.index())
             .collect();
         for index in environments {

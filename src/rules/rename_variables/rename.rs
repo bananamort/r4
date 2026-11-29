@@ -14,9 +14,7 @@ use crate::process::{
 };
 use crate::semantic::{ScopeId, SemanticModel, SymbolId, SymbolKind};
 
-use super::globals::{
-    DEFAULT as DEFAULT_GLOBALS, ENVIRONMENT_NAME, ROBLOX as ROBLOX_GLOBALS,
-};
+use super::globals::{DEFAULT as DEFAULT_GLOBALS, ENVIRONMENT_NAME, ROBLOX as ROBLOX_GLOBALS};
 
 /// An error produced while renaming variables.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -421,7 +419,10 @@ fn is_reserved_rename_target(name: &str, options: &RenameOptions) -> bool {
     name == ENVIRONMENT_NAME
         || DEFAULT_GLOBALS.contains(&name)
         || ROBLOX_GLOBALS.contains(&name)
-        || options.reserved_names.iter().any(|reserved| reserved == name)
+        || options
+            .reserved_names
+            .iter()
+            .any(|reserved| reserved == name)
 }
 
 /// Returns whether renaming `symbol` to `new_name` would change the binding of
@@ -444,9 +445,11 @@ fn rename_would_conflict(
     symbol: SymbolId,
     new_name: &str,
 ) -> bool {
-    if model.symbols.iter().any(|candidate| {
-        candidate.kind == SymbolKind::Global && candidate.name == new_name
-    }) {
+    if model
+        .symbols
+        .iter()
+        .any(|candidate| candidate.kind == SymbolKind::Global && candidate.name == new_name)
+    {
         return true;
     }
 
@@ -470,9 +473,9 @@ fn rename_would_conflict(
     // intra-procedural graph does not model that lifetime, so retain the
     // original conservative lexical proof in that case.
     if model.symbol(symbol).is_captured()
-        || targets
-            .iter()
-            .any(|target| model.symbol(*target).is_captured() || model.symbol(*target).is_implicit())
+        || targets.iter().any(|target| {
+            model.symbol(*target).is_captured() || model.symbol(*target).is_implicit()
+        })
     {
         return lexical_conflict(model, symbol, new_name);
     }

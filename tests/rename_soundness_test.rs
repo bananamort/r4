@@ -4,7 +4,7 @@
 //! lexical-only conflict check cannot see: host globals, lexical `_ENV`, Luau
 //! type-field namespaces, CFG-refined same-scope renames and captured closures.
 
-use r4::generator::ReadableLuaGenerator;
+use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::nodes::Block;
 use r4::rules::canonicalize::{remove_assertions, remove_dead_stores, remove_unused_variables};
 use r4::rules::desugar::remove_floor_division;
@@ -67,6 +67,20 @@ fn assert_renamed_code_reanalyzes(block: &Block) {
     let reparsed = parse(&output);
     analyze_block(&reparsed);
 }
+
+const SEQUENTIAL: &str = "local a = 1\nprint(a)\nlocal b = 2\nprint(b)";
+const INITIALIZER: &str = "local a = 1\nlocal b = a\nprint(b)";
+const DEAD_BEFORE_READ: &str = "local a = 1\nlocal b = 2\nprint(b)";
+const READS_A: &str = "local a = 1\nlocal b = 2\nprint(a)";
+const READS_BOTH: &str = "local a = 1\nlocal b = 2\nprint(a, b)";
+const INITIALIZER_READS_BOTH: &str = "local a = 1\nlocal b = a\nprint(a, b)";
+const INNER_OK: &str = "local a = 1\ndo\n    local b = 2\n    return b\nend";
+const INNER_CONFLICT: &str = "local a = 1\ndo\n    local b = 2\n    return a\nend";
+const LOOP_OK: &str = "local a = 1\nwhile condition do\n    local b = 2\n    print(b)\nend\nreturn a";
+const LOOP_CONFLICT: &str = "local a = 1\nwhile condition do\n    local b = 2\n    print(a)\nend\nreturn 0";
+const NESTED_OK: &str = "local function f()\n    local a = 1\n    print(a)\n    local b = 2\n    print(b)\nend\nreturn f";
+const NESTED_CONFLICT: &str = "local function f()\n    local a = 1\n    local b = 2\n    print(a, b)\nend\nreturn f";
+const CAPTURED: &str = "local a = 1\nlocal function read()\n    return a\nend\nlocal b = 2\nreturn read, b";
 
 #[test]
 fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {
@@ -169,7 +183,10 @@ fn name_generator_reserves_the_environment_name() {
         .generate_with_prefix("_ENV")
         .expect("the prefix is a valid identifier");
     assert_ne!(generated, "_ENV");
-    assert!(generator.is_reserved(&generated), "generated names are reserved");
+    assert!(
+        generator.is_reserved(&generated),
+        "generated names are reserved"
+    );
 }
 
 #[test]
@@ -195,14 +212,14 @@ fn type_field_namespaces_are_renamed_as_value_bindings() {
 
 #[test]
 fn liveness_keeps_type_field_namespace_stores_alive() {
-    let (mut block, model) =
-        analyze_luau("local M\nM = {}\nlocal value: M.Player = nil\nreturn 0");
+    let (mut block, model) = analyze_luau("local M\nM = {}\nlocal value: M.Player = nil\nreturn 0");
     let removed = remove_dead_stores(&mut block, &model).expect("dead store pass");
     assert_eq!(removed, 0, "the type field reads the namespace value");
     assert!(generate(&block).contains("M = {}"));
 
-    let (mut block, model) =
-        analyze_luau("local M = {}\nlocal replacement = 1\nlocal value: M.Player = nil\nreturn M, replacement");
+    let (mut block, model) = analyze_luau(
+        "local M = {}\nlocal replacement = 1\nlocal value: M.Player = nil\nreturn M, replacement",
+    );
     let replacement = local_symbol(&model, "replacement");
     let error = rename_symbol(&mut block, &model, replacement, "M")
         .expect_err("the type field keeps the target namespace live");
@@ -212,27 +229,28 @@ fn liveness_keeps_type_field_namespace_stores_alive() {
 #[test]
 fn same_scope_renames_use_cfg_liveness() {
     for (code, from, to) in [
-        ("local a = 1\nprint(a)\nlocal b = 2\nprint(b)", "a", "b"),
-        ("local a = 1\nprint(a)\nlocal b = 2\nprint(b)", "b", "a"),
-        ("local a = 1\nlocal b = a\nprint(b)", "a", "b"),
-        ("local a = 1\nlocal b = a\nprint(b)", "b", "a"),
-        ("local a = 1\nlocal b = 2\nprint(b)", "a", "b"),
-        ("local a = 1\nlocal b = 2\nprint(b)", "b", "a"),
+        (SEQUENTIAL, "a", "b"),
+        (SEQUENTIAL, "b", "a"),
+        (INITIALIZER, "a", "b"),
+        (INITIALIZER, "b", "a"),
+        (DEAD_BEFORE_READ, "a", "b"),
+        (DEAD_BEFORE_READ, "b", "a"),
     ] {
         let (mut block, model) = analyze(code);
         let symbol = local_symbol(&model, from);
-        rename_symbol(&mut block, &model, symbol, to)
-            .unwrap_or_else(|error| panic!("`{from} -> {to}` should be disjoint in `{code}`: {error}"));
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("`{from} -> {to}` should be disjoint in `{code}`: {error}")
+        });
         assert_renamed_code_reanalyzes(&block);
     }
 
     for (code, from, to) in [
-        ("local a = 1\nlocal b = 2\nprint(a)", "a", "b"),
-        ("local a = 1\nlocal b = 2\nprint(a)", "b", "a"),
-        ("local a = 1\nlocal b = a\nprint(a, b)", "a", "b"),
-        ("local a = 1\nlocal b = a\nprint(a, b)", "b", "a"),
-        ("local a = 1\nlocal b = 2\nprint(a, b)", "a", "b"),
-        ("local a = 1\nlocal b = 2\nprint(a, b)", "b", "a"),
+        (READS_A, "a", "b"),
+        (READS_A, "b", "a"),
+        (INITIALIZER_READS_BOTH, "a", "b"),
+        (INITIALIZER_READS_BOTH, "b", "a"),
+        (READS_BOTH, "a", "b"),
+        (READS_BOTH, "b", "a"),
     ] {
         let (mut block, model) = analyze(code);
         let symbol = local_symbol(&model, from);
@@ -245,10 +263,10 @@ fn same_scope_renames_use_cfg_liveness() {
 #[test]
 fn descendant_and_ancestor_scopes_only_conflict_when_referenced() {
     for (code, from, to) in [
-        ("local a = 1\ndo\n    local b = 2\n    return b\nend", "a", "b"),
-        ("local a = 1\ndo\n    local b = 2\n    return b\nend", "b", "a"),
-        ("local a = 1\nwhile condition do\n    local b = 2\n    print(b)\nend\nreturn a", "a", "b"),
-        ("local a = 1\nwhile condition do\n    local b = 2\n    print(b)\nend\nreturn a", "b", "a"),
+        (INNER_OK, "a", "b"),
+        (INNER_OK, "b", "a"),
+        (LOOP_OK, "a", "b"),
+        (LOOP_OK, "b", "a"),
     ] {
         let (mut block, model) = analyze(code);
         let symbol = local_symbol(&model, from);
@@ -259,10 +277,10 @@ fn descendant_and_ancestor_scopes_only_conflict_when_referenced() {
     }
 
     for (code, from, to) in [
-        ("local a = 1\ndo\n    local b = 2\n    return a\nend", "a", "b"),
-        ("local a = 1\ndo\n    local b = 2\n    return a\nend", "b", "a"),
-        ("local a = 1\nwhile condition do\n    local b = 2\n    print(a)\nend\nreturn 0", "a", "b"),
-        ("local a = 1\nwhile condition do\n    local b = 2\n    print(a)\nend\nreturn 0", "b", "a"),
+        (INNER_CONFLICT, "a", "b"),
+        (INNER_CONFLICT, "b", "a"),
+        (LOOP_CONFLICT, "a", "b"),
+        (LOOP_CONFLICT, "b", "a"),
     ] {
         let (mut block, model) = analyze(code);
         let symbol = local_symbol(&model, from);
@@ -276,15 +294,13 @@ fn descendant_and_ancestor_scopes_only_conflict_when_referenced() {
 fn nested_function_scopes_use_their_own_cfg() {
     // The enclosing chunk graph cannot see the function body's lifetimes, so a
     // targeted rename inside a nested function must build that function's CFG.
-    let code = "local function f()\n    local a = 1\n    print(a)\n    local b = 2\n    print(b)\nend\nreturn f";
-    let (mut block, model) = analyze(code);
+    let (mut block, model) = analyze(NESTED_OK);
     let a = local_symbol(&model, "a");
     rename_symbol(&mut block, &model, a, "b")
         .expect("disjoint locals in a nested function are allowed");
     assert_renamed_code_reanalyzes(&block);
 
-    let code = "local function f()\n    local a = 1\n    local b = 2\n    print(a, b)\nend\nreturn f";
-    let (mut block, model) = analyze(code);
+    let (mut block, model) = analyze(NESTED_CONFLICT);
     let a = local_symbol(&model, "a");
     let error = rename_symbol(&mut block, &model, a, "b")
         .expect_err("overlapping locals in a nested function must conflict");
@@ -293,8 +309,7 @@ fn nested_function_scopes_use_their_own_cfg() {
 
 #[test]
 fn captured_symbols_fall_back_to_the_conservative_check() {
-    let code = "local a = 1\nlocal function read()\n    return a\nend\nlocal b = 2\nreturn read, b";
-    let (mut block, model) = analyze(code);
+    let (mut block, model) = analyze(CAPTURED);
     let a = local_symbol(&model, "a");
 
     // `a` is captured, so an intra-procedural proof is not sufficient even

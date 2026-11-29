@@ -1728,8 +1728,7 @@ fn liveness_reads_lowered_statement_shapes() {
 
 #[test]
 fn liveness_can_be_queried_after_individual_statements() {
-    let (cfg, model) =
-        build_with_tokens("local a = 1\nprint(a)\nlocal b = 2\nprint(b)");
+    let (cfg, model) = build_with_tokens("local a = 1\nprint(a)\nlocal b = 2\nprint(b)");
     let liveness = Liveness::analyze(&cfg, &model).expect("liveness");
     let a = symbol_named(&model, "a");
     let b = symbol_named(&model, "b");

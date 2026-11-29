@@ -245,8 +245,7 @@ mod test {
 
     #[test]
     fn keeps_stores_to_a_lexical_environment() {
-        let (mut block, model) =
-            analyze_with_tokens("local _ENV = {}\n_ENV = {}\nprint('x')");
+        let (mut block, model) = analyze_with_tokens("local _ENV = {}\n_ENV = {}\nprint('x')");
 
         let removed = remove_dead_stores(&mut block, &model)
             .expect("dead store removal must succeed with tokens");
