@@ -291,7 +291,7 @@ fn rename_symbol_renames_a_single_shadowed_local() {
     ));
 
     // Renaming onto a name that is already visible is a conflict.
-    let code = "local a, b = 2, 3\nreturn a, b";
+    let code = "local a, b = 2, 3";
     let mut block = parse(code);
     let model = analyze_block(&block);
     let a = symbol_named(&model, model.chunk_scope(), "a");

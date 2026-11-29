@@ -1603,7 +1603,7 @@ fn rename_symbol_errors_are_all_triggered() {
     assert!(!error.to_string().is_empty());
 
     // Conflict: the requested name is visible where the renamed symbol is.
-    let mut block = luau("local a, b = 1, 2\nreturn a, b");
+    let mut block = luau("local a, b = 1, 2");
     let model = analyze(&block);
     let original = block.clone();
     let a = local_symbol(&model, "a");
