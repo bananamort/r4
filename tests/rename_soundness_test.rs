@@ -11,7 +11,7 @@ use r4::rules::desugar::remove_floor_division;
 use r4::rules::rename_variables::{
     rename_symbol, rename_symbol_with_options, rename_variables, RenameOptions, RenameSymbolError,
 };
-use r4::rules::NameGenerator;
+use r4::rules::{NameGenerator, Session};
 use r4::semantic::{EscapeAnalysis, SemanticAnalyzer, SemanticModel, SymbolId, SymbolKind};
 use r4::Parser;
 
@@ -301,6 +301,56 @@ fn nested_function_scopes_use_their_own_cfg() {
     let a = local_symbol(&model, "a");
     let error = rename_symbol(&mut block, &model, a, "b")
         .expect_err("overlapping locals in a nested function must conflict");
+    assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn nested_global_access_keeps_a_lexical_environment_alive() {
+    let code = "local _ENV = {}\nlocal function read()\n    return print\nend\nreturn read";
+    let (mut block, model) = analyze(code);
+    let removed = remove_unused_variables(&mut block, &model).expect("unused variable pass");
+    assert_eq!(removed, 0, "the nested global read keeps `_ENV` live");
+    assert!(generate(&block).contains("local _ENV"));
+}
+
+#[test]
+fn session_type_field_renaming_reanalyzes() {
+    let mut session = Session::parse(
+        "local M = {}\nlocal value: M.Player = nil\nreturn M, value",
+    )
+    .expect("the Luau session must analyze");
+    let renamed = session
+        .apply_semantic_result(rename_variables)
+        .expect("the session rename must succeed");
+    assert!(renamed > 0);
+    let output = session.generate();
+    assert!(!output.contains("M.Player"), "{output}");
+    let reparsed = parse(&output);
+    analyze_block(&reparsed);
+}
+
+#[test]
+fn goto_and_loop_back_edges_keep_live_ranges_apart() {
+    let block = Parser::default()
+        .lua52()
+        .parse(
+            "local a = 1\nlocal b = 2\n::again::\nprint(a)\nb = b + 1\nif condition then goto again end\nprint(b)",
+        )
+        .expect("the Lua 5.2 loop must parse");
+    let model = SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("the Lua 5.2 loop must analyze");
+    let a = local_symbol(&model, "a");
+    let mut target = block.clone();
+    let error = rename_symbol(&mut target, &model, a, "b")
+        .expect_err("`a` is live across the backward jump");
+    assert_eq!(error.code(), "rename/conflict");
+
+    let loop_code = "local a = 1\nlocal b = 0\nwhile condition do\n    print(a)\n    b = a\nend\nreturn b";
+    let (mut loop_block, loop_model) = analyze(loop_code);
+    let loop_a = local_symbol(&loop_model, "a");
+    let error = rename_symbol(&mut loop_block, &loop_model, loop_a, "b")
+        .expect_err("`a` is live across the loop back-edge");
     assert_eq!(error.code(), "rename/conflict");
 }
 

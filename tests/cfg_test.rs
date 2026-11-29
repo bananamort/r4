@@ -1769,3 +1769,24 @@ fn liveness_treats_global_accesses_as_reads_of_local_environment() {
         "`print` implicitly reads the lexical `_ENV`"
     );
 }
+
+#[test]
+fn liveness_reads_type_fields_in_function_signatures() {
+    let block = Parser::default()
+        .luau()
+        .parse(
+            "local M = {}\nlocal function f(value: M.Player): M.Player\n    return value\nend\nreturn f",
+        )
+        .expect("Luau signature must parse");
+    let model = SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("Luau signature must analyze");
+    let cfg = build_chunk(&block, &model).expect("cfg");
+    let liveness = Liveness::analyze(&cfg, &model).expect("liveness");
+    let module = symbol_named(&model, "M");
+
+    assert!(
+        liveness.is_live_after_statement(cfg.entry, 0, module),
+        "the local function signature reads `M`"
+    );
+}
