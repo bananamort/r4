@@ -285,9 +285,10 @@ pub enum RenameSymbolError {
     UnknownSymbol,
     /// The symbol was synthesized by analysis and has no declaration to rename.
     ImplicitSymbol,
-    /// A variable with the requested name is visible where the renamed symbol
-    /// is, or the requested name is a protected environment/host binding, so
-    /// the rename would capture, be captured, or change global lookup.
+    /// An identifier with the requested name is visible where the renamed
+    /// symbol is, or the requested name is a protected environment/host
+    /// binding, so the rename would capture, be captured, or change global
+    /// lookup.
     Conflict {
         /// The requested name.
         name: String,
