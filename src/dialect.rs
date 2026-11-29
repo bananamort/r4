@@ -720,26 +720,25 @@ mod test {
         let tokens = significant(".");
         assert!(is_type_token(&tokens[0]));
     }
-}
 
+    #[test]
+    fn lua54_attribute_detection_requires_const_or_close() {
+        for code in ["local x <const> = 1", "local x <close> = f()"] {
+            let tokens = significant(code);
+            let refs: Vec<&Token> = tokens.iter().collect();
+            let less = refs
+                .iter()
+                .position(|token| is_symbol(token, Symbol::LessThan))
+                .expect("the attribute has a `<`");
+            assert!(is_lua54_attribute(&refs, less), "{code}");
+        }
 
-#[test]
-fn lua54_attribute_detection_requires_const_or_close() {
-    for code in ["local x <const> = 1", "local x <close> = f()"] {
-        let tokens = significant(code);
+        let tokens = significant("a <other> b");
         let refs: Vec<&Token> = tokens.iter().collect();
         let less = refs
             .iter()
             .position(|token| is_symbol(token, Symbol::LessThan))
-            .expect("the attribute has a `<`");
-        assert!(is_lua54_attribute(&refs, less), "{code}");
+            .expect("the comparison has a `<`");
+        assert!(!is_lua54_attribute(&refs, less));
     }
-
-    let tokens = significant("a <other> b");
-    let refs: Vec<&Token> = tokens.iter().collect();
-    let less = refs
-        .iter()
-        .position(|token| is_symbol(token, Symbol::LessThan))
-        .expect("the comparison has a `<`");
-    assert!(!is_lua54_attribute(&refs, less));
 }
