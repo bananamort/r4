@@ -446,7 +446,12 @@ impl FunctionContext<'_> {
             return false;
         }
         let statement_count = self.cfg.block(start.block).statements.len();
-        for index in start.index..statement_count {
+        let definitions = &self.liveness.statement_defs[start.block.index()];
+        for (offset, statement) in definitions[start.index..statement_count]
+            .iter()
+            .enumerate()
+        {
+            let index = start.index + offset;
             let point = Point {
                 block: start.block,
                 index,
@@ -454,7 +459,7 @@ impl FunctionContext<'_> {
             if stops.contains(&point) {
                 return false;
             }
-            if self.liveness.statement_defs[start.block.index()][index][earlier.index()] {
+            if statement[earlier.index()] {
                 return true;
             }
         }
@@ -655,9 +660,7 @@ impl FunctionContext<'_> {
 
         let mut roots = HashSet::new();
         for scope in &model.symbol(symbol).capturing_scopes {
-            let Some(index) = facts.closure_by_scope(*scope) else {
-                return None;
-            };
+            let index = facts.closure_by_scope(*scope)?;
             let root = facts.root(index)?;
             roots.insert(root);
         }
@@ -673,9 +676,7 @@ impl FunctionContext<'_> {
                 return Some(true);
             }
             for scope in facts.capturing_scopes_of_binding(model, index) {
-                let Some(capturing) = facts.closure_by_scope(scope) else {
-                    return None;
-                };
+                let capturing = facts.closure_by_scope(scope)?;
                 let root = facts.root(capturing)?;
                 if required.insert(root) {
                     queue.push(root);
@@ -728,9 +729,7 @@ impl FunctionContext<'_> {
         shadow_scope: ScopeId,
     ) -> Option<bool> {
         for scope in &model.symbol(target).capturing_scopes {
-            let Some(capturing) = facts.closure_by_scope(*scope) else {
-                return None;
-            };
+            let capturing = facts.closure_by_scope(*scope)?;
             let root = facts.root(capturing)?;
             let record = facts.record(root)?;
             let creation_scope = self.metadata.scope_of(record.creation)?;
@@ -1011,7 +1010,6 @@ enum ClosureKind {
 }
 
 struct ClosureRecord {
-    scope: ScopeId,
     parent: Option<usize>,
     kind: ClosureKind,
     creation: StatementOrigin,
@@ -1439,7 +1437,6 @@ impl<'a> ClosureCollector<'a> {
         let index = self.closures.len();
         let parent = self.current;
         self.closures.push(ClosureRecord {
-            scope,
             parent,
             kind,
             creation: origin,
@@ -1686,7 +1683,6 @@ impl ChildVisitor for ChildArguments<'_, '_> {
 enum ExpressionContext {
     Other,
     Binding(SymbolId),
-    Iife,
 }
 
 impl ExpressionContext {
@@ -1694,7 +1690,6 @@ impl ExpressionContext {
         match self {
             ExpressionContext::Other => ClosureKind::Unconfined,
             ExpressionContext::Binding(symbol) => ClosureKind::Binding(symbol),
-            ExpressionContext::Iife => ClosureKind::Iife,
         }
     }
 }

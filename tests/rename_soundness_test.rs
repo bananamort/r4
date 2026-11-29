@@ -675,7 +675,11 @@ fn escaping_or_late_closure_uses_still_conflict() {
         // A table-stored closure can run through an unknown target.
         ("local a = 1\nlocal t = { read = function() return a end }\nlocal b = 2\nreturn t, b", "a", "b"),
         // Passing the closure as an argument hands it to unknown code.
-        ("consume(function() return a end)\nlocal b = 2\nreturn b", "a", "b"),
+        (
+            "local a = 1\nconsume(function() return a end)\nlocal b = 2\nreturn b",
+            "a",
+            "b",
+        ),
         // A confined invocation after the shadowing declaration is still a
         // post-shadow use of the earlier binding.
         ("local a = 1\nlocal function helper() return a end\nlocal b = 2\nhelper()\nreturn b", "a", "b"),
@@ -790,7 +794,8 @@ fn ancestor_and_descendant_uses_are_ordered_by_the_cfg() {
         assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
     }
 
-    let (mut block, model) = analyze("local a = 1\ndo\n    return a\n    local b = 2\nend");
+    let (mut block, model) =
+        analyze("local a = 1\ndo\n    return a\nend\ndo\n    local b = 2\n    print(a)\nend");
     let a = local_symbol(&model, "a");
     rename_symbol(&mut block, &model, a, "b")
         .expect("an unreachable inner declaration cannot shadow the outer binding");
