@@ -315,10 +315,8 @@ fn nested_global_access_keeps_a_lexical_environment_alive() {
 
 #[test]
 fn session_type_field_renaming_reanalyzes() {
-    let mut session = Session::parse(
-        "local M = {}\nlocal value: M.Player = nil\nreturn M, value",
-    )
-    .expect("the Luau session must analyze");
+    let mut session = Session::parse("local M = {}\nlocal value: M.Player = nil\nreturn M, value")
+        .expect("the Luau session must analyze");
     let renamed = session
         .apply_semantic_result(rename_variables)
         .expect("the session rename must succeed");
@@ -346,7 +344,8 @@ fn goto_and_loop_back_edges_keep_live_ranges_apart() {
         .expect_err("`a` is live across the backward jump");
     assert_eq!(error.code(), "rename/conflict");
 
-    let loop_code = "local a = 1\nlocal b = 0\nwhile condition do\n    print(a)\n    b = a\nend\nreturn b";
+    let loop_code =
+        "local a = 1\nlocal b = 0\nwhile condition do\n    print(a)\n    b = a\nend\nreturn b";
     let (mut loop_block, loop_model) = analyze(loop_code);
     let loop_a = local_symbol(&loop_model, "a");
     let error = rename_symbol(&mut loop_block, &loop_model, loop_a, "b")
