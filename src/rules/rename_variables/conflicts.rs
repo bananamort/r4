@@ -701,7 +701,7 @@ impl FunctionContext<'_> {
                 continue;
             }
             if creation_in_scope {
-                if root_record.creation == target_site.origin {
+                if target_site.origin == Some(root_record.creation) {
                     return Some(true);
                 }
                 let creation = self.metadata.point_of(self.cfg, root_record.creation)?;
