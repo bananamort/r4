@@ -672,39 +672,56 @@ impl FunctionContext<'_> {
                 }
             }
         }
-        if strict.iter().any(|index| !facts.confined(model, *index)) {
-            return Some(true);
-        }
 
-        for root in required {
-            let root_record = facts.record(root)?;
-            let creation_scope = self.metadata.scope_of(root_record.creation)?;
-            let creation_in_scope = scope_is_within(creation_scope, shadow_scope, model);
-            let mut calls_in_scope = Vec::new();
+        let mut relevant = HashSet::new();
+        let mut creation_points = HashMap::new();
+        let mut call_points = HashMap::new();
+        for &root in &required {
+            let record = facts.record(root)?;
+            let creation_scope = self.metadata.scope_of(record.creation)?;
+            if scope_is_within(creation_scope, shadow_scope, model) {
+                relevant.insert(root);
+                creation_points.insert(root, self.metadata.point_of(self.cfg, record.creation)?);
+            }
+            let mut calls = Vec::new();
             for call in facts.calls_of(root) {
                 if model.function_scope_of(call.scope) != Some(self.function_scope) {
                     continue;
                 }
                 if scope_is_within(call.scope, shadow_scope, model) {
-                    calls_in_scope.push(self.metadata.point_of(self.cfg, call.origin)?);
+                    calls.push(self.metadata.point_of(self.cfg, call.origin)?);
                 }
             }
+            if !calls.is_empty() {
+                relevant.insert(root);
+                call_points.insert(root, calls);
+            }
+        }
 
-            if !creation_in_scope && calls_in_scope.is_empty() {
-                continue;
+        if relevant.is_empty() {
+            return Some(false);
+        }
+        for &index in &strict {
+            if relevant.contains(&facts.root(index)?) && !facts.confined(model, index) {
+                return Some(true);
             }
-            if creation_in_scope {
-                if target_site.origin == Some(root_record.creation) {
+        }
+
+        for root in relevant {
+            if let Some(creation) = creation_points.get(&root) {
+                let record = facts.record(root)?;
+                if target_site.origin == Some(record.creation) {
                     return Some(true);
                 }
-                let creation = self.metadata.point_of(self.cfg, root_record.creation)?;
-                if self.reachable_after(target_site, creation) {
+                if self.reachable_after(target_site, *creation) {
                     return Some(true);
                 }
             }
-            for call in calls_in_scope {
-                if self.reachable_after(target_site, call) {
-                    return Some(true);
+            if let Some(calls) = call_points.get(&root) {
+                for call in calls {
+                    if self.reachable_after(target_site, *call) {
+                        return Some(true);
+                    }
                 }
             }
         }
@@ -1230,6 +1247,12 @@ impl ClosureFacts {
                 let Some(capturing) = self.closure_by_scope(*scope) else {
                     return false;
                 };
+                // Recursive and mutually recursive helpers are already being
+                // proved; every one of their uses still has to pass the direct
+                // call/alias accounting above.
+                if visiting.contains(&capturing) {
+                    continue;
+                }
                 if !self.confined_inner(model, capturing, visiting) {
                     return false;
                 }

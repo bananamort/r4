@@ -888,3 +888,29 @@ fn confined_calls_in_conditions_are_ordered_by_the_cfg() {
         .expect_err("a condition call after the shadow point must conflict");
     assert_eq!(error.code(), "rename/conflict");
 }
+
+#[test]
+fn confined_recursive_helpers_remain_allowed() {
+    let code = "local a = 1\nlocal function helper(n)\n    if n then return helper(n - 1) end\n    return a\nend\nlocal result = helper(3)\nlocal b = 2\nreturn result, b";
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("a confined recursive helper is safe ({from} -> {to}): {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+}
+
+#[test]
+fn escaping_captures_outside_the_shadow_scope_do_not_block() {
+    let code = "local a = 1\nlocal escaped\ndo\n    local function read() return a end\n    escaped = read\nend\ndo\n    local b = 2\n    print(b)\nend\nreturn escaped";
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("a capture outside the target scope is unrelated ({from} -> {to}): {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+}
