@@ -4,6 +4,7 @@ use bitvec::prelude::*;
 
 use crate::cfg::{BlockId, ControlFlowGraph, Terminator};
 use crate::nodes::*;
+use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
 /// An error produced by liveness analysis.
@@ -592,6 +593,45 @@ impl<'a> BlockAnalyzer<'a> {
         }
     }
 
+    /// Reads the value namespaces named by `Namespace.Member` types inside a
+    /// type function body.
+    ///
+    /// Type functions are not runtime regions, so this deliberately does not
+    /// call [`Self::read_block`] (which would treat runtime statements as
+    /// executed) or build a nested CFG. It only marks the namespace reads that
+    /// keep the enclosing value binding live.
+    fn read_type_function_body_namespaces(&mut self, block: &Block) -> Result<(), LivenessError> {
+        struct NamespaceReader<'a, 'b> {
+            liveness: &'a mut BlockAnalyzer<'b>,
+            error: Option<LivenessError>,
+        }
+
+        impl ImmutableProcessor for NamespaceReader<'_, '_> {
+            fn process_type(&mut self, r#type: &Type) {
+                if self.error.is_some() {
+                    return;
+                }
+                let Type::Field(field) = r#type else {
+                    return;
+                };
+                if let Err(error) = self.liveness.read_identifier(field.get_namespace()) {
+                    self.error = Some(error);
+                }
+            }
+        }
+
+        let mut reader = NamespaceReader {
+            liveness: self,
+            error: None,
+        };
+        Walk::visit_block(block, &mut reader);
+
+        match reader.error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     fn read_signature_types<'b>(
         &mut self,
         parameters: impl Iterator<Item = &'b TypedIdentifier>,
@@ -715,12 +755,18 @@ impl<'a> BlockAnalyzer<'a> {
             }
             Statement::TypeDeclaration(declaration) => self.read_type(declaration.get_type()),
             // Type functions execute at type-check time only, but their type
-            // annotations can still name value namespaces.
-            Statement::TypeFunction(function) => self.read_signature_types(
-                function.iter_parameters(),
-                function.get_variadic_type(),
-                function.get_return_type(),
-            ),
+            // annotations can still name value namespaces. Read those
+            // namespaces from the body too, without lowering the body as a
+            // runtime CFG: a reachable type function keeps the local value
+            // namespace alive, while an unreachable one does not.
+            Statement::TypeFunction(function) => {
+                self.read_signature_types(
+                    function.iter_parameters(),
+                    function.get_variadic_type(),
+                    function.get_return_type(),
+                )?;
+                self.read_type_function_body_namespaces(function.get_block())
+            }
         }
     }
 

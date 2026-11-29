@@ -1792,6 +1792,27 @@ fn liveness_reads_type_fields_in_function_signatures() {
 }
 
 #[test]
+fn liveness_reads_type_field_namespaces_in_type_function_bodies() {
+    let block = Parser::default()
+        .luau()
+        .parse(
+            "local M = {}\ntype function F()\n    local value: M.Player = nil\n    return nil\nend\nreturn 0",
+        )
+        .expect("Luau type function must parse");
+    let model = SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("Luau type function must analyze");
+    let cfg = build_chunk(&block, &model).expect("cfg");
+    let liveness = Liveness::analyze(&cfg, &model).expect("liveness");
+    let module = symbol_named(&model, "M");
+
+    assert!(
+        liveness.is_live_after_statement(cfg.entry, 0, module),
+        "the type-function body reads the local namespace `M`"
+    );
+}
+
+#[test]
 fn liveness_marks_unrelated_environment_bindings_conservatively() {
     // Liveness does not retain lexical scope or nested function bodies yet, so
     // it deliberately marks every local `_ENV` live on any global access.

@@ -76,7 +76,7 @@ fn reads_only_in_unreachable_blocks_do_not_keep_locals_alive() {
         "local utility = function() return 1 end\ndo return 2 end\nprint(utility)",
         "local unused = 1\nwhile true do\n    do continue end\n    print(unused)\nend\nreturn 2",
         "local function helper()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn helper",
-        "local function helper()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn helper",
+        "local helper = function()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn helper",
     ];
 
     for code in cases {
@@ -116,6 +116,40 @@ fn captured_reads_only_in_unreachable_closure_blocks_are_ignored() {
     let output = generate(&block);
     assert!(!output.contains("local captured"), "{output}");
     Parser::default().parse(&output).expect("output parses");
+}
+
+#[test]
+fn reachable_type_function_body_keeps_namespace_reads() {
+    let (mut block, model) = analyze(
+        "local M = {}\ntype function F()\n    local value: M.Player = nil\n    return nil\nend\nreturn 0",
+    );
+
+    remove_unused_variables(&mut block, &model).expect("unused removal");
+
+    let output = generate(&block);
+    assert!(output.contains("local M"), "{output}");
+    Parser::default().parse(&output).expect("output parses");
+
+    let mut reparsed = Parser::default()
+        .parse(&output)
+        .expect("output parses for re-analysis");
+    let reparsed_model = SemanticAnalyzer::new()
+        .analyze(&reparsed)
+        .expect("the cleaned type function must analyze");
+    r4::rules::rename_variables::rename_variables(&mut reparsed, &reparsed_model)
+        .expect("renaming the cleaned type function must succeed");
+}
+
+#[test]
+fn unreachable_type_function_body_does_not_keep_namespace_reads() {
+    let (mut block, model) = analyze(
+        "local M = {}\ndo return 0 end\ntype function F()\n    local value: M.Player = nil\nend",
+    );
+
+    remove_unused_variables(&mut block, &model).expect("unused removal");
+
+    let output = generate(&block);
+    assert!(!output.contains("local M"), "{output}");
 }
 
 #[test]
