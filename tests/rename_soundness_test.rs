@@ -354,6 +354,18 @@ fn goto_and_loop_back_edges_keep_live_ranges_apart() {
 }
 
 #[test]
+fn cfg_construction_failure_uses_the_conservative_check() {
+    let (mut block, model) = analyze("local a = 1\nlocal b = 2\nreturn b");
+    let a = local_symbol(&model, "a");
+    block.clear_identity();
+
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("a missing CFG must fall back to the lexical conflict check");
+    assert_eq!(error.code(), "rename/conflict");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
 fn captured_symbols_fall_back_to_the_conservative_check() {
     let (mut block, model) = analyze(CAPTURED);
     let a = local_symbol(&model, "a");

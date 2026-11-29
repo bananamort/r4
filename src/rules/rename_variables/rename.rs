@@ -58,7 +58,7 @@ pub struct RenameOptions {
 /// method introduces, or an implicit global — has no declaration to rewrite, so
 /// renaming only its occurrences would break the program. Generated identifiers
 /// are globally unique and avoid every global, every original symbol name, the
-/// default host globals and Lua keywords.
+/// default host globals, `_ENV`, and Lua keywords.
 ///
 /// Identifiers are resolved through the structural bindings recorded by
 /// semantic analysis, so the pass works on token-less trees. When any
@@ -286,7 +286,8 @@ pub enum RenameSymbolError {
     /// The symbol was synthesized by analysis and has no declaration to rename.
     ImplicitSymbol,
     /// A variable with the requested name is visible where the renamed symbol
-    /// is, so the rename would capture or be captured.
+    /// is, or the requested name is a protected environment/host binding, so
+    /// the rename would capture, be captured, or change global lookup.
     Conflict {
         /// The requested name.
         name: String,
@@ -321,10 +322,9 @@ impl fmt::Display for RenameSymbolError {
             RenameSymbolError::ImplicitSymbol => {
                 write!(f, "the symbol has no declaration to rename")
             }
-            RenameSymbolError::Conflict { name } => write!(
-                f,
-                "renaming to `{name}` would conflict with a visible variable"
-            ),
+            RenameSymbolError::Conflict { name } => {
+                write!(f, "renaming would conflict with `{name}`")
+            }
             RenameSymbolError::UnresolvedIdentifier { name } => {
                 write!(f, "identifier `{name}` is not bound in the semantic model")
             }
@@ -484,39 +484,35 @@ fn rename_would_conflict(
         return lexical_conflict(model, symbol, new_name);
     };
 
-    let needs_cfg = targets
-        .iter()
-        .any(|target| model.symbol(*target).declaring_scope == declaring);
-    let mut cfg_and_liveness = None;
-    if needs_cfg {
-        let body = if function_scope == model.chunk_scope() {
-            Some(block.clone())
-        } else {
-            find_function_block(block, model, function_scope)
-        };
-        let Some(body) = body else {
+    // Build the enclosing function/chunk graph even when the current target
+    // is in an ancestor or descendant scope: a CFG/model mismatch means the
+    // liveness proof is unavailable, and the caller must fall back to the
+    // conservative lexical check for the whole rename.
+    let body = if function_scope == model.chunk_scope() {
+        block.clone()
+    } else {
+        let Some(body) = find_function_block(block, model, function_scope) else {
             return lexical_conflict(model, symbol, new_name);
         };
-        let cfg = if function_scope == model.chunk_scope() {
-            build_chunk(&body, model)
-        } else {
-            build_function(&body, model, function_scope)
-        };
-        let Ok(cfg) = cfg else {
-            return lexical_conflict(model, symbol, new_name);
-        };
-        let Ok(liveness) = Liveness::analyze(&cfg, model) else {
-            return lexical_conflict(model, symbol, new_name);
-        };
-        cfg_and_liveness = Some((cfg, liveness));
-    }
+        body
+    };
+    let cfg = if function_scope == model.chunk_scope() {
+        build_chunk(&body, model)
+    } else {
+        build_function(&body, model, function_scope)
+    };
+    let Ok(cfg) = cfg else {
+        return lexical_conflict(model, symbol, new_name);
+    };
+    let Ok(liveness) = Liveness::analyze(&cfg, model) else {
+        return lexical_conflict(model, symbol, new_name);
+    };
+    let cfg_and_liveness = (cfg, liveness);
 
     for target in targets {
         let target_scope = model.symbol(target).declaring_scope;
         if target_scope == declaring {
-            let Some((cfg, liveness)) = cfg_and_liveness.as_ref() else {
-                return lexical_conflict(model, symbol, new_name);
-            };
+            let (cfg, liveness) = &cfg_and_liveness;
             let Some(conflict) =
                 same_scope_conflict(cfg, liveness, model, declaring, symbol, target)
             else {

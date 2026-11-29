@@ -48,6 +48,7 @@ impl std::error::Error for NameGeneratorError {}
 /// * every symbol name in the [`SemanticModel`], which is a superset of the
 ///   identifiers visible in any single scope;
 /// * the default Lua/Luau and Roblox host globals;
+/// * the Lua 5.2+ lexical environment name `_ENV`;
 /// * every identifier it has already generated.
 ///
 /// Consequently a generated name cannot capture or be captured by any existing
