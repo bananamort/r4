@@ -924,7 +924,7 @@ local function identity(value)
 end
 local g = identity<<(unknown, number)>>
 print(g(1))
-local obj = { method = function(self, value) return value end }
+local obj = { m = function(self, value) return value end }
 print(obj:m<<(unknown, number)>>(2))
 local function variadic(...: number): ...number
     return ...

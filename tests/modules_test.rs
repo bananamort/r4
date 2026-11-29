@@ -1136,6 +1136,7 @@ fn filesystem_identity_deduplicates_symlink_aliases() {
         2,
         "the symlink and target must share one module"
     );
+    assert_eq!(resolved.order.len(), 2, "the shared module is ordered once");
     let alias = symbol_named(&resolved.graph.module(resolved.root).model, "a");
     let target_alias = symbol_named(&resolved.graph.module(resolved.root).model, "b");
     let alias_target = resolved.graph.import_target(resolved.root, alias);
@@ -1155,6 +1156,37 @@ fn filesystem_identity_deduplicates_symlink_aliases() {
     Parser::default()
         .parse(&output)
         .unwrap_or_else(|error| panic!("bundled output does not parse: {error}\n{output}"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn filesystem_identity_detects_cycles_through_symlinks() {
+    use r4::modules::{FileSystemModuleProvider, ModuleProvider};
+    use std::os::unix::fs::symlink;
+
+    let root = scratch_directory("symlink-cycle");
+    std::fs::write(
+        root.join("target.lua"),
+        "local self = require('./alias')\nreturn self",
+    )
+    .expect("target module");
+    symlink("target.lua", root.join("alias.lua")).expect("module symlink");
+
+    let provider = FileSystemModuleProvider::new(&root);
+    assert_eq!(
+        provider.canonical_key("alias"),
+        provider.canonical_key("target")
+    );
+    let (block, model) = analyze("return require('./target')");
+    let error = ModuleResolver::new(&provider)
+        .resolve(block, model, "main")
+        .expect_err("the alias cycle must be detected");
+    assert!(
+        matches!(error, ResolveError::CyclicRequire { ref path } if path.ends_with("target.lua")),
+        "unexpected error: {error}"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1188,6 +1220,7 @@ fn filesystem_identity_deduplicates_case_aliases_when_the_filesystem_does() {
         2,
         "case aliases must share one module"
     );
+    assert_eq!(resolved.order.len(), 2, "the shared module is ordered once");
 
     let _ = std::fs::remove_dir_all(&root);
 }

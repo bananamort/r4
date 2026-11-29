@@ -106,6 +106,16 @@ fn fixed_point_canonicalization_removes_typescript_to_lua_helpers() {
         .parse(&output)
         .unwrap_or_else(|error| panic!("fixed-point output does not parse: {error}"));
 
+    let (mut guarded, guarded_model) = Parser::default()
+        .parse_analyzed("local a = true\nfunction a() end\nreturn 0")
+        .expect("the sequential function write parses");
+    assert_eq!(
+        remove_unused_variables(&mut guarded, &guarded_model).expect("unused local removal"),
+        0,
+        "the later function write must keep the local declaration"
+    );
+    assert!(render(&guarded).contains("local a"));
+
     let (mut block, model) = Parser::default()
         .parse_analyzed("local a = true\nfunction a() end\nreturn 0")
         .expect("the sequential function write parses");

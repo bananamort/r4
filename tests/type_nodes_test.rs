@@ -272,6 +272,10 @@ fn explicit_type_instantiation_packs_round_trip_and_lower() {
             !typed_output.contains("<<"),
             "remove_types left an instantiation in `{code}`: {typed_output}"
         );
+        Parser::default()
+            .luau()
+            .parse(&typed_output)
+            .unwrap_or_else(|error| panic!("remove_types output for `{code}` does not parse: {error}"));
 
         let mut lowered = Parser::default()
             .luau()
