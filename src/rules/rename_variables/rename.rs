@@ -1,15 +1,20 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use crate::cfg::analysis::{Liveness, Reachability};
+use crate::cfg::{build_chunk, build_function, BlockId, ControlFlowGraph};
 use crate::nodes::{
-    FunctionAssignment, FunctionExpression, FunctionStatement, GenericForStatement, Identifier,
-    NumericForStatement, TypeFunctionStatement, TypedIdentifier, VariableAssignment,
+    Block, FunctionAssignment, FunctionExpression, FunctionStatement, GenericForStatement,
+    Identifier, NumericForStatement, Statement, TypeField, TypeFunctionStatement, TypedIdentifier,
+    VariableAssignment,
 };
 use crate::process::utils::{identifier_permutator, is_valid_identifier};
-use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
-use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
+use crate::process::{
+    DefaultVisitor, ImmutableProcessor, ImmutableVisitor, NodeProcessor, NodeVisitor, Walk,
+};
+use crate::semantic::{ScopeId, SemanticModel, SymbolId, SymbolKind};
 
-use super::globals::{DEFAULT as DEFAULT_GLOBALS, ROBLOX as ROBLOX_GLOBALS};
+use super::globals::{DEFAULT as DEFAULT_GLOBALS, ENVIRONMENT_NAME, ROBLOX as ROBLOX_GLOBALS};
 
 /// An error produced while renaming variables.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +58,7 @@ pub struct RenameOptions {
 /// method introduces, or an implicit global — has no declaration to rewrite, so
 /// renaming only its occurrences would break the program. Generated identifiers
 /// are globally unique and avoid every global, every original symbol name, the
-/// default host globals and Lua keywords.
+/// default host globals, `_ENV`, and Lua keywords.
 ///
 /// Identifiers are resolved through the structural bindings recorded by
 /// semantic analysis, so the pass works on token-less trees. When any
@@ -74,7 +79,11 @@ pub fn rename_variables_with_options(
     let candidates: Vec<SymbolId> = model
         .symbols
         .iter()
-        .filter(|symbol| symbol.kind != SymbolKind::Global && !symbol.is_implicit())
+        .filter(|symbol| {
+            symbol.kind != SymbolKind::Global
+                && !symbol.is_implicit()
+                && symbol.name != ENVIRONMENT_NAME
+        })
         .map(|symbol| symbol.id)
         .collect();
 
@@ -83,6 +92,7 @@ pub fn rename_variables_with_options(
     let mut reserved: HashSet<String> = HashSet::new();
     reserved.extend(DEFAULT_GLOBALS.iter().map(|name| (*name).to_owned()));
     reserved.extend(ROBLOX_GLOBALS.iter().map(|name| (*name).to_owned()));
+    reserved.insert(ENVIRONMENT_NAME.to_owned());
     reserved.extend(model.symbols.iter().map(|symbol| symbol.name.clone()));
     reserved.extend(options.reserved_names.iter().cloned());
 
@@ -178,6 +188,10 @@ fn validate_identifiers(
         fn process_type_function(&mut self, function: &mut TypeFunctionStatement) {
             self.check_parameters(function.iter_parameters());
         }
+
+        fn process_type_field(&mut self, type_field: &mut TypeField) {
+            self.check(type_field.get_namespace());
+        }
     }
 
     let mut validator = Validator { model, error: None };
@@ -253,6 +267,10 @@ impl NodeProcessor for Renamer<'_> {
     fn process_type_function(&mut self, function: &mut TypeFunctionStatement) {
         self.rename_parameters(function.iter_mut_parameters());
     }
+
+    fn process_type_field(&mut self, type_field: &mut TypeField) {
+        self.rename_identifier(type_field.mutate_namespace());
+    }
 }
 
 /// An error produced while renaming one symbol to a chosen name.
@@ -267,8 +285,10 @@ pub enum RenameSymbolError {
     UnknownSymbol,
     /// The symbol was synthesized by analysis and has no declaration to rename.
     ImplicitSymbol,
-    /// A variable with the requested name is visible where the renamed symbol
-    /// is, so the rename would capture or be captured.
+    /// An identifier with the requested name is visible where the renamed
+    /// symbol is, or the requested name is a protected environment/host
+    /// binding, so the rename would capture, be captured, or change global
+    /// lookup.
     Conflict {
         /// The requested name.
         name: String,
@@ -305,7 +325,7 @@ impl fmt::Display for RenameSymbolError {
             }
             RenameSymbolError::Conflict { name } => write!(
                 f,
-                "renaming to `{name}` would conflict with a visible variable"
+                "renaming to `{name}` would conflict with a visible identifier"
             ),
             RenameSymbolError::UnresolvedIdentifier { name } => {
                 write!(f, "identifier `{name}` is not bound in the semantic model")
@@ -320,15 +340,33 @@ impl std::error::Error for RenameSymbolError {}
 /// reference bound to it.
 ///
 /// The rename is rejected before any mutation when `new_name` is not a valid
-/// identifier, the symbol is not part of the model, the tree does not match the
-/// model, or a different variable with that name is visible anywhere the
-/// renamed symbol is visible (its declaring scope and every descendant), which
-/// would capture or be captured by the rename.
+/// identifier, is a reserved host global, `_ENV`, or a name supplied in
+/// [`RenameOptions::reserved_names`]; when the symbol is not part of the model;
+/// when the tree does not match the model; or when the rename would change
+/// which binding an occurrence resolves to.
+///
+/// This is the convenience form of [`rename_symbol_with_options`] with no
+/// additional reserved names.
 pub fn rename_symbol(
-    block: &mut crate::nodes::Block,
+    block: &mut Block,
     model: &SemanticModel,
     symbol: SymbolId,
     new_name: &str,
+) -> Result<(), RenameSymbolError> {
+    rename_symbol_with_options(block, model, symbol, new_name, &RenameOptions::default())
+}
+
+/// Like [`rename_symbol`], with explicit renaming options.
+///
+/// `reserved_names` are rejected in addition to the built-in host globals and
+/// `_ENV`. This additive form keeps [`rename_symbol`]'s signature stable for
+/// callers that do not need host-specific reservations.
+pub fn rename_symbol_with_options(
+    block: &mut Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    new_name: &str,
+    options: &RenameOptions,
 ) -> Result<(), RenameSymbolError> {
     if !is_valid_identifier(new_name) {
         return Err(RenameSymbolError::UnsupportedIdentifier {
@@ -341,43 +379,29 @@ pub fn rename_symbol(
     if model.symbol(symbol).is_implicit() {
         return Err(RenameSymbolError::ImplicitSymbol);
     }
+
     validate_identifiers(block, model).map_err(|error| match error {
         RenameError::UnresolvedIdentifier { name } => {
             RenameSymbolError::UnresolvedIdentifier { name }
         }
     })?;
 
-    // Sound, conservative conflict check: no other declaration of the new name
-    // is visible where the renamed symbol is visible.
-    let declaring = model.symbol(symbol).declaring_scope;
-    let mut visible = vec![declaring];
-    let mut index = 0;
-    while index < visible.len() {
-        let scope = visible[index];
-        visible.extend(model.scope(scope).children.iter().copied());
-        index += 1;
+    // `_ENV` is not an ordinary local: every global access in its scope is
+    // implicitly rooted at it. Give it the stable conflict error rather than
+    // adding a new enum variant.
+    if model.symbol(symbol).name == ENVIRONMENT_NAME {
+        return Err(RenameSymbolError::Conflict {
+            name: ENVIRONMENT_NAME.to_owned(),
+        });
     }
-    // The declaring scope and its descendants are the scopes the renamed symbol
-    // is visible in. A declaration in an *enclosing* scope is visible at the
-    // rename site too, so renaming to its name would shadow it; include the
-    // ancestor scopes (their other descendants are siblings, not visible here).
-    let mut ancestor = model.scope(declaring).parent;
-    while let Some(scope) = ancestor {
-        visible.push(scope);
-        ancestor = model.scope(scope).parent;
+
+    if is_reserved_rename_target(new_name, options) {
+        return Err(RenameSymbolError::Conflict {
+            name: new_name.to_owned(),
+        });
     }
-    for scope in &visible {
-        for &other in &model.scope(*scope).symbols {
-            if other != symbol && model.symbol(other).name == new_name {
-                return Err(RenameSymbolError::Conflict {
-                    name: new_name.to_owned(),
-                });
-            }
-        }
-    }
-    if model.symbols.iter().any(|candidate| {
-        candidate.kind == SymbolKind::Global && candidate.name == new_name && candidate.id != symbol
-    }) {
+
+    if rename_would_conflict(block, model, symbol, new_name) {
         return Err(RenameSymbolError::Conflict {
             name: new_name.to_owned(),
         });
@@ -391,6 +415,294 @@ pub fn rename_symbol(
     };
     DefaultVisitor::visit_block(block, &mut renamer);
     Ok(())
+}
+
+fn is_reserved_rename_target(name: &str, options: &RenameOptions) -> bool {
+    name == ENVIRONMENT_NAME
+        || DEFAULT_GLOBALS.contains(&name)
+        || ROBLOX_GLOBALS.contains(&name)
+        || options
+            .reserved_names
+            .iter()
+            .any(|reserved| reserved == name)
+}
+
+/// Returns whether renaming `symbol` to `new_name` would change the binding of
+/// an occurrence.
+///
+/// The check is intentionally layered:
+///
+/// * captured symbols and synthesized receivers fall back to the full lexical
+///   visibility check, because a nested function's execution cannot be bounded
+///   by the enclosing function's intra-procedural liveness;
+/// * declarations in the same scope are compared with CFG liveness and
+///   reachability, so an unused or already-dead binding does not block a
+///   genuinely disjoint rename;
+/// * a declaration in an ancestor or descendant scope only conflicts when the
+///   other symbol is actually referenced inside the scope where the new name
+///   would shadow it.
+fn rename_would_conflict(
+    block: &Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    new_name: &str,
+) -> bool {
+    if model
+        .symbols
+        .iter()
+        .any(|candidate| candidate.kind == SymbolKind::Global && candidate.name == new_name)
+    {
+        return true;
+    }
+
+    let declaring = model.symbol(symbol).declaring_scope;
+    let targets: Vec<SymbolId> = model
+        .symbols
+        .iter()
+        .filter(|candidate| {
+            candidate.id != symbol
+                && candidate.kind != SymbolKind::Global
+                && candidate.name == new_name
+        })
+        .map(|candidate| candidate.id)
+        .collect();
+
+    if targets.is_empty() {
+        return false;
+    }
+
+    // A capture can be observed after the renamed function returns. The
+    // intra-procedural graph does not model that lifetime, so retain the
+    // original conservative lexical proof in that case.
+    if model.symbol(symbol).is_captured()
+        || targets.iter().any(|target| {
+            model.symbol(*target).is_captured() || model.symbol(*target).is_implicit()
+        })
+    {
+        return lexical_conflict(model, symbol, new_name);
+    }
+
+    let Some(function_scope) = model.function_scope_of(declaring) else {
+        return lexical_conflict(model, symbol, new_name);
+    };
+
+    // Build the enclosing function/chunk graph even when the current target
+    // is in an ancestor or descendant scope: a CFG/model mismatch means the
+    // liveness proof is unavailable, and the caller must fall back to the
+    // conservative lexical check for the whole rename.
+    let body = if function_scope == model.chunk_scope() {
+        block.clone()
+    } else {
+        let Some(body) = find_function_block(block, model, function_scope) else {
+            return lexical_conflict(model, symbol, new_name);
+        };
+        body
+    };
+    let cfg = if function_scope == model.chunk_scope() {
+        build_chunk(&body, model)
+    } else {
+        build_function(&body, model, function_scope)
+    };
+    let Ok(cfg) = cfg else {
+        return lexical_conflict(model, symbol, new_name);
+    };
+    let Ok(liveness) = Liveness::analyze(&cfg, model) else {
+        return lexical_conflict(model, symbol, new_name);
+    };
+    let cfg_and_liveness = (cfg, liveness);
+
+    for target in targets {
+        let target_scope = model.symbol(target).declaring_scope;
+        if target_scope == declaring {
+            let (cfg, liveness) = &cfg_and_liveness;
+            let Some(conflict) =
+                same_scope_conflict(cfg, liveness, model, declaring, symbol, target)
+            else {
+                return lexical_conflict(model, symbol, new_name);
+            };
+            if conflict {
+                return true;
+            }
+        } else if scope_is_within(declaring, target_scope, model) {
+            // The target is declared in an ancestor scope and is shadowed by
+            // the rename wherever it is visible here. It only matters if it is
+            // actually referenced in that shadowed region.
+            if symbol_used_in_scope(model, target, declaring) {
+                return true;
+            }
+        } else if scope_is_within(target_scope, declaring, model) {
+            // The target is an inner declaration. It shadows the renamed outer
+            // binding only inside its own scope, so an outer reference there
+            // would be captured by the rename.
+            if symbol_used_in_scope(model, symbol, target_scope) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+#[derive(Copy, Clone)]
+struct DeclarationPosition {
+    block: BlockId,
+    index: usize,
+}
+
+fn same_scope_conflict(
+    cfg: &ControlFlowGraph,
+    liveness: &Liveness,
+    model: &SemanticModel,
+    scope: ScopeId,
+    symbol: SymbolId,
+    target: SymbolId,
+) -> Option<bool> {
+    let symbols = &model.scope(scope).symbols;
+    let symbol_order = symbols.iter().position(|candidate| *candidate == symbol)?;
+    let target_order = symbols.iter().position(|candidate| *candidate == target)?;
+    let reachability = Reachability::analyze(cfg);
+    // Parameters and iteration variables have no declaration statement. If
+    // either side is one of those, the intra-procedural proof cannot place the
+    // definition, so the caller must use the lexical fallback.
+    declaration_position(cfg, model, symbol, &reachability, false)?;
+    declaration_position(cfg, model, target, &reachability, false)?;
+    let symbol_declaration = declaration_position(cfg, model, symbol, &reachability, true);
+    let target_declaration = declaration_position(cfg, model, target, &reachability, true);
+
+    // If either declaration is unreachable, the name is not active on any
+    // executable path where the two bindings could overlap.
+    let (Some(symbol_declaration), Some(target_declaration)) =
+        (symbol_declaration, target_declaration)
+    else {
+        return Some(false);
+    };
+
+    if symbol_order < target_order {
+        // The target declaration comes later and shadows the renamed symbol
+        // from that point on. The renamed symbol must not still be live, and it
+        // must not be written, after the shadowing declaration.
+        Some(
+            liveness.is_live_after_statement(
+                target_declaration.block,
+                target_declaration.index,
+                symbol,
+            ) || model.symbol(symbol).write_count > 1,
+        )
+    } else {
+        // The target already exists when the renamed symbol is declared. Its
+        // value must be dead (and not written) from that point on.
+        Some(
+            liveness.is_live_after_statement(
+                symbol_declaration.block,
+                symbol_declaration.index,
+                target,
+            ) || model.symbol(target).write_count > 1,
+        )
+    }
+}
+
+fn declaration_position(
+    cfg: &ControlFlowGraph,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    reachability: &Reachability,
+    reachable_only: bool,
+) -> Option<DeclarationPosition> {
+    for block in cfg.iter_block_ids() {
+        if reachable_only && !reachability.is_reachable(block) {
+            continue;
+        }
+        let basic = cfg.block(block);
+        for (index, statement) in basic.statements.iter().enumerate() {
+            let declares = match statement {
+                Statement::LocalAssign(assignment) => assignment.iter_variables().any(|variable| {
+                    model.resolve_identifier(variable.get_identifier()) == Some(symbol)
+                }),
+                Statement::LocalFunction(function) => {
+                    model.resolve_identifier(function.get_identifier()) == Some(symbol)
+                }
+                _ => false,
+            };
+            if declares {
+                return Some(DeclarationPosition { block, index });
+            }
+        }
+    }
+    None
+}
+
+fn symbol_used_in_scope(model: &SemanticModel, symbol: SymbolId, scope: ScopeId) -> bool {
+    model
+        .try_uses_of(symbol)
+        .unwrap_or(&[])
+        .iter()
+        .any(|usage| scope_is_within(usage.scope, scope, model))
+}
+
+fn scope_is_within(scope: ScopeId, ancestor: ScopeId, model: &SemanticModel) -> bool {
+    let mut current = Some(scope);
+    while let Some(id) = current {
+        if id == ancestor {
+            return true;
+        }
+        current = model.scope(id).parent;
+    }
+    false
+}
+
+fn find_function_block(block: &Block, model: &SemanticModel, target: ScopeId) -> Option<Block> {
+    struct Finder<'a> {
+        model: &'a SemanticModel,
+        target: ScopeId,
+        found: Option<Block>,
+    }
+
+    impl ImmutableProcessor for Finder<'_> {
+        fn process_block(&mut self, block: &Block) {
+            if self.found.is_none() && self.model.try_scope_of(block).ok() == Some(self.target) {
+                self.found = Some(block.clone());
+            }
+        }
+    }
+
+    let mut finder = Finder {
+        model,
+        target,
+        found: None,
+    };
+    Walk::visit_block(block, &mut finder);
+    finder.found
+}
+
+/// The original conservative conflict check: reject whenever another local
+/// with the target name is visible from the renamed symbol's declaring scope,
+/// in any ancestor or descendant scope.
+///
+/// This remains the fallback when liveness cannot prove a lifetime bound.
+fn lexical_conflict(model: &SemanticModel, symbol: SymbolId, new_name: &str) -> bool {
+    let declaring = model.symbol(symbol).declaring_scope;
+    let mut visible = vec![declaring];
+    let mut index = 0;
+    while index < visible.len() {
+        let scope = visible[index];
+        visible.extend(model.scope(scope).children.iter().copied());
+        index += 1;
+    }
+    let mut ancestor = model.scope(declaring).parent;
+    while let Some(scope) = ancestor {
+        visible.push(scope);
+        ancestor = model.scope(scope).parent;
+    }
+    for scope in &visible {
+        for &other in &model.scope(*scope).symbols {
+            if other != symbol && model.symbol(other).name == new_name {
+                return true;
+            }
+        }
+    }
+    model.symbols.iter().any(|candidate| {
+        candidate.kind == SymbolKind::Global && candidate.name == new_name && candidate.id != symbol
+    })
 }
 
 #[cfg(test)]
@@ -579,7 +891,7 @@ mod test {
 
     #[test]
     fn rename_symbol_rejects_a_visible_conflict() {
-        let (mut block, model) = analyze_with_tokens("local a, b = 1, 2");
+        let (mut block, model) = analyze_with_tokens("local a, b = 1, 2\nreturn a, b");
         let a = model
             .scope(model.chunk_scope())
             .symbols
@@ -590,7 +902,13 @@ mod test {
 
         let error = rename_symbol(&mut block, &model, a, "b").expect_err("b is visible");
         assert_eq!(error.code(), "rename/conflict");
-        assert_eq!(generate(&block).trim(), "local a, b = 1, 2");
+        assert_eq!(
+            error.to_string(),
+            "renaming to `b` would conflict with a visible identifier"
+        );
+        let output = generate(&block);
+        assert!(output.contains("local a, b = 1, 2"), "{output}");
+        assert!(output.contains("return a, b"), "{output}");
     }
 
     #[test]

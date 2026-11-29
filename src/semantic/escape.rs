@@ -739,7 +739,18 @@ fn global_environment_is_open(
     {
         return true;
     }
-    // Reassigning `_ENV` changes the table every global name resolves to.
+    // A lexical `_ENV` shadows the default environment for every global access
+    // in its scope, including accesses in nested closures. Its declaration is
+    // enough to make the environment open; its initializer need not be opaque.
+    if model
+        .symbols
+        .iter()
+        .any(|symbol| symbol.kind != SymbolKind::Global && symbol.name == ENVIRONMENT_NAME)
+    {
+        return true;
+    }
+    // Reassigning a global `_ENV` changes the table every global name resolves
+    // to.
     if model
         .global_symbol(ENVIRONMENT_NAME)
         .is_some_and(|global| model.symbol(global).write_count != 0)
@@ -943,6 +954,9 @@ mod test {
             "local env = _G\nenv.math.floor = function() end",
             "(math).floor = 1\n_G[key] = 1",
             "_ENV = {}",
+            "local _ENV = {}",
+            "local _ENV = _ENV",
+            "local function f(_ENV) return _ENV end",
             "setfenv(1, {})",
             "getfenv(1)",
             "load('return 1')",

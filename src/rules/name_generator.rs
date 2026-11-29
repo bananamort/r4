@@ -6,6 +6,7 @@ use std::fmt;
 use crate::process::utils::{identifier_permutator, is_valid_identifier, CharPermutator};
 use crate::semantic::SemanticModel;
 
+use super::rename_variables::globals::ENVIRONMENT_NAME;
 use super::rename_variables::{DEFAULT_GLOBALS, ROBLOX_GLOBALS};
 
 /// An error produced by [`NameGenerator::generate_with_prefix`].
@@ -47,6 +48,7 @@ impl std::error::Error for NameGeneratorError {}
 /// * every symbol name in the [`SemanticModel`], which is a superset of the
 ///   identifiers visible in any single scope;
 /// * the default Lua/Luau and Roblox host globals;
+/// * the Lua 5.2+ lexical environment name `_ENV`;
 /// * every identifier it has already generated.
 ///
 /// Consequently a generated name cannot capture or be captured by any existing
@@ -70,6 +72,7 @@ impl NameGenerator {
         reserved.extend(model.labels.iter().map(|label| label.name.clone()));
         reserved.extend(DEFAULT_GLOBALS.iter().map(|name| (*name).to_owned()));
         reserved.extend(ROBLOX_GLOBALS.iter().map(|name| (*name).to_owned()));
+        reserved.insert(ENVIRONMENT_NAME.to_owned());
 
         Self {
             reserved,
@@ -154,6 +157,7 @@ mod test {
             analyze_with_tokens("local a = 1\nlocal __R4_SELECT = 2\nreturn a + __R4_SELECT");
 
         let mut generator = NameGenerator::new(&model);
+        assert!(generator.is_reserved(ENVIRONMENT_NAME));
         let names: Vec<String> = (0..5).map(|_| generator.generate()).collect();
 
         let unique: std::collections::HashSet<&String> = names.iter().collect();
