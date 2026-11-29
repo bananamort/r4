@@ -1725,3 +1725,48 @@ fn liveness_reads_lowered_statement_shapes() {
     };
     assert!(Liveness::analyze(&error_cfg, &model).is_err());
 }
+
+#[test]
+fn liveness_can_be_queried_after_individual_statements() {
+    let (cfg, model) =
+        build_with_tokens("local a = 1\nprint(a)\nlocal b = 2\nprint(b)");
+    let liveness = Liveness::analyze(&cfg, &model).expect("liveness");
+    let a = symbol_named(&model, "a");
+    let b = symbol_named(&model, "b");
+    let entry = cfg.entry;
+
+    assert!(liveness.is_live_after_statement(entry, 0, a));
+    assert!(!liveness.is_live_after_statement(entry, 2, a));
+    assert!(liveness.is_live_after_statement(entry, 2, b));
+}
+
+#[test]
+fn liveness_treats_type_field_namespaces_as_reads() {
+    let block = Parser::default()
+        .luau()
+        .parse("local M = {}\nlocal value: M.Player = nil\nreturn 0")
+        .expect("Luau type field must parse");
+    let model = SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("Luau type field must analyze");
+    let cfg = build_chunk(&block, &model).expect("cfg");
+    let liveness = Liveness::analyze(&cfg, &model).expect("liveness");
+    let module = symbol_named(&model, "M");
+
+    assert!(
+        liveness.is_live_after_statement(cfg.entry, 0, module),
+        "the namespace is read by `M.Player`"
+    );
+}
+
+#[test]
+fn liveness_treats_global_accesses_as_reads_of_local_environment() {
+    let (cfg, model) = build_with_tokens("local _ENV = {}\nprint('x')");
+    let liveness = Liveness::analyze(&cfg, &model).expect("liveness");
+    let environment = symbol_named(&model, "_ENV");
+
+    assert!(
+        liveness.is_live_after_statement(cfg.entry, 0, environment),
+        "`print` implicitly reads the lexical `_ENV`"
+    );
+}

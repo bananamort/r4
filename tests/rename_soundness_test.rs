@@ -1,0 +1,305 @@
+//! Soundness tests for targeted and whole-model variable renaming.
+//!
+//! These tests focus on the lifetime and environment boundaries that a
+//! lexical-only conflict check cannot see: host globals, lexical `_ENV`, Luau
+//! type-field namespaces, CFG-refined same-scope renames and captured closures.
+
+use r4::generator::ReadableLuaGenerator;
+use r4::nodes::Block;
+use r4::rules::canonicalize::{remove_assertions, remove_dead_stores, remove_unused_variables};
+use r4::rules::desugar::remove_floor_division;
+use r4::rules::rename_variables::{
+    rename_symbol, rename_symbol_with_options, rename_variables, RenameOptions, RenameSymbolError,
+};
+use r4::rules::NameGenerator;
+use r4::semantic::{EscapeAnalysis, SemanticAnalyzer, SemanticModel, SymbolId, SymbolKind};
+use r4::Parser;
+
+fn parse(code: &str) -> Block {
+    Parser::default()
+        .parse(code)
+        .unwrap_or_else(|error| panic!("failed to parse `{code}`: {error}"))
+}
+
+fn parse_luau(code: &str) -> Block {
+    Parser::default()
+        .luau()
+        .parse(code)
+        .unwrap_or_else(|error| panic!("failed to parse Luau `{code}`: {error}"))
+}
+
+fn analyze(code: &str) -> (Block, SemanticModel) {
+    Parser::default()
+        .parse_analyzed(code)
+        .unwrap_or_else(|error| panic!("failed to analyze `{code}`: {error}"))
+}
+
+fn analyze_luau(code: &str) -> (Block, SemanticModel) {
+    Parser::default()
+        .luau()
+        .parse_analyzed(code)
+        .unwrap_or_else(|error| panic!("failed to analyze Luau `{code}`: {error}"))
+}
+
+fn analyze_block(block: &Block) -> SemanticModel {
+    SemanticAnalyzer::new()
+        .analyze(block)
+        .unwrap_or_else(|error| panic!("failed to re-analyze renamed output: {error}"))
+}
+
+fn local_symbol(model: &SemanticModel, name: &str) -> SymbolId {
+    model
+        .symbols
+        .iter()
+        .find(|symbol| symbol.kind == SymbolKind::Local && symbol.name == name)
+        .unwrap_or_else(|| panic!("no local symbol named `{name}`"))
+        .id
+}
+
+fn generate(block: &Block) -> String {
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(block);
+    generator.into_string()
+}
+
+fn assert_renamed_code_reanalyzes(block: &Block) {
+    let output = generate(block);
+    let reparsed = parse(&output);
+    analyze_block(&reparsed);
+}
+
+#[test]
+fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {
+    for reserved in ["print", "game", "_ENV"] {
+        let (mut block, model) = analyze("local value = 1\nreturn value");
+        let value = local_symbol(&model, "value");
+        let original = block.clone();
+
+        let error = rename_symbol(&mut block, &model, value, reserved)
+            .expect_err("a reserved host name must not become a target");
+        assert_eq!(error.code(), "rename/conflict");
+        assert!(matches!(
+            &error,
+            RenameSymbolError::Conflict { name } if name == reserved
+        ));
+        assert_eq!(block, original, "a rejected rename must not mutate the AST");
+    }
+
+    let (mut block, model) = analyze("local value = 1\nreturn value");
+    let value = local_symbol(&model, "value");
+    let options = RenameOptions {
+        reserved_names: vec!["custom_name".to_owned()],
+    };
+    let error = rename_symbol_with_options(&mut block, &model, value, "custom_name", &options)
+        .expect_err("an explicitly reserved name must not become a target");
+    assert_eq!(error.code(), "rename/conflict");
+    assert!(matches!(
+        error,
+        RenameSymbolError::Conflict { name } if name == "custom_name"
+    ));
+
+    rename_symbol_with_options(&mut block, &model, value, "safe_name", &options)
+        .expect("a non-reserved name remains usable");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn lexical_environment_is_protected_from_renaming_and_removal() {
+    let (mut block, model) = analyze("local _ENV = {}\nlocal used = 1\nreturn used");
+    let environment = local_symbol(&model, "_ENV");
+    let original = block.clone();
+
+    let error = rename_symbol(&mut block, &model, environment, "environment")
+        .expect_err("_ENV cannot be renamed");
+    assert_eq!(error.code(), "rename/conflict");
+    assert!(matches!(
+        error,
+        RenameSymbolError::Conflict { name } if name == "_ENV"
+    ));
+    assert_eq!(block, original);
+
+    let renamed = rename_variables(&mut block, &model).expect("other locals still rename");
+    assert_eq!(renamed, 1);
+    let output = generate(&block);
+    assert!(output.contains("local _ENV"), "{output}");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (mut block, model) = analyze("local _ENV = {}\nreturn 1");
+    let removed = remove_unused_variables(&mut block, &model).expect("unused variable pass");
+    assert_eq!(removed, 0, "a lexical environment is never an unused local");
+    assert!(generate(&block).contains("local _ENV"));
+
+    let (mut block, model) = analyze("local _ENV = {}\n_ENV = {}\nprint('x')");
+    let removed = remove_dead_stores(&mut block, &model).expect("dead store pass");
+    assert_eq!(removed, 0, "a global access implicitly reads `_ENV`");
+    assert!(generate(&block).contains("_ENV ="));
+}
+
+#[test]
+fn lexical_environment_opens_global_assumptions() {
+    let (block, model) = analyze("local _ENV = {}\nreturn 1");
+    let escape = EscapeAnalysis::analyze(&block, &model);
+    assert!(
+        escape.global_environment_is_open(),
+        "a local `_ENV` changes every global access in its scope"
+    );
+
+    let (mut block, model) = analyze("local _ENV = {}\nassert(true)\nreturn 1");
+    assert_eq!(
+        remove_assertions(&mut block, &model),
+        0,
+        "assert must not be removed through a custom environment"
+    );
+    assert!(generate(&block).contains("assert"));
+
+    let (mut block, model) = analyze("local _ENV = {}\nreturn value // 2");
+    assert!(
+        remove_floor_division(&mut block, &model).is_err(),
+        "floor division must not assume the default `math` through a custom environment"
+    );
+}
+
+#[test]
+fn name_generator_reserves_the_environment_name() {
+    let (_, model) = analyze("return 1");
+    let mut generator = NameGenerator::new(&model);
+    assert!(generator.is_reserved("_ENV"));
+
+    let generated = generator
+        .generate_with_prefix("_ENV")
+        .expect("the prefix is a valid identifier");
+    assert_ne!(generated, "_ENV");
+    assert!(generator.is_reserved(&generated), "generated names are reserved");
+}
+
+#[test]
+fn type_field_namespaces_are_renamed_as_value_bindings() {
+    let (mut block, model) =
+        analyze_luau("local M = {}\nlocal value: M.Player = nil\nreturn M, value");
+    let module = local_symbol(&model, "M");
+
+    rename_symbol(&mut block, &model, module, "Namespace")
+        .expect("the namespace is an ordinary value binding");
+    let output = generate(&block);
+    assert!(output.contains("Namespace.Player"), "{output}");
+    assert!(!output.contains("M.Player"), "{output}");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (mut block, model) =
+        analyze_luau("local M = {}\nlocal value: M.Player = nil\nreturn M, value");
+    rename_variables(&mut block, &model).expect("whole-model renaming must handle type fields");
+    let output = generate(&block);
+    assert!(!output.contains("M.Player"), "{output}");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn liveness_keeps_type_field_namespace_stores_alive() {
+    let (mut block, model) =
+        analyze_luau("local M\nM = {}\nlocal value: M.Player = nil\nreturn 0");
+    let removed = remove_dead_stores(&mut block, &model).expect("dead store pass");
+    assert_eq!(removed, 0, "the type field reads the namespace value");
+    assert!(generate(&block).contains("M = {}"));
+
+    let (mut block, model) =
+        analyze_luau("local M = {}\nlocal replacement = 1\nlocal value: M.Player = nil\nreturn M, replacement");
+    let replacement = local_symbol(&model, "replacement");
+    let error = rename_symbol(&mut block, &model, replacement, "M")
+        .expect_err("the type field keeps the target namespace live");
+    assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn same_scope_renames_use_cfg_liveness() {
+    for (code, from, to) in [
+        ("local a = 1\nprint(a)\nlocal b = 2\nprint(b)", "a", "b"),
+        ("local a = 1\nprint(a)\nlocal b = 2\nprint(b)", "b", "a"),
+        ("local a = 1\nlocal b = a\nprint(b)", "a", "b"),
+        ("local a = 1\nlocal b = a\nprint(b)", "b", "a"),
+        ("local a = 1\nlocal b = 2\nprint(b)", "a", "b"),
+        ("local a = 1\nlocal b = 2\nprint(b)", "b", "a"),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to)
+            .unwrap_or_else(|error| panic!("`{from} -> {to}` should be disjoint in `{code}`: {error}"));
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, from, to) in [
+        ("local a = 1\nlocal b = 2\nprint(a)", "a", "b"),
+        ("local a = 1\nlocal b = 2\nprint(a)", "b", "a"),
+        ("local a = 1\nlocal b = a\nprint(a, b)", "a", "b"),
+        ("local a = 1\nlocal b = a\nprint(a, b)", "b", "a"),
+        ("local a = 1\nlocal b = 2\nprint(a, b)", "a", "b"),
+        ("local a = 1\nlocal b = 2\nprint(a, b)", "b", "a"),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("overlapping live ranges must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
+    }
+}
+
+#[test]
+fn descendant_and_ancestor_scopes_only_conflict_when_referenced() {
+    for (code, from, to) in [
+        ("local a = 1\ndo\n    local b = 2\n    return b\nend", "a", "b"),
+        ("local a = 1\ndo\n    local b = 2\n    return b\nend", "b", "a"),
+        ("local a = 1\nwhile condition do\n    local b = 2\n    print(b)\nend\nreturn a", "a", "b"),
+        ("local a = 1\nwhile condition do\n    local b = 2\n    print(b)\nend\nreturn a", "b", "a"),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("`{from} -> {to}` should be non-interfering in `{code}`: {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, from, to) in [
+        ("local a = 1\ndo\n    local b = 2\n    return a\nend", "a", "b"),
+        ("local a = 1\ndo\n    local b = 2\n    return a\nend", "b", "a"),
+        ("local a = 1\nwhile condition do\n    local b = 2\n    print(a)\nend\nreturn 0", "a", "b"),
+        ("local a = 1\nwhile condition do\n    local b = 2\n    print(a)\nend\nreturn 0", "b", "a"),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("a shadowed reference must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
+    }
+}
+
+#[test]
+fn nested_function_scopes_use_their_own_cfg() {
+    // The enclosing chunk graph cannot see the function body's lifetimes, so a
+    // targeted rename inside a nested function must build that function's CFG.
+    let code = "local function f()\n    local a = 1\n    print(a)\n    local b = 2\n    print(b)\nend\nreturn f";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "b")
+        .expect("disjoint locals in a nested function are allowed");
+    assert_renamed_code_reanalyzes(&block);
+
+    let code = "local function f()\n    local a = 1\n    local b = 2\n    print(a, b)\nend\nreturn f";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("overlapping locals in a nested function must conflict");
+    assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn captured_symbols_fall_back_to_the_conservative_check() {
+    let code = "local a = 1\nlocal function read()\n    return a\nend\nlocal b = 2\nreturn read, b";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+
+    // `a` is captured, so an intra-procedural proof is not sufficient even
+    // though its only direct read is before `b` is declared.
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("captured bindings use the conservative closure check");
+    assert_eq!(error.code(), "rename/conflict");
+}

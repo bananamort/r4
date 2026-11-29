@@ -157,6 +157,12 @@ fn is_dead_store(
     if symbol_info.kind != SymbolKind::Local || !symbol_info.capturing_scopes.is_empty() {
         return false;
     }
+    // Global accesses implicitly read a lexical `_ENV` even when the model's
+    // direct read count is zero; never remove a store that can change which
+    // table those accesses resolve through.
+    if symbol_info.name == "_ENV" {
+        return false;
+    }
 
     // Exactly this symbol must be defined, and it must not be live after.
     if defs.count_ones() != 1 || !defs[symbol.index()] {
@@ -235,6 +241,18 @@ mod test {
         let removed = remove_dead_stores(&mut block, &model)
             .expect("dead store removal must succeed with tokens");
         assert_eq!(removed, 0, "both stores reach the return");
+    }
+
+    #[test]
+    fn keeps_stores_to_a_lexical_environment() {
+        let (mut block, model) =
+            analyze_with_tokens("local _ENV = {}\n_ENV = {}\nprint('x')");
+
+        let removed = remove_dead_stores(&mut block, &model)
+            .expect("dead store removal must succeed with tokens");
+
+        assert_eq!(removed, 0);
+        assert!(generate(&block).contains("_ENV ="));
     }
 
     #[test]

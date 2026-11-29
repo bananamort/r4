@@ -1,5 +1,12 @@
 //! Standard host environment global identifiers for Lua and Roblox.
 
+/// The lexical binding that names the environment in Lua 5.2 and later.
+///
+/// It is reserved separately from the host global lists because renaming or
+/// removing a local `_ENV` changes the meaning of every global access in its
+/// scope.
+pub const ENVIRONMENT_NAME: &str = "_ENV";
+
 /// Standard Lua 5.1 and Luau global identifiers.
 pub const DEFAULT: [&str; 40] = [
     "arg",

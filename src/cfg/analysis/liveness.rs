@@ -4,7 +4,7 @@ use bitvec::prelude::*;
 
 use crate::cfg::{BlockId, ControlFlowGraph, Terminator};
 use crate::nodes::*;
-use crate::semantic::{SemanticModel, SymbolId};
+use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
 /// An error produced by liveness analysis.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +195,46 @@ impl Liveness {
             .iter_ones()
             .map(|index| SymbolId(index as u32))
     }
+
+    /// Returns whether `symbol` is live immediately after statement `index` in
+    /// `block`.
+    ///
+    /// This walks the block's later statements backwards from its live-out set,
+    /// so it answers the precise question needed when a later declaration
+    /// shadows a binding: is the old binding still observed after this point?
+    ///
+    /// # Panics
+    ///
+    /// Panics when `block` or `statement_index` does not belong to this
+    /// analysis, or when `symbol` does not belong to its model.
+    pub fn is_live_after_statement(
+        &self,
+        block: BlockId,
+        statement_index: usize,
+        symbol: SymbolId,
+    ) -> bool {
+        let block_index = block.index();
+        let bit = symbol.index();
+        assert!(
+            block_index < self.live_out.len(),
+            "the block does not belong to this liveness analysis"
+        );
+        let statement_count = self.statement_uses[block_index].len();
+        assert!(
+            statement_index < statement_count,
+            "the statement does not belong to this block"
+        );
+
+        let mut live = self.live_out[block_index][bit] || self.terminator_uses[block_index][bit];
+        for index in (statement_index + 1..statement_count).rev() {
+            if self.statement_uses[block_index][index][bit] {
+                live = true;
+            } else if self.statement_defs[block_index][index][bit] {
+                live = false;
+            }
+        }
+        live
+    }
 }
 
 struct BlockAnalyzer<'a> {
@@ -233,15 +273,14 @@ impl<'a> BlockAnalyzer<'a> {
 
     fn read_identifier(&mut self, identifier: &Identifier) -> Result<(), LivenessError> {
         let symbol = self.resolve(identifier)?;
-        self.current_reads.set(symbol.index(), true);
-        if !self.defined[symbol.index()] {
-            self.uses.set(symbol.index(), true);
-        }
+        self.note_global_access(symbol);
+        self.mark_read_index(symbol.index());
         Ok(())
     }
 
     fn define_identifier(&mut self, identifier: &Identifier) -> Result<(), LivenessError> {
         let symbol = self.resolve(identifier)?;
+        self.note_global_access(symbol);
         self.defs.set(symbol.index(), true);
         self.current_defs.set(symbol.index(), true);
         self.defined.set(symbol.index(), true);
@@ -251,6 +290,35 @@ impl<'a> BlockAnalyzer<'a> {
     fn define_symbol(&mut self, symbol: SymbolId) {
         self.defs.set(symbol.index(), true);
         self.defined.set(symbol.index(), true);
+    }
+
+    fn mark_read_index(&mut self, index: usize) {
+        self.current_reads.set(index, true);
+        if !self.defined[index] {
+            self.uses.set(index, true);
+        }
+    }
+
+    /// A global access is implicitly a read of every lexical `_ENV` binding:
+    /// in Lua 5.2+ the global name resolves through `_ENV`. Keeping those
+    /// bindings live prevents both dead-store removal and a later rename from
+    /// silently changing the environment of a global access.
+    fn note_global_access(&mut self, symbol: SymbolId) {
+        if self.model.symbol(symbol).kind != SymbolKind::Global {
+            return;
+        }
+        let environments: Vec<usize> = self
+            .model
+            .symbols
+            .iter()
+            .filter(|candidate| {
+                candidate.kind != SymbolKind::Global && candidate.name == "_ENV"
+            })
+            .map(|candidate| candidate.id.index())
+            .collect();
+        for index in environments {
+            self.mark_read_index(index);
+        }
     }
 
     fn read_variable(&mut self, variable: &Variable) -> Result<(), LivenessError> {
@@ -410,7 +478,10 @@ impl<'a> BlockAnalyzer<'a> {
         match r#type {
             Type::TypeOf(expression_type) => self.read_expression(expression_type.get_expression()),
             Type::Name(type_name) => self.read_type_name(type_name),
-            Type::Field(field) => self.read_type_name(field.get_type_name()),
+            Type::Field(field) => {
+                self.read_identifier(field.get_namespace())?;
+                self.read_type_name(field.get_type_name())
+            }
             Type::Array(array) => self.read_type(array.get_element_type()),
             Type::Table(table) => {
                 for entry in table.iter_entries() {

@@ -143,6 +143,12 @@ impl Processor<'_> {
     fn removable_symbol(&self, identifier: &Identifier) -> Option<SymbolId> {
         let symbol = resolve_declaration(self.model, identifier)
             .expect("declarations were validated before the rewrite");
+        // A lexical `_ENV` is the implicit base of every global access in its
+        // scope. Its read count cannot see those accesses, so it is never
+        // removable even when it looks unused.
+        if self.model.symbol(symbol).name == "_ENV" {
+            return None;
+        }
         (self.model.is_unused(symbol) && self.model.is_immutable(symbol)).then_some(symbol)
     }
 
@@ -229,6 +235,17 @@ mod test {
 
         assert_eq!(removed, 1);
         assert_eq!(generate(&block).trim(), "return 2");
+    }
+
+    #[test]
+    fn keeps_unused_lexical_environments() {
+        let (mut block, model) = analyze_with_tokens("local _ENV = {}\nreturn 1");
+
+        let removed = remove_unused_variables(&mut block, &model)
+            .expect("unused variable removal must succeed with tokens");
+
+        assert_eq!(removed, 0);
+        assert!(generate(&block).contains("_ENV"));
     }
 
     #[test]
