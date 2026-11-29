@@ -963,6 +963,25 @@ impl ScopeMetadata {
                     return Some(Point { block, index });
                 }
             }
+            let tail = Point {
+                block,
+                index: basic.statements.len(),
+            };
+            if basic.branch_origin.is_some_and(|branch| {
+                StatementOrigin {
+                    block: branch.block,
+                    index: branch.statement,
+                } == origin
+            }) || basic.terminator_origin == Some(origin)
+            {
+                return Some(tail);
+            }
+            if !basic.expressions.is_empty() {
+                let successor = *basic.successors.first()?;
+                if cfg.loop_headers.get(&origin) == Some(&successor) {
+                    return Some(tail);
+                }
+            }
         }
         None
     }

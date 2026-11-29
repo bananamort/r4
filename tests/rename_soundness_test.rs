@@ -871,3 +871,20 @@ fn a_closure_inside_the_later_declaration_conflicts() {
         .expect_err("the closure is created inside the shadowing declaration statement");
     assert_eq!(error.code(), "rename/conflict");
 }
+
+#[test]
+fn confined_calls_in_conditions_are_ordered_by_the_cfg() {
+    let code = "local a = 1\nlocal function helper() return a end\nif helper() then print(a) end\nwhile helper() do break end\nlocal b = 2\nreturn b";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "b")
+        .expect("condition calls before the shadow point are safe");
+    assert_renamed_code_reanalyzes(&block);
+
+    let code = "local a = 1\nlocal function helper() return a end\nlocal b = 2\nif helper() then print(b) end\nreturn b";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("a condition call after the shadow point must conflict");
+    assert_eq!(error.code(), "rename/conflict");
+}
