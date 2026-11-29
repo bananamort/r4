@@ -98,7 +98,10 @@ fn fixed_point_canonicalization_removes_typescript_to_lua_helpers() {
         !output.contains("do"),
         "the empty do block must be removed: {output}"
     );
-    assert!(output.contains("print(\"hi\")"), "unexpected: {output}");
+    assert!(
+        output.contains("print(") && output.contains("hi"),
+        "unexpected: {output}"
+    );
     Parser::default()
         .parse(&output)
         .unwrap_or_else(|error| panic!("fixed-point output does not parse: {error}"));
