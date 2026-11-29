@@ -167,3 +167,20 @@ fn removes_dead_stores_inside_nested_functions() {
             .unwrap_or_else(|error| panic!("`{code}` output does not parse: {error}"));
     }
 }
+#[test]
+fn keeps_type_function_body_namespace_stores() {
+    let (mut block, model) = Parser::default()
+        .luau()
+        .parse_analyzed(
+            "local M\nM = {}\ntype function F()\n    local value: M.Player = nil\nend\nreturn 0",
+        )
+        .expect("the type function must parse and analyze");
+
+    let removed = remove_dead_stores(&mut block, &model)
+        .expect("dead store removal must succeed");
+
+    assert_eq!(
+        removed, 0,
+        "the reachable type-function body reads the namespace `M`"
+    );
+}
