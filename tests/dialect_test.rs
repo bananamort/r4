@@ -404,3 +404,30 @@ fn default_resolves_a_conflated_hex_integer_with_one_non_greedy_candidate() {
         .expect("the resolved source must analyze");
     assert!(generate(&block).contains(".."), "{block:?}");
 }
+
+#[test]
+fn empty_type_pack_is_not_a_lua_shift_operand() {
+    let block = Parser::default()
+        .parse("return f<<()>>(1)")
+        .expect("the default dialect must resolve an empty type pack as Luau");
+    assert!(generate(&block).contains("<<()>>"), "{block:?}");
+
+    // Lua 5.3/5.4 cannot parse bare `()` as a shift operand, so an explicit
+    // Lua parser must reject the same source.
+    assert!(Parser::default().lua53().parse("return f<<()>>(1)").is_err());
+    assert!(Parser::default().lua54().parse("return f<<()>>(1)").is_err());
+}
+
+#[test]
+fn empty_call_parentheses_still_allow_shift_overlap() {
+    // `g()` is a valid Lua call operand, so this remains the genuine
+    // instantiation/shift ambiguity.
+    let error = Parser::default()
+        .parse("return a << b >> (g())")
+        .expect_err("the shift/instantiation overlap must remain ambiguous");
+    assert_eq!(error.code(), "parse/ambiguous-dialect");
+    Parser::default()
+        .lua53()
+        .parse("return a << b >> (g())")
+        .expect("Lua 5.3 must read the shift chain");
+}

@@ -1276,3 +1276,163 @@ fn bundling_renames_module_types_inside_instantiation_packs() {
         .analyze(&reparsed)
         .unwrap_or_else(|error| panic!("bundled type pack does not analyze: {error}\n{output}"));
 }
+
+fn write_lua(root: &std::path::Path, relative: &str, source: &str) {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("module parent directory");
+    }
+    std::fs::write(path, source).expect("module source");
+}
+
+#[test]
+fn filesystem_module_keys_keep_flat_script_instance_paths_logical() {
+    use r4::modules::FileSystemModuleProvider;
+
+    let root = scratch_directory("flat-script");
+    write_lua(
+        &root,
+        "pkg/mod.lua",
+        "local child = require(script.child)\nlocal sibling = require(script.Parent.sibling)\nreturn child + sibling",
+    );
+    write_lua(&root, "pkg/mod/child.lua", "return 1");
+    write_lua(&root, "pkg/sibling.lua", "return 2");
+
+    let provider = FileSystemModuleProvider::new(&root);
+    let (block, model) = analyze("return require('./pkg/mod')");
+    let resolved = ModuleResolver::new(&provider)
+        .resolve(block, model, "main")
+        .expect("flat script-relative requires must resolve");
+    for key in ["pkg/mod", "pkg/mod/child", "pkg/sibling"] {
+        assert!(
+            resolved.graph.module_by_key(key).is_some(),
+            "module key `{key}` is missing: {:?}",
+            resolved
+                .graph
+                .iter_ids()
+                .map(|id| resolved.graph.module(id).key.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(resolved.graph.iter_ids().count(), 4);
+
+    let (mut block, model) = analyze("return require('./pkg/mod')");
+    let bundled = bundle_modules(&mut block, &model, &provider).expect("flat modules must bundle");
+    assert_eq!(bundled, 3);
+    let output = generate(&block);
+    assert!(!output.contains("require("), "{output}");
+    Parser::default()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("bundled flat output does not parse: {error}"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn filesystem_module_keys_keep_init_module_script_instance_paths_logical() {
+    use r4::modules::FileSystemModuleProvider;
+
+    let root = scratch_directory("init-script");
+    write_lua(
+        &root,
+        "pkg/mod/init.lua",
+        "local child = require(script.child)\nlocal sibling = require(script.Parent.sibling)\nreturn child + sibling",
+    );
+    write_lua(&root, "pkg/mod/child.lua", "return 1");
+    write_lua(&root, "pkg/sibling.lua", "return 2");
+
+    let provider = FileSystemModuleProvider::new(&root);
+    let (block, model) = analyze("return require('./pkg/mod')");
+    let resolved = ModuleResolver::new(&provider)
+        .resolve(block, model, "main")
+        .expect("folder-module script-relative requires must resolve");
+    for key in ["pkg/mod", "pkg/mod/child", "pkg/sibling"] {
+        assert!(
+            resolved.graph.module_by_key(key).is_some(),
+            "module key `{key}` is missing"
+        );
+    }
+    assert_eq!(resolved.graph.iter_ids().count(), 4);
+    assert!(resolved.graph.module_by_key("pkg/mod/init").is_none());
+    assert!(resolved.graph.module_by_key("pkg/mod/init.lua").is_none());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn filesystem_module_keys_use_the_symlink_target_logical_path() {
+    use r4::modules::FileSystemModuleProvider;
+    use std::os::unix::fs::symlink;
+
+    let root = scratch_directory("symlink-logical");
+    write_lua(
+        &root,
+        "real/target.lua",
+        "return require('./sib') + require(script.child) + require(script.Parent.sibling)",
+    );
+    write_lua(&root, "real/sib.lua", "return 1");
+    write_lua(&root, "real/target/child.lua", "return 2");
+    write_lua(&root, "real/sibling.lua", "return 4");
+    std::fs::create_dir_all(root.join("links")).expect("links directory");
+    symlink("../real/target.lua", root.join("links/alias.lua")).expect("module symlink");
+
+    let provider = FileSystemModuleProvider::new(&root);
+    let (block, model) = analyze("return require('./links/alias')");
+    let resolved = ModuleResolver::new(&provider)
+        .resolve(block, model, "main")
+        .expect("symlink target requires must resolve");
+    for key in [
+        "real/target",
+        "real/sib",
+        "real/target/child",
+        "real/sibling",
+    ] {
+        assert!(
+            resolved.graph.module_by_key(key).is_some(),
+            "module key `{key}` is missing"
+        );
+    }
+    assert!(resolved.graph.module_by_key("links/alias").is_none());
+    assert_eq!(resolved.graph.iter_ids().count(), 5);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn filesystem_case_probe_walks_parent_components_for_extensionless_files() {
+    use r4::modules::{FileSystemModuleProvider, ModuleProvider};
+
+    let root = scratch_directory("extensionless-case");
+    write_lua(&root, "Sub/123", "return 1");
+
+    let provider = FileSystemModuleProvider::new(&root).with_extension("");
+    let upper = provider
+        .canonical_key("Sub/123")
+        .expect("the extensionless module has an identity");
+    if filesystem_is_case_insensitive(&root) {
+        assert_eq!(
+            upper,
+            provider
+                .canonical_key("sub/123")
+                .expect("the case alias has an identity")
+        );
+        assert_eq!(upper, "sub/123");
+        assert_eq!(
+            provider.module_key("Sub/123").as_deref(),
+            Some("sub/123")
+        );
+    } else {
+        write_lua(&root, "sub/123", "return 2");
+        let lower = provider
+            .canonical_key("sub/123")
+            .expect("the distinct extensionless module has an identity");
+        assert_ne!(upper, lower);
+        assert_ne!(
+            provider.module_key("Sub/123"),
+            provider.module_key("sub/123")
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
