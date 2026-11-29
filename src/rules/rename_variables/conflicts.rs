@@ -122,8 +122,7 @@ pub(super) fn rename_would_conflict(
 
         let relation = if target_scope == declaring {
             let order = scope_order(model, declaring, target);
-            context
-                .same_scope_conflict(model, declaring, symbol, target, symbol_order, order)
+            context.same_scope_conflict(model, symbol, target, symbol_order, order)
         } else if scope_is_within(declaring, target_scope, model) {
             context.inner_symbol_outer_target(model, symbol, target)
         } else if scope_is_within(target_scope, declaring, model) {
@@ -223,7 +222,7 @@ fn scope_order(model: &SemanticModel, scope: ScopeId, symbol: SymbolId) -> Optio
         .position(|candidate| *candidate == symbol)
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 struct Point {
     block: BlockId,
     index: usize,
@@ -289,7 +288,6 @@ impl FunctionContext<'_> {
     fn same_scope_conflict(
         &self,
         model: &SemanticModel,
-        scope: ScopeId,
         symbol: SymbolId,
         target: SymbolId,
         symbol_order: Option<usize>,
@@ -657,7 +655,7 @@ impl FunctionContext<'_> {
 
         let mut roots = HashSet::new();
         for scope in &model.symbol(symbol).capturing_scopes {
-            let Some(index) = facts.closure_by_scope(scope) else {
+            let Some(index) = facts.closure_by_scope(*scope) else {
                 return None;
             };
             let root = facts.root(index)?;
@@ -703,7 +701,7 @@ impl FunctionContext<'_> {
                 continue;
             }
             if creation_in_scope {
-                if root_record.origin == target_site.origin {
+                if root_record.creation == target_site.origin {
                     return Some(true);
                 }
                 let creation = self.metadata.point_of(self.cfg, root_record.creation)?;
@@ -730,7 +728,7 @@ impl FunctionContext<'_> {
         shadow_scope: ScopeId,
     ) -> Option<bool> {
         for scope in &model.symbol(target).capturing_scopes {
-            let Some(capturing) = facts.closure_by_scope(scope) else {
+            let Some(capturing) = facts.closure_by_scope(*scope) else {
                 return None;
             };
             let root = facts.root(capturing)?;
@@ -1065,8 +1063,8 @@ impl ClosureFacts {
         })
     }
 
-    fn closure_by_scope(&self, scope: &ScopeId) -> Option<usize> {
-        self.scopes.get(scope).copied()
+    fn closure_by_scope(&self, scope: ScopeId) -> Option<usize> {
+        self.scopes.get(&scope).copied()
     }
 
     fn record(&self, index: usize) -> Option<&ClosureRecord> {
@@ -1209,7 +1207,7 @@ impl ClosureFacts {
 
         for &symbol in &symbols {
             for scope in &model.symbol(symbol).capturing_scopes {
-                let Some(capturing) = self.closure_by_scope(scope) else {
+                let Some(capturing) = self.closure_by_scope(*scope) else {
                     return false;
                 };
                 if !self.confined_inner(model, capturing, visiting) {

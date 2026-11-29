@@ -3,8 +3,8 @@ use std::fmt;
 
 use crate::nodes::{
     is_valid_identifier, Block, FunctionAssignment, FunctionExpression, FunctionStatement,
-    GenericForStatement, Identifier, NumericForStatement, Statement, TypeField,
-    TypeFunctionStatement, TypedIdentifier, VariableAssignment,
+    GenericForStatement, Identifier, NumericForStatement, TypeField, TypeFunctionStatement,
+    TypedIdentifier, VariableAssignment,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::rules::NameGenerator;
