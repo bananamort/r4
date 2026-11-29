@@ -553,3 +553,192 @@ fn is_lua54_attribute(tokens: &[&Token], index: usize) -> bool {
             })
         )
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn significant(code: &str) -> Vec<Token> {
+        let (tokens, _) = match Lexer::new(code, full_moon::LuaVersion::default()).collect() {
+            LexerResult::Ok(tokens) => (tokens, true),
+            LexerResult::Recovered(tokens, _) => (tokens, false),
+            LexerResult::Fatal(_) => (Vec::new(), false),
+        };
+        tokens
+            .into_iter()
+            .filter(|token| {
+                !matches!(token.token_type(), TokenType::Eof) && !is_trivia(token.token_type())
+            })
+            .collect()
+    }
+
+    fn angle(tokens: &[Token]) -> usize {
+        tokens
+            .iter()
+            .position(|token| is_symbol(token, Symbol::DoubleLessThan))
+            .expect("the source contains `<<`")
+    }
+
+    #[test]
+    fn prefix_start_walks_dotted_string_bracket_and_parenthesized_prefixes() {
+        for code in [
+            "a.b << T >> (x)",
+            "a:b << T >> (x)",
+            "f\"text\" << T >> (x)",
+            "a[b] << T >> (x)",
+            "(a) << T >> (x)",
+        ] {
+            let tokens = significant(code);
+            let refs: Vec<&Token> = tokens.iter().collect();
+            assert_eq!(prefix_start(&refs, angle(&tokens)), 0, "{code}");
+        }
+
+        let tokens = significant(") << T >> (x)");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(prefix_start(&refs, angle(&tokens)), 1);
+        let tokens = significant("( << T >> (x)");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(prefix_start(&refs, angle(&tokens)), 1);
+        let tokens = significant("+ << T >> (x)");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(prefix_start(&refs, angle(&tokens)), 1);
+    }
+
+    #[test]
+    fn bracket_matching_handles_every_bracket_pair_and_unmatched_inputs() {
+        let tokens = significant("(a[b])");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(matching_close(&refs, 0), Some(5));
+        assert_eq!(matching_open(&refs, 4), Some(2));
+        assert_eq!(
+            bracket_pair(refs[0]),
+            Some((Symbol::LeftParen, Symbol::RightParen))
+        );
+
+        let tokens = significant("{a}");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(matching_close(&refs, 0), Some(2));
+        assert_eq!(
+            bracket_pair(refs[0]),
+            Some((Symbol::LeftBrace, Symbol::RightBrace))
+        );
+
+        let tokens = significant("[a]");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(
+            bracket_pair(refs[0]),
+            Some((Symbol::LeftBracket, Symbol::RightBracket))
+        );
+
+        let tokens = significant("+");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(bracket_pair(refs[0]), None);
+        let tokens = significant("(a");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(matching_close(&refs, 0), None);
+        let tokens = significant("a)");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert_eq!(matching_open(&refs, 1), None);
+    }
+
+    #[test]
+    fn operator_scanners_cover_nested_and_unmatched_angles() {
+        for (code, expected) in [
+            ("a << b >> c", Some(3)),
+            ("a << (b) >> c", Some(5)),
+            ("a << b ) >> c", None),
+            ("a << b c", None),
+        ] {
+            let tokens = significant(code);
+            let refs: Vec<&Token> = tokens.iter().collect();
+            assert_eq!(matching_greater(&refs, angle(&tokens)), expected, "{code}");
+        }
+
+        for (code, expected) in [
+            (")", true),
+            ("]", true),
+            ("}", true),
+            (",", true),
+            (";", true),
+            ("=", true),
+            (".", true),
+            ("[", true),
+            (":", true),
+            ("::", true),
+            (">", true),
+            ("x", false),
+            ("+", false),
+        ] {
+            let tokens = significant(code);
+            assert_eq!(cannot_continue_shift(&tokens[0]), expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn expression_and_boundary_classifiers_are_precise() {
+        let tokens = significant("a");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert!(is_lua_expression(&refs, false));
+
+        let tokens = significant("a:b");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert!(!is_lua_expression(&refs, false));
+        assert!(is_lua_expression(&refs, true));
+
+        let tokens = significant("a");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert!(!has_top_level_comma(&refs));
+        let tokens = significant("f(a,b)");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert!(!has_top_level_comma(&refs));
+
+        let tokens = significant("a,b");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        assert!(has_top_level_comma(&refs));
+
+        let tokens = significant("a");
+        assert!(is_statement_boundary(&tokens[0]));
+        let tokens = significant("1");
+        assert!(is_statement_boundary(&tokens[0]));
+        let tokens = significant("(");
+        assert!(!is_statement_boundary(&tokens[0]));
+        let tokens = significant("return");
+        assert!(!is_statement_boundary(&tokens[0]));
+
+        let tokens = significant("@");
+        assert!(!is_expression_token(&tokens[0], false));
+        let tokens = significant("a");
+        assert!(is_expression_token(&tokens[0], false));
+        let tokens = significant(":");
+        assert!(!is_expression_token(&tokens[0], false));
+        assert!(is_expression_token(&tokens[0], true));
+        let tokens = significant("1");
+        assert!(!is_type_token(&tokens[0]));
+
+        let tokens = significant("a");
+        assert!(is_type_token(&tokens[0]));
+        let tokens = significant(".");
+        assert!(is_type_token(&tokens[0]));
+    }
+
+    #[test]
+    fn lua54_attribute_detection_requires_const_or_close() {
+        for code in ["local x <const> = 1", "local x <close> = f()"] {
+            let tokens = significant(code);
+            let refs: Vec<&Token> = tokens.iter().collect();
+            let less = refs
+                .iter()
+                .position(|token| is_symbol(token, Symbol::LessThan))
+                .expect("the attribute has a `<`");
+            assert!(is_lua54_attribute(&refs, less), "{code}");
+        }
+
+        let tokens = significant("a <other> b");
+        let refs: Vec<&Token> = tokens.iter().collect();
+        let less = refs
+            .iter()
+            .position(|token| is_symbol(token, Symbol::LessThan))
+            .expect("the comparison has a `<`");
+        assert!(!is_lua54_attribute(&refs, less));
+    }
+}

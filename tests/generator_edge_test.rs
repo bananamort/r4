@@ -1,6 +1,8 @@
 //! Token-preserving generator branches for synthetic and partially-tokened ASTs.
 
-use r4::generator::{LuaGenerator, TokenBasedLuaGenerator};
+use r4::generator::{
+    DenseLuaGenerator, LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator,
+};
 use r4::nodes::{
     Arguments, Block, Expression, FunctionBodyTokens, FunctionCall, FunctionCallTokens,
     FunctionStatement, Identifier, InterpolatedStringExpression, InterpolationSegment,
@@ -116,10 +118,15 @@ fn union_intersection_optional_and_table_types_synthesize_separators() {
             separators: Vec::new(),
         });
     let declaration = TypeDeclarationStatement::new("U", Type::Union(union));
-    generate(&Block::new(
+    let output = generate(&Block::new(
         vec![Statement::TypeDeclaration(declaration)],
         None,
     ));
+    assert_eq!(output, "type U=number|string");
+    Parser::default()
+        .luau()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("failed to parse `{output}`: {error}"));
 }
 
 #[test]
@@ -174,4 +181,37 @@ fn generated_variadic_signatures_include_their_type_colons() {
         .luau()
         .parse(&output)
         .unwrap_or_else(|error| panic!("failed to parse `{output}`: {error}"));
+}
+
+#[test]
+fn readable_and_dense_function_signatures_keep_commas_and_variadic_types() {
+    use r4::nodes::{FunctionVariadicType, GenericTypePack, TypedIdentifier};
+
+    let mut function = FunctionStatement::from_name("f", Block::default());
+    for index in 0..20 {
+        function = function.with_parameter(TypedIdentifier::new(format!("parameter_{index}")));
+    }
+    function = function.with_variadic_type(FunctionVariadicType::GenericTypePack(
+        GenericTypePack::new("T"),
+    ));
+    let block = Block::new(vec![Statement::Function(Box::new(function))], None);
+
+    let mut readable = ReadableLuaGenerator::default();
+    readable.write_block(&block);
+    let output = readable.into_string();
+    assert!(output.lines().count() > 1, "{output}");
+    assert!(output.contains("...: T"), "{output}");
+    Parser::default()
+        .luau()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("readable signature does not parse: {error}\n{output}"));
+
+    let mut dense = DenseLuaGenerator::default();
+    dense.write_block(&block);
+    let output = dense.into_string();
+    assert!(output.contains("...:T"), "{output}");
+    Parser::default()
+        .luau()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("dense signature does not parse: {error}\n{output}"));
 }

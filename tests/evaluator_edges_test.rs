@@ -233,3 +233,117 @@ fn lua_values_convert_to_expressions_and_lua_number_strings() {
         LuaValue::from("1.25")
     );
 }
+
+#[test]
+fn evaluator_declines_unknown_and_unsupported_operands() {
+    let evaluator = Evaluator::default().with_integer_numbers();
+    let table = || Expression::Table(r4::nodes::TableExpression::default());
+
+    assert_eq!(
+        evaluator.evaluate(&binary(BinaryOperator::Concat, integer(1), table())),
+        LuaValue::Unknown
+    );
+    assert_eq!(
+        evaluator.evaluate(&binary(BinaryOperator::BitwiseAnd, string("x"), integer(1))),
+        LuaValue::Unknown
+    );
+    assert_eq!(
+        evaluator.evaluate(&binary(BinaryOperator::LowerThan, integer(1), string("x"))),
+        LuaValue::Unknown
+    );
+    assert_eq!(
+        evaluator.evaluate(&binary(
+            BinaryOperator::LowerThan,
+            integer(1),
+            Expression::from(f64::NEG_INFINITY)
+        )),
+        LuaValue::False
+    );
+    assert_eq!(
+        evaluator.evaluate(&binary(
+            BinaryOperator::GreaterThan,
+            integer(1),
+            Expression::from(f64::NEG_INFINITY)
+        )),
+        LuaValue::True
+    );
+    assert_eq!(
+        evaluator.evaluate(&binary(
+            BinaryOperator::LowerThan,
+            Expression::from(1.5),
+            integer(2)
+        )),
+        LuaValue::True
+    );
+    assert_eq!(
+        evaluator.evaluate(&binary(
+            BinaryOperator::GreaterThan,
+            string("b"),
+            string("a")
+        )),
+        LuaValue::True
+    );
+    assert_eq!(
+        evaluator.evaluate(&binary(
+            BinaryOperator::GreaterOrEqualThan,
+            string("a"),
+            string("a")
+        )),
+        LuaValue::True
+    );
+    assert_eq!(
+        evaluator.evaluate(&Expression::from(UnaryExpression::new(
+            UnaryOperator::Minus,
+            integer(2),
+        ))),
+        LuaValue::Integer(-2)
+    );
+    assert_eq!(
+        evaluator.evaluate(&Expression::from(UnaryExpression::new(
+            UnaryOperator::Minus,
+            table(),
+        ))),
+        LuaValue::Unknown
+    );
+
+    let unknown_lookup = |_: &r4::nodes::Identifier| Some(LuaValue::Unknown);
+    for operator in [BinaryOperator::Equal, BinaryOperator::NotEqual] {
+        let expression = binary(operator, Expression::identifier("unknown"), integer(1));
+        assert_eq!(evaluator.evaluate_with(&expression, &unknown_lookup), None);
+    }
+    let concatenated = binary(
+        BinaryOperator::Concat,
+        Expression::identifier("unknown"),
+        integer(1),
+    );
+    assert_eq!(
+        evaluator.evaluate_with(&concatenated, &unknown_lookup),
+        None
+    );
+
+    let conditional = IfExpression::new(Expression::identifier("unknown"), 1, 2);
+    assert_eq!(
+        evaluator.evaluate_with(&conditional.into(), &unknown_lookup),
+        None
+    );
+
+    let mut conditional = IfExpression::new(false, 1, 3);
+    conditional.push_branch(ElseIfExpressionBranch::new(
+        Expression::identifier("unknown"),
+        2,
+    ));
+    assert_eq!(
+        evaluator.evaluate_with(&conditional.into(), &unknown_lookup),
+        None
+    );
+
+    let interpolated = InterpolatedStringExpression::new(vec![
+        InterpolationSegment::Value(ValueSegment::new(Expression::from(false))),
+        InterpolationSegment::String(StringSegment::from_value(" ")),
+        InterpolationSegment::Value(ValueSegment::new(Expression::from(true))),
+    ]);
+    assert_eq!(
+        evaluator.evaluate(&interpolated.into()),
+        LuaValue::String(b"false true".to_vec())
+    );
+}

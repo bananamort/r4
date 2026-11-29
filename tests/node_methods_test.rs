@@ -1303,8 +1303,20 @@ fn function_assignment_and_statement_methods() {
     assert!(statement.mutate_tokens().is_some());
     statement.clear_types();
     statement.clear_attributes();
-    let _ = statement.mutate_first_token();
-    let _ = statement.mutate_last_token();
+    assert_eq!(
+        statement
+            .mutate_first_token()
+            .read("")
+            .expect("the synthesized function token is readable"),
+        "function"
+    );
+    assert_eq!(
+        statement
+            .mutate_last_token()
+            .read("")
+            .expect("the synthesized end token is readable"),
+        "end"
+    );
 
     // Removing a method promotes it to a field and inserts `self`; removing a
     // field-only name is a no-op.
@@ -1316,15 +1328,49 @@ fn function_assignment_and_statement_methods() {
     assert!(!name.has_method());
     assert!(statement.has_parameters());
     statement.remove_method();
+    assert_eq!(statement.parameters_count(), 2);
+    assert_eq!(
+        statement
+            .iter_parameters()
+            .next()
+            .expect("the promoted method keeps a self parameter")
+            .get_name(),
+        "self"
+    );
+    assert_eq!(statement.get_name().get_field_names().len(), 1);
 
     let mut defaults = FunctionStatement::from_name("defaults", Block::default());
-    let _ = defaults.mutate_first_token();
-    let _ = defaults.mutate_last_token();
+    assert_eq!(
+        defaults
+            .mutate_first_token()
+            .read("")
+            .expect("default function token"),
+        "function"
+    );
+    assert_eq!(
+        defaults
+            .mutate_last_token()
+            .read("")
+            .expect("default end token"),
+        "end"
+    );
     assert!(defaults.get_tokens().is_some());
 
     let mut default_local = FunctionAssignment::from_name("default_local", Block::default());
-    let _ = default_local.mutate_first_token();
-    let _ = default_local.mutate_last_token();
+    assert_eq!(
+        default_local
+            .mutate_first_token()
+            .read("")
+            .expect("default local token"),
+        "local"
+    );
+    assert_eq!(
+        default_local
+            .mutate_last_token()
+            .read("")
+            .expect("default local end token"),
+        "end"
+    );
     assert!(default_local.get_tokens().is_some());
 }
 
@@ -1355,8 +1401,20 @@ fn if_and_loop_statement_missing_methods() {
     assert!(statement.retain_branches_mut(|_| false));
     assert_eq!(statement.iter_branches().count(), 1);
     assert!(!statement.retain_branches_mut(|_| true));
-    let _ = statement.mutate_first_token();
-    let _ = statement.mutate_last_token();
+    assert_eq!(
+        statement
+            .mutate_first_token()
+            .read("")
+            .expect("synthesized if token"),
+        "if"
+    );
+    assert_eq!(
+        statement
+            .mutate_last_token()
+            .read("")
+            .expect("synthesized end token"),
+        "end"
+    );
     assert!(statement.get_tokens().is_some());
 
     let mut numeric = NumericForStatement::new(
@@ -1381,9 +1439,13 @@ fn if_and_loop_statement_missing_methods() {
     numeric.clear_attributes();
     numeric.set_identifier("j");
     assert_eq!(numeric.get_identifier().get_name(), "j");
-    let _ = numeric.mutate_identifier();
-    let _ = numeric.mutate_block();
-    let _ = numeric.get_block();
+    numeric.mutate_identifier().set_name("k");
+    assert_eq!(numeric.get_identifier().get_name(), "k");
+    assert!(numeric.get_block().is_empty());
+    numeric
+        .mutate_block()
+        .push_statement(VariableAssignment::from_variable("body"));
+    assert!(!numeric.get_block().is_empty());
     let mut default_tokens = NumericForStatement::new(
         TypedIdentifier::new("i"),
         Expression::from(1.0),
@@ -1391,8 +1453,20 @@ fn if_and_loop_statement_missing_methods() {
         None,
         Block::default(),
     );
-    let _ = default_tokens.mutate_first_token();
-    let _ = default_tokens.mutate_last_token();
+    assert_eq!(
+        default_tokens
+            .mutate_first_token()
+            .read("")
+            .expect("synthesized for token"),
+        "for"
+    );
+    assert_eq!(
+        default_tokens
+            .mutate_last_token()
+            .read("")
+            .expect("synthesized for end token"),
+        "end"
+    );
     assert!(default_tokens.get_tokens().is_some());
 }
 
@@ -1401,8 +1475,15 @@ fn array_and_pack_methods() {
     use r4::nodes::{ArrayType, ArrayTypeTokens, TablePropertyModifier, Token, TypePack};
 
     let mut array = ArrayType::new(number("number")).with_access(TablePropertyModifier::Read);
-    let _ = array.get_element_type();
-    let _ = array.mutate_element_type();
+    assert!(matches!(
+        array.get_element_type(),
+        Type::Name(name) if name.get_type_name().get_name() == "number"
+    ));
+    *array.mutate_element_type() = TypeName::new("string").into();
+    assert!(matches!(
+        array.get_element_type(),
+        Type::Name(name) if name.get_type_name().get_name() == "string"
+    ));
     array.set_access(TablePropertyModifier::Read);
     array = array.with_tokens(ArrayTypeTokens {
         opening_brace: Token::from_content("{"),
@@ -1415,7 +1496,13 @@ fn array_and_pack_methods() {
     assert!(array.get_access().is_none());
     array.set_access(TablePropertyModifier::Read);
     assert!(array.get_access().is_some());
-    let _ = array.mutate_last_token();
+    assert_eq!(
+        array
+            .mutate_last_token()
+            .read("")
+            .expect("array closing brace"),
+        "}"
+    );
 
     let mut pack: TypePack = vec![number("number"), number("string")]
         .into_iter()
@@ -1425,9 +1512,14 @@ fn array_and_pack_methods() {
     assert_eq!((&mut pack).into_iter().count(), 2);
     let owned: Vec<Type> = pack.clone().into_iter().collect();
     assert_eq!(owned.len(), 2);
-    let _ = pack.get_tokens();
-    let _ = pack.mutate_tokens();
-    let _ = pack.mutate_last_token();
+    assert!(pack.get_tokens().is_none());
+    assert!(pack.mutate_tokens().is_none());
+    assert_eq!(
+        pack.mutate_last_token()
+            .read("")
+            .expect("type pack closing parenthesis"),
+        ")"
+    );
     assert!(pack.get_tokens().is_some());
 }
 
@@ -1471,7 +1563,13 @@ fn block_token_maintenance_covers_empty_and_last_statement_paths() {
         last_semicolon: None,
         final_token: None,
     });
-    with_tokens.mutate_last_token();
+    assert_eq!(
+        with_tokens
+            .mutate_last_token()
+            .read("")
+            .expect("synthesized final token"),
+        ""
+    );
     assert!(with_tokens
         .get_tokens()
         .and_then(|tokens| tokens.final_token.as_ref())
@@ -1489,9 +1587,106 @@ fn block_token_maintenance_covers_empty_and_last_statement_paths() {
     assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 2);
     pushed.truncate(1);
     assert_eq!(pushed.get_tokens().unwrap().semicolons.len(), 1);
+    pushed.filter_mut_statements(|_| true);
+    assert_eq!(pushed.statements_len(), 1);
+    pushed.filter_mut_statements(|_| false);
+    assert!(pushed.is_empty());
 
-    for last in [LastStatement::Break(None), LastStatement::Continue(None)] {
+    for (last, expected) in [
+        (LastStatement::Break(None), "break"),
+        (LastStatement::Continue(None), "continue"),
+    ] {
         let mut block = Block::new(Vec::new(), Some(last));
-        let _ = block.mutate_first_token();
+        assert_eq!(
+            block
+                .mutate_first_token()
+                .read("")
+                .expect("synthesized last-statement token"),
+            expected
+        );
     }
+}
+
+#[test]
+fn argument_conversion_and_type_parameter_iterators_are_observable() {
+    use r4::nodes::{
+        Arguments, ParentheseType, StringExpression, TableExpression, TypeName, TypeParameter,
+        TypeParameters,
+    };
+
+    let mut string_arguments = Arguments::String(StringExpression::from_value("text"));
+    string_arguments.push(Expression::from(1.0));
+    let Arguments::Tuple(tuple) = &string_arguments else {
+        panic!("a string argument converts to a tuple when extended");
+    };
+    assert_eq!(tuple.len(), 2);
+    assert!(matches!(
+        tuple.iter_values().next(),
+        Some(Expression::String(_))
+    ));
+
+    let mut table_arguments = Arguments::Table(TableExpression::default());
+    table_arguments.insert(0, Expression::from(2.0));
+    assert!(matches!(table_arguments, Arguments::Tuple(_)));
+
+    let mut string_arguments = Arguments::String(StringExpression::from_value("text"));
+    string_arguments.insert(0, Expression::from(0.0));
+    let Arguments::Tuple(tuple) = &string_arguments else {
+        panic!("inserting into a string argument must produce a tuple");
+    };
+    assert_eq!(tuple.len(), 2);
+    assert!(matches!(
+        tuple.iter_values().next(),
+        Some(Expression::Number(_))
+    ));
+
+    use r4::nodes::{TupleArguments, TupleArgumentsTokens};
+    let mut tuple = TupleArguments::default().with_tokens(TupleArgumentsTokens {
+        opening_parenthese: Token::from_content("("),
+        closing_parenthese: Token::from_content(")"),
+        commas: Vec::new(),
+    });
+    tuple.push(Expression::from(1.0));
+    tuple.push(Expression::from(2.0));
+    assert_eq!(tuple.get_tokens().unwrap().commas.len(), 1);
+    tuple.insert(0, Expression::from(0.0));
+    assert_eq!(tuple.get_tokens().unwrap().commas.len(), 2);
+
+    let mut string_arguments = Arguments::String(StringExpression::from_value("text"));
+    assert!(string_arguments.mutate_last_token().read("").is_ok());
+
+    let mut name = TypeName::new("Array").with_type_parameter(TypeName::new("number"));
+    name.push_type_parameter(TypeName::new("string"));
+    let parameters = name.get_type_parameters().expect("two type parameters");
+    assert_eq!(parameters.iter().count(), 2);
+    assert_eq!(parameters.into_iter().count(), 2);
+    let owned: Vec<TypeParameter> = (*parameters).clone().into_iter().collect();
+    assert_eq!(owned.len(), 2);
+    let mut mutable_parameters = (*parameters).clone();
+    assert_eq!((&mut mutable_parameters).into_iter().count(), 2);
+
+    let mut parameters: TypeParameters = TypeParameters::new(TypeName::new("number"));
+    assert_eq!(
+        parameters
+            .mutate_last_token()
+            .read("")
+            .expect("closing generic"),
+        ">"
+    );
+    assert_eq!(
+        name.mutate_last_token()
+            .read("")
+            .expect("the type name parameter list ends in `>`"),
+        ">"
+    );
+    let mut simple_name = TypeName::new("number");
+    assert_eq!(
+        simple_name
+            .mutate_last_token()
+            .read("")
+            .expect("a simple type name keeps its identifier"),
+        "number"
+    );
+    let parenthesized = TypeParameter::from(ParentheseType::new(TypeName::new("number")));
+    assert!(matches!(parenthesized, TypeParameter::TypePack(_)));
 }

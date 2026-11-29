@@ -108,3 +108,104 @@ fn exported_types_round_trip() {
         assert!(output.contains("export"), "{code} -> {output}");
     }
 }
+
+#[test]
+fn nested_type_generators_parenthesize_required_components() {
+    use r4::nodes::{
+        Block, IntersectionType, OptionalType, Statement, TableIndexerType, TableType,
+        TypeDeclarationStatement, TypeName, UnionType,
+    };
+
+    fn name(value: &str) -> r4::nodes::Type {
+        TypeName::new(value).into()
+    }
+
+    let block = Block::new(
+        vec![
+            Statement::TypeDeclaration(TypeDeclarationStatement::new(
+                "Optional",
+                OptionalType::new(UnionType::new(name("number"), name("string"))),
+            )),
+            Statement::TypeDeclaration(TypeDeclarationStatement::new(
+                "Mixed",
+                UnionType::new(
+                    IntersectionType::new(name("number"), name("string")),
+                    name("boolean"),
+                ),
+            )),
+            Statement::TypeDeclaration(TypeDeclarationStatement::new(
+                "Indexed",
+                TableType::default().with_indexer_type(TableIndexerType::new(
+                    OptionalType::new(UnionType::new(name("number"), name("string"))),
+                    name("boolean"),
+                )),
+            )),
+        ],
+        None,
+    );
+
+    let readable_output = readable(&block);
+    assert!(
+        readable_output.contains("(number | string)?"),
+        "{readable_output}"
+    );
+    assert!(
+        readable_output.contains("(number&string) | boolean"),
+        "{readable_output}"
+    );
+    assert!(readable_output.contains("[("), "{readable_output}");
+    Parser::default()
+        .luau()
+        .parse_analyzed(&readable_output)
+        .unwrap_or_else(|error| {
+            panic!("readable nested types do not analyze: {error}\n{readable_output}")
+        });
+
+    let dense_output = dense(&block);
+    assert!(dense_output.contains("(number|string)?"), "{dense_output}");
+    assert!(
+        dense_output.contains("(number&string)|boolean"),
+        "{dense_output}"
+    );
+    Parser::default()
+        .luau()
+        .parse_analyzed(&dense_output)
+        .unwrap_or_else(|error| {
+            panic!("dense nested types do not analyze: {error}\n{dense_output}")
+        });
+}
+
+#[test]
+fn complex_expressions_and_function_types_generate_valid_output() {
+    for code in [
+        "return (a + b) * c",
+        "local f: (number, string) -> (boolean, ...number) = g\nreturn f",
+        "local x: { [number]: string } = t\nreturn x",
+        "local x: (number | string)? = nil\nreturn x",
+        "local x: { read number } = t\nreturn x",
+        "type function f<T>(x: T) return x end",
+        "type function f<T, U>(x: T, y: U) return x end",
+        "type I = (number | string) & boolean",
+        "return (a)",
+        "return `a {b} c`",
+        "return [[a long string value that is comfortably longer than sixty characters]]",
+    ] {
+        let block = Parser::default()
+            .luau()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("failed to parse `{code}`: {error}"));
+        let readable_output = readable(&block);
+        assert!(!readable_output.is_empty(), "{code}");
+        Parser::default()
+            .luau()
+            .parse(&readable_output)
+            .unwrap_or_else(|error| panic!("readable `{code}` does not parse: {error}"));
+
+        let dense_output = dense(&block);
+        assert!(!dense_output.is_empty(), "{code}");
+        Parser::default()
+            .luau()
+            .parse(&dense_output)
+            .unwrap_or_else(|error| panic!("dense `{code}` does not parse: {error}"));
+    }
+}
