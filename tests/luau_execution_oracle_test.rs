@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use r4::generator::{LuaGenerator, ReadableLuaGenerator};
+use r4::generator::{LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
 use r4::rules::canonicalize;
 use r4::rules::desugar_to_lua51;
 use r4::rules::rename_table_fields::rename_table_fields;
@@ -2305,11 +2305,12 @@ fn optimized_programs_keep_identical_behavior_in_lua_dialects() {
 #[test]
 fn table_field_renaming_keeps_behavior_in_lua_dialects() {
     let program = r#"
-        local t = { health = 10, mana = 2 }
+        local child = { value = 7 }
+        local t = { [1] = child, health = 10, mana = 2 }
         t.health = t.health + 5
         t["mana"] = t.mana * 3
-        print(t.health, t["mana"])
-        return t.health, t.mana
+        print(t[1].value, t.health, t["mana"])
+        return t[1].value, t.health, t.mana
     "#;
 
     let (mut block, model) = Parser::default()
@@ -2355,6 +2356,71 @@ fn table_field_renaming_keeps_behavior_in_lua_dialects() {
         assert_eq!(
             before, after,
             "table-field renaming changed behavior under {}:\n{output}",
+            dialect.name
+        );
+    }
+}
+
+#[test]
+fn whole_file_renaming_keeps_behavior_in_lua_dialects() {
+    let program = r#"
+        -- short names can be reused without changing the symbol graph
+        local first = 10
+        local second = 3
+        print(first, second)
+        local function combine(value)
+            local total = value + first
+            return total, second
+        end
+        local result, tail = combine(4)
+        print(result, tail)
+        return result, tail
+    "#;
+
+    let (mut block, model) = Parser::default()
+        .luau()
+        .preserve_tokens()
+        .parse_analyzed(program)
+        .expect("the whole-file rename oracle must analyze as Luau");
+    rename_variables(&mut block, &model).expect("whole-file renaming must succeed");
+    let mut generator = TokenBasedLuaGenerator::new(program);
+    generator.write_block(&block);
+    let luau_output = generator.into_string();
+    assert_eq!(
+        observe(program),
+        observe(&luau_output),
+        "whole-file renaming changed Luau behavior:\n{luau_output}"
+    );
+
+    let dialects = selected_lua_dialects();
+    if dialects.is_empty() {
+        eprintln!("skipping the external Lua oracle: set R4_LUA_DIALECTS to run it");
+        return;
+    }
+    for dialect in dialects {
+        let binary = required_lua_dialect(dialect);
+        let block = Parser::default()
+            .dialect(dialect.dialect)
+            .preserve_tokens()
+            .parse(program)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the whole-file rename oracle must parse as {}: {error}",
+                    dialect.name
+                )
+            });
+        let model = analyze_with_dialect(&block, dialect.dialect);
+        let mut block = block;
+        rename_variables(&mut block, &model).expect("whole-file renaming must succeed");
+        let mut generator = TokenBasedLuaGenerator::new(program);
+        generator.write_block(&block);
+        let output = generator.into_string();
+
+        let before = observe_with(&binary, program);
+        let after = observe_with(&binary, &output);
+        assert_eq!(
+            before, after,
+            "whole-file renaming changed behavior under {}:\n{output}",
             dialect.name
         );
     }

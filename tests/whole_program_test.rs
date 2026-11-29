@@ -75,7 +75,18 @@ fn name_generator_reserves_every_module() {
     }
     assert!(generator.is_reserved("external_global"));
     assert!(generator.is_reserved("_ENV"));
-    assert!(generator.is_reserved("print"));
+    assert!(
+        !generator.is_reserved("print"),
+        "an unreferenced host global must not be reserved"
+    );
+    assert!(
+        !generator.is_reserved("game"),
+        "an unreferenced Roblox global must not be reserved"
+    );
+    assert!(
+        !generator.is_reserved("math"),
+        "an unreferenced host global must not be reserved"
+    );
 
     // `NameGenerator::new` keeps its single-model behavior: names that only
     // exist in another module are not reserved by it.

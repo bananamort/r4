@@ -3,11 +3,13 @@ use std::collections::{HashMap, HashSet};
 use crate::nodes::{
     is_valid_identifier, Block, Expression, FieldExpression, FunctionAssignment,
     FunctionExpression, FunctionName, FunctionStatement, GenericForStatement, Identifier,
-    IndexExpression, NumericForStatement, Prefix, TableEntry, TypeField, TypeFunctionStatement,
-    TypedIdentifier, VariableAssignment,
+    IndexExpression, NumericForStatement, Prefix, StringExpression, TableEntry, TypeField,
+    TypeFunctionStatement, TypedIdentifier, VariableAssignment,
 };
-use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
-use crate::semantic::{EscapeAnalysis, SemanticModel, SymbolId, SymbolKind};
+use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
+use crate::semantic::{
+    classify_table_key, EscapeAnalysis, SemanticModel, SymbolId, SymbolKind, TableKeyKind,
+};
 use crate::utils::Permutator;
 
 use super::{RenameTableFieldError, RenameTableFieldsError, TableFieldRenameOptions};
@@ -222,6 +224,7 @@ fn identifier_permutator() -> CharPermutator {
 fn collect_table_facts(block: &mut Block, model: &SemanticModel) -> HashMap<SymbolId, TableFacts> {
     let mut collector = TableFactCollector {
         model,
+        evaluator: Evaluator::for_dialect(model.dialect()),
         tables: HashMap::new(),
     };
     DefaultVisitor::visit_block(block, &mut collector);
@@ -230,6 +233,7 @@ fn collect_table_facts(block: &mut Block, model: &SemanticModel) -> HashMap<Symb
 
 struct TableFactCollector<'a> {
     model: &'a SemanticModel,
+    evaluator: Evaluator,
     tables: HashMap<SymbolId, TableFacts>,
 }
 
@@ -261,15 +265,19 @@ impl NodeProcessor for TableFactCollector<'_> {
                 continue;
             };
 
-            let facts = self.table(symbol);
+            let evaluator = &self.evaluator;
+            let facts = self.tables.entry(symbol).or_default();
             facts.constructor_seen = true;
             for entry in table.iter_entries() {
                 match entry {
                     TableEntry::Field(entry) => facts.add_field(entry.get_field().get_name()),
-                    TableEntry::Index(entry) => match static_string(entry.get_key()) {
-                        Some(field) => facts.add_field(field),
-                        None => facts.has_computed_key = true,
-                    },
+                    TableEntry::Index(entry) => {
+                        match classify_table_key(evaluator, entry.get_key()) {
+                            TableKeyKind::String(field) => facts.add_field(&field),
+                            TableKeyKind::Disjoint => {}
+                            TableKeyKind::Dynamic => facts.has_computed_key = true,
+                        }
+                    }
                     TableEntry::Value(_) => {}
                 }
             }
@@ -281,10 +289,10 @@ impl NodeProcessor for TableFactCollector<'_> {
     }
 
     fn process_index_expression(&mut self, index: &mut IndexExpression) {
-        let Some(field) = static_string(index.get_index()) else {
+        let Some(field) = static_string(&self.evaluator, index.get_index()) else {
             return;
         };
-        self.record_field(index.get_prefix(), field);
+        self.record_field(index.get_prefix(), &field);
     }
 
     fn process_function_statement(&mut self, function: &mut FunctionStatement) {
@@ -330,20 +338,33 @@ fn expression_table_symbol(model: &SemanticModel, expression: &Expression) -> Op
     }
 }
 
-fn static_string(expression: &Expression) -> Option<&str> {
-    match expression {
-        Expression::String(string) => string.get_string_value(),
-        _ => None,
+fn static_string(evaluator: &Evaluator, expression: &Expression) -> Option<String> {
+    match classify_table_key(evaluator, expression) {
+        TableKeyKind::String(field) => Some(field),
+        TableKeyKind::Disjoint | TableKeyKind::Dynamic => None,
+    }
+}
+
+fn set_static_string_key(key: &mut Expression, new_name: String) {
+    if let Expression::String(string) = key {
+        string.set_value(new_name);
+    } else {
+        *key = StringExpression::from_value(new_name).into();
     }
 }
 
 fn apply_field_renames(block: &mut Block, model: &SemanticModel, renames: &FieldRenames) {
-    let mut renamer = FieldRenamer { model, renames };
+    let mut renamer = FieldRenamer {
+        model,
+        evaluator: Evaluator::for_dialect(model.dialect()),
+        renames,
+    };
     DefaultVisitor::visit_block(block, &mut renamer);
 }
 
 struct FieldRenamer<'a> {
     model: &'a SemanticModel,
+    evaluator: Evaluator,
     renames: &'a FieldRenames,
 }
 
@@ -379,15 +400,13 @@ impl FieldRenamer<'_> {
                         entry.mutate_field().set_name(new_name);
                     }
                     TableEntry::Index(entry) => {
-                        let Some(field) = static_string(entry.get_key()) else {
+                        let Some(field) = static_string(&self.evaluator, entry.get_key()) else {
                             continue;
                         };
-                        let Some(new_name) = fields.get(field).cloned() else {
+                        let Some(new_name) = fields.get(&field).cloned() else {
                             continue;
                         };
-                        if let Expression::String(string) = entry.mutate_key() {
-                            string.set_value(new_name);
-                        }
+                        set_static_string_key(entry.mutate_key(), new_name);
                     }
                     TableEntry::Value(_) => {}
                 }
@@ -415,15 +434,13 @@ impl NodeProcessor for FieldRenamer<'_> {
         let Some(symbol) = prefix_table_symbol(self.model, index.get_prefix()) else {
             return;
         };
-        let Some(field) = static_string(index.get_index()) else {
+        let Some(field) = static_string(&self.evaluator, index.get_index()) else {
             return;
         };
-        let Some(new_name) = self.renamed_field(symbol, field) else {
+        let Some(new_name) = self.renamed_field(symbol, &field) else {
             return;
         };
-        if let Expression::String(string) = index.mutate_index() {
-            string.set_value(new_name);
-        }
+        set_static_string_key(index.mutate_index(), new_name);
     }
 
     fn process_function_statement(&mut self, function: &mut FunctionStatement) {

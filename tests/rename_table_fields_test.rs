@@ -198,6 +198,65 @@ fn invalid_static_string_keys_are_reserved_while_valid_fields_rename() {
 }
 
 #[test]
+fn numeric_keys_are_disjoint_and_do_not_block_field_renaming() {
+    let code = r#"
+        local child = {}
+        local t = { [1] = child, unused = 2, keep = 3 }
+        t.unused = 4
+        return t[1], t.keep
+    "#;
+    let (mut block, model) = analyze(code);
+
+    let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
+
+    assert_eq!(renamed, 2, "only the string fields are renamed");
+    let output = assert_reanalyzes(&block);
+    assert!(output.contains("[1] = child"), "unexpected: {output}");
+    assert!(output.contains("t[1]"), "unexpected: {output}");
+    assert!(!output.contains("unused"), "unexpected: {output}");
+    assert!(!output.contains("keep"), "unexpected: {output}");
+}
+
+#[test]
+fn static_string_concatenation_keys_are_renamed_as_fields() {
+    let code =
+        "local t = { [\"hea\" .. \"lth\"] = 1 }\nt[\"hea\" .. \"lth\"] = t[\"hea\" .. \"lth\"] + 1\nreturn t.health";
+    let (mut block, model) = analyze(code);
+
+    let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
+
+    assert_eq!(renamed, 1);
+    let output = assert_reanalyzes(&block);
+    assert!(!output.contains("health"), "unexpected: {output}");
+    assert!(!output.contains("hea"), "unexpected: {output}");
+}
+
+#[test]
+fn numeric_keys_survive_token_preserving_renaming() {
+    let code = r#"local t = {
+    -- keep numeric entry
+    [1] = "one",
+    unused = 2,
+}
+t.unused = 3
+return t[1], t.unused
+"#;
+    let (mut block, model) = analyze_with_tokens(code);
+
+    let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
+
+    assert_eq!(renamed, 1);
+    let output = generate_tokens(code, &block);
+    assert!(
+        output.contains("-- keep numeric entry"),
+        "unexpected: {output}"
+    );
+    assert!(output.contains("[1] ="), "unexpected: {output}");
+    assert!(output.contains("t[1]"), "unexpected: {output}");
+    assert!(!output.contains("unused"), "unexpected: {output}");
+}
+
+#[test]
 fn a_targeted_rename_can_reach_a_non_identifier_static_key() {
     let code = "local t = { [\"foo-bar\"] = 1 }\nreturn t[\"foo-bar\"]";
     let (mut block, model) = analyze(code);

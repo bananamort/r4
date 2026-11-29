@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::nodes::{
@@ -7,11 +7,20 @@ use crate::nodes::{
     TypedIdentifier, VariableAssignment,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
-use crate::rules::NameGenerator;
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
+use crate::utils::Permutator;
 
-use super::conflicts::rename_would_conflict;
-use super::globals::{DEFAULT as DEFAULT_GLOBALS, ENVIRONMENT_NAME, ROBLOX as ROBLOX_GLOBALS};
+use super::conflicts::{rename_would_conflict, rename_would_conflict_in_plan};
+use super::globals::ENVIRONMENT_NAME;
+
+type CharPermutator = Permutator<std::str::Chars<'static>>;
+
+const IDENTIFIER_CHARACTERS: &str =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+
+fn identifier_permutator() -> CharPermutator {
+    Permutator::new(IDENTIFIER_CHARACTERS.chars())
+}
 
 /// An error produced while renaming variables.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +51,12 @@ impl std::error::Error for RenameError {}
 /// Options controlling variable renaming.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenameOptions {
-    /// Additional names that generated identifiers must avoid.
+    /// Additional names that generated or targeted identifiers must avoid.
+    ///
+    /// Built-in Lua and Roblox globals are not reserved implicitly: a global
+    /// may be shadowed whenever the scope and control-flow checks prove the
+    /// rename cannot capture a live access. `_ENV` and these explicit names
+    /// stay reserved in every case.
     pub reserved_names: Vec<String>,
 }
 
@@ -54,8 +68,10 @@ pub struct RenameOptions {
 /// so do implicit symbols: a symbol analysis synthesized — the receiver a colon
 /// method introduces, or an implicit global — has no declaration to rewrite, so
 /// renaming only its occurrences would break the program. Generated identifiers
-/// are globally unique and avoid every global, every original symbol name, the
-/// default host globals, `_ENV`, and Lua keywords.
+/// use the shortest names that preserve every binding and avoid `_ENV`,
+/// [`RenameOptions::reserved_names`], and Lua keywords. They may intentionally
+/// shadow built-in globals when no live global access is captured, and may be
+/// reused across disjoint scopes and non-overlapping lifetimes.
 ///
 /// Identifiers are resolved through the structural bindings recorded by
 /// semantic analysis, so the pass works on token-less trees. When any
@@ -86,14 +102,44 @@ pub fn rename_variables_with_options(
 
     validate_identifiers(block, model)?;
 
-    let mut names = NameGenerator::new(model);
-    for name in &options.reserved_names {
-        names.reserve(name.clone());
-    }
-
+    let reserved: HashSet<&str> = options.reserved_names.iter().map(String::as_str).collect();
+    let fixed_targets = fixed_targets_by_name(model);
+    let mut assigned: HashMap<String, Vec<SymbolId>> = HashMap::new();
     let mut renames: HashMap<SymbolId, String> = HashMap::new();
+
     for &symbol in &candidates {
-        renames.insert(symbol, names.generate());
+        let mut permutator = identifier_permutator();
+        let name = loop {
+            let candidate = permutator
+                .next()
+                .expect("the identifier permutator always yields names");
+            if !is_valid_identifier(&candidate)
+                || candidate == ENVIRONMENT_NAME
+                || reserved.contains(candidate.as_str())
+            {
+                continue;
+            }
+
+            let mut targets = fixed_targets.get(&candidate).cloned().unwrap_or_default();
+            if let Some(assigned) = assigned.get(&candidate) {
+                targets.extend(assigned.iter().copied());
+            }
+            let globals = model
+                .symbols
+                .iter()
+                .filter(|fixed| {
+                    fixed.kind == SymbolKind::Global
+                        && fixed.id != symbol
+                        && fixed.name == candidate
+                })
+                .map(|fixed| fixed.id)
+                .collect::<Vec<_>>();
+            if !rename_would_conflict_in_plan(block, model, symbol, &targets, &globals) {
+                assigned.entry(candidate.clone()).or_default().push(symbol);
+                break candidate;
+            }
+        };
+        renames.insert(symbol, name);
     }
 
     let mut renamer = Renamer {
@@ -103,6 +149,21 @@ pub fn rename_variables_with_options(
     DefaultVisitor::visit_block(block, &mut renamer);
 
     Ok(candidates.len())
+}
+
+fn fixed_targets_by_name(model: &SemanticModel) -> HashMap<String, Vec<SymbolId>> {
+    let mut targets: HashMap<String, Vec<SymbolId>> = HashMap::new();
+    for symbol in &model.symbols {
+        if symbol.kind != SymbolKind::Global
+            && (symbol.is_implicit() || symbol.name == ENVIRONMENT_NAME)
+        {
+            targets
+                .entry(symbol.name.clone())
+                .or_default()
+                .push(symbol.id);
+        }
+    }
+    targets
 }
 
 /// Verifies that every identifier the renamer can rewrite is bound in the
@@ -270,9 +331,8 @@ pub enum RenameSymbolError {
     /// The symbol was synthesized by analysis and has no declaration to rename.
     ImplicitSymbol,
     /// An identifier with the requested name is visible where the renamed
-    /// symbol is, or the requested name is a protected environment/host
-    /// binding, so the rename would capture, be captured, or change global
-    /// lookup.
+    /// symbol is, or the requested name is `_ENV`/an explicitly reserved name,
+    /// so the rename would capture, be captured, or change global lookup.
     Conflict {
         /// The conflicting identifier. For a protected source `_ENV` this is
         /// `_ENV`; otherwise it is the requested target name.
@@ -325,10 +385,11 @@ impl std::error::Error for RenameSymbolError {}
 /// reference bound to it.
 ///
 /// The rename is rejected before any mutation when `new_name` is not a valid
-/// identifier, is a reserved host global, `_ENV`, or a name supplied in
-/// [`RenameOptions::reserved_names`]; when the symbol is not part of the model;
-/// when the tree does not match the model; or when the rename would change
-/// which binding an occurrence resolves to.
+/// identifier, is `_ENV`, or is supplied in [`RenameOptions::reserved_names`];
+/// when the symbol is not part of the model; when the tree does not match the
+/// model; or when the rename would change which binding an occurrence resolves
+/// to. Built-in Lua and Roblox globals are shadowable when the scope and
+/// control-flow proofs show that no live global access is captured.
 ///
 /// This is the convenience form of [`rename_symbol_with_options`] with no
 /// additional reserved names.
@@ -343,9 +404,11 @@ pub fn rename_symbol(
 
 /// Like [`rename_symbol`], with explicit renaming options.
 ///
-/// `reserved_names` are rejected in addition to the built-in host globals and
-/// `_ENV`. This additive form keeps [`rename_symbol`]'s signature stable for
-/// callers that do not need host-specific reservations.
+/// `reserved_names` are rejected in addition to `_ENV`. Built-in Lua and Roblox
+/// globals are handled by the same scope and control-flow conflict proof as any
+/// other target and may be shadowed when that proof succeeds. This additive form
+/// keeps [`rename_symbol`]'s signature stable for callers that need additional
+/// host-specific reservations.
 pub fn rename_symbol_with_options(
     block: &mut Block,
     model: &SemanticModel,
@@ -404,8 +467,6 @@ pub fn rename_symbol_with_options(
 
 fn is_reserved_rename_target(name: &str, options: &RenameOptions) -> bool {
     name == ENVIRONMENT_NAME
-        || DEFAULT_GLOBALS.contains(&name)
-        || ROBLOX_GLOBALS.contains(&name)
         || options
             .reserved_names
             .iter()
@@ -472,9 +533,9 @@ mod test {
             .collect();
         locals.sort_by_key(|symbol| symbol.id);
         assert_eq!(locals.len(), 2);
-        assert_ne!(
+        assert_eq!(
             locals[0].name, locals[1].name,
-            "shadowed locals must receive distinct names"
+            "non-overlapping shadowed locals should reuse the shortest name"
         );
         assert_eq!(locals[0].read_count, 1);
         assert_eq!(locals[1].read_count, 1);

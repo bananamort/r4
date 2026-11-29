@@ -8,7 +8,7 @@
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::nodes::Block;
 use r4::rules::canonicalize;
-use r4::rules::rename_variables::{self, DEFAULT_GLOBALS, ROBLOX_GLOBALS};
+use r4::rules::rename_variables;
 use r4::semantic::{AccessKind, SemanticAnalyzer, SemanticModel, SymbolKind};
 use r4::Parser;
 
@@ -152,27 +152,30 @@ fn renaming_preserves_capture_relationships() {
 }
 
 #[test]
-fn generated_identifiers_avoid_host_globals() {
-    let (mut block, model) = analyze_with_tokens("local value = 1\nreturn value");
+fn generated_identifiers_avoid_referenced_globals_and_environment() {
+    let (mut block, model) = analyze_with_tokens("local value = print\nreturn value");
 
     rename_variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
 
     let output = generate(&block);
     let after_model = analyze_output(&output);
+    let referenced: Vec<&str> = after_model
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::Global)
+        .map(|symbol| symbol.name.as_str())
+        .collect();
+    assert!(referenced.contains(&"print"), "unexpected: {output}");
 
     for symbol in &after_model.symbols {
         if symbol.kind != SymbolKind::Global {
             assert!(
-                !DEFAULT_GLOBALS.contains(&symbol.name.as_str()),
-                "generated `{}` collides with a host global",
+                !referenced.contains(&symbol.name.as_str()),
+                "generated `{}` collides with a referenced global",
                 symbol.name
             );
-            assert!(
-                !ROBLOX_GLOBALS.contains(&symbol.name.as_str()),
-                "generated `{}` collides with a Roblox global",
-                symbol.name
-            );
+            assert_ne!(symbol.name, "_ENV");
         }
     }
 }
@@ -370,13 +373,14 @@ fn colon_method_receiver_is_not_renamed() {
         receivers[0].read_count, 2,
         "both `self` reads must still bind to the receiver: {output}"
     );
-    assert!(
-        !after
-            .symbols
-            .iter()
-            .any(|symbol| symbol.kind == SymbolKind::Parameter && symbol.name == "a"),
-        "the explicit parameter must be renamed: {output}"
-    );
+    let explicit = after
+        .symbols
+        .iter()
+        .find(|symbol| {
+            symbol.kind == SymbolKind::Parameter && !symbol.is_implicit() && symbol.name == "a"
+        })
+        .unwrap_or_else(|| panic!("the explicit parameter must stay bound as `a`: {output}"));
+    assert_eq!(explicit.read_count, 1);
 }
 
 #[test]
