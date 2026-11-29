@@ -841,6 +841,8 @@ const RENAME_PROGRAMS: &[&str] = &[
     "local a = 1\nif false then local b = 2\nprint(a) end\nreturn a",
     "local a = 1\nlocal b = 2\nif false then print(a) end\nreturn b",
     "local a = 1\nif false then local b = 2 end\nreturn a",
+    "local first = 1\nif false then local second = 2\nlocal function f() return first end\nprint(f) end\nreturn first",
+    "local long = 1\nif false then local function f() return a end\nprint(f) end\nreturn long",
 ];
 
 #[test]
