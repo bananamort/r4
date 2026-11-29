@@ -1,12 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::cfg::analysis::LicmError;
-use crate::cfg::{
-    build_chunk, validate_block_identities, CfgError, StatementOrigin, UnidentifiedBlock,
-};
+use crate::cfg::analysis::{LicmError, LoopInvariantAnalysis};
+use crate::cfg::{validate_block_identities, CfgError, StatementOrigin, UnidentifiedBlock};
 use crate::nodes::{Block, Identifier, Statement, VariableAssignment};
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
 use crate::rules::NameGenerator;
 use crate::semantic::{SemanticModel, SymbolId};
 
@@ -70,13 +69,21 @@ pub fn hoist_loop_invariants(
     model: &SemanticModel,
 ) -> Result<usize, HoistLoopInvariantsError> {
     validate_block_identities(block)?;
-    let cfg = build_chunk(block, model)?;
-    let analysis = crate::cfg::analysis::LoopInvariantAnalysis::analyze(&cfg, model)?;
+    let graphs = build_runtime_cfgs(block, model)?;
+    let mut analyses = Vec::with_capacity(graphs.len());
+    for cfg in &graphs {
+        let analysis = LoopInvariantAnalysis::analyze(cfg, model)?;
+        if !analysis.is_empty() {
+            analyses.extend(analysis.hoists().iter().cloned());
+        }
+    }
 
-    if analysis.is_empty() {
+    if analyses.is_empty() {
         return Ok(0);
     }
 
+    // One generator is shared across the chunk and every nested function so a
+    // hoisted name can never collide with a name minted for another region.
     let mut names = NameGenerator::new(model);
     let mut renames: HashMap<SymbolId, String> = HashMap::new();
     let mut names_by_origin: HashMap<StatementOrigin, String> = HashMap::new();
@@ -84,7 +91,7 @@ pub fn hoist_loop_invariants(
     let mut hoisted_origins: HashSet<StatementOrigin> = HashSet::new();
     let mut count = 0;
 
-    for hoist in analysis.hoists() {
+    for hoist in &analyses {
         let mut origins = Vec::with_capacity(hoist.statements.len());
         for statement in &hoist.statements {
             let name = renames
@@ -432,6 +439,51 @@ mod test {
             hoisted, 0,
             "a block that does not dominate every latch must not be hoisted"
         );
+    }
+
+    #[test]
+    fn hoists_inside_every_function_form() {
+        let cases = [
+            "local function f(base)\n    while condition do\n        local x = base\n        use(x)\n    end\nend\nreturn f",
+            "local f\nfunction f(base)\n    while condition do\n        local x = base\n        use(x)\n    end\nend\nreturn f",
+            "local f = function(base)\n    while condition do\n        local x = base\n        use(x)\n    end\nend\nreturn f",
+        ];
+
+        for code in cases {
+            let (mut block, model) = analyze(code);
+            let hoisted = hoist_loop_invariants(&mut block, &model)
+                .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+            assert_eq!(hoisted, 1, "`{code}`");
+            let output = generate(&block);
+            let declaration = output
+                .find("= base")
+                .unwrap_or_else(|| panic!("the invariant must be declared: {output}"));
+            let loop_start = output
+                .find("while")
+                .unwrap_or_else(|| panic!("the loop must remain: {output}"));
+            assert!(declaration < loop_start, "`{code}`: {output}");
+            assert_eq!(output.matches("= base").count(), 1, "`{code}`: {output}");
+            parse(&output);
+        }
+    }
+
+    #[test]
+    fn shares_fresh_names_across_nested_functions() {
+        let code = "local function f(base)\n    while condition do\n        local x = base\n        use(x)\n    end\nend\nlocal function g(base)\n    while condition do\n        local y = base\n        use(y)\n    end\nend\nreturn f, g";
+        let (mut block, model) = analyze(code);
+        let hoisted = hoist_loop_invariants(&mut block, &model).expect("hoisting");
+        assert_eq!(hoisted, 2);
+        let output = generate(&block);
+        assert_eq!(output.matches("= base").count(), 2, "{output}");
+        parse(&output);
+    }
+
+    #[test]
+    fn never_hoists_captured_locals_inside_a_nested_function() {
+        let code = "local function outer()\n    while condition do\n        local x = 1\n        local f = function() return x end\n        use(f)\n    end\nend\nreturn outer";
+        let (mut block, model) = analyze(code);
+        let hoisted = hoist_loop_invariants(&mut block, &model).expect("hoisting");
+        assert_eq!(hoisted, 0, "a captured local keeps its iteration binding");
     }
 
     #[test]

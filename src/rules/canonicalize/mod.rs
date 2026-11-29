@@ -1,6 +1,7 @@
 //! Passes that normalize equivalent syntax forms without changing behavior.
 
 pub mod call_parens;
+mod cfg_utils;
 pub mod compute_expression;
 pub mod convert_index_to_field;
 pub mod convert_square_root_call;

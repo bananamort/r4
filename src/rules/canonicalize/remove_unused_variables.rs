@@ -1,7 +1,11 @@
+use std::collections::HashSet;
 use std::fmt;
 
+use crate::cfg::analysis::{Liveness, LivenessError, Reachability};
+use crate::cfg::CfgError;
 use crate::nodes::{Block, Expression, FunctionAssignment, Identifier, Statement};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
+use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
 use crate::semantic::{SemanticModel, SymbolId};
 use crate::utils::expressions_as_statement;
 
@@ -16,6 +20,22 @@ pub enum UnusedVariableError {
         /// The source line of the declaration, if known.
         line: Option<usize>,
     },
+    /// A runtime control-flow graph could not be built.
+    Cfg(CfgError),
+    /// Reachability or liveness could not be computed.
+    Liveness(LivenessError),
+}
+
+impl From<CfgError> for UnusedVariableError {
+    fn from(error: CfgError) -> Self {
+        Self::Cfg(error)
+    }
+}
+
+impl From<LivenessError> for UnusedVariableError {
+    fn from(error: LivenessError) -> Self {
+        Self::Liveness(error)
+    }
 }
 
 impl fmt::Display for UnusedVariableError {
@@ -33,6 +53,8 @@ impl fmt::Display for UnusedVariableError {
                     name
                 ),
             },
+            UnusedVariableError::Cfg(error) => write!(f, "{}", error),
+            UnusedVariableError::Liveness(error) => write!(f, "{}", error),
         }
     }
 }
@@ -41,10 +63,12 @@ impl std::error::Error for UnusedVariableError {}
 
 /// Removes local variables and local functions that are never read.
 ///
-/// Unused detection is `O(1)` per declaration (`Symbol::read_count`); the
-/// initializer values are preserved as expression statements when they are
-/// observable, so an initializer that raises a runtime error still runs (see
-/// [`crate::semantic::has_observable_effect`]).
+/// Unused detection combines the syntactic `Symbol::read_count` with CFG
+/// reachability: a read that appears only after an unconditional `return`,
+/// `break`, `continue`, or a `goto` that jumps past it does not keep the
+/// declaration alive. The initializer values are preserved as expression
+/// statements when they are observable, so an initializer that raises a runtime
+/// error still runs (see [`crate::semantic::has_observable_effect`]).
 ///
 /// Only single-variable assignments and assignments whose variables are all
 /// unused are rewritten: partially-used multi-assignments are left untouched
@@ -59,9 +83,27 @@ pub fn remove_unused_variables(
 ) -> Result<usize, UnusedVariableError> {
     validate_declarations(block, model)?;
 
+    let mut reachable_reads = HashSet::new();
+    for cfg in build_runtime_cfgs(block, model)? {
+        let liveness = Liveness::analyze(&cfg, model)?;
+        let reachability = Reachability::analyze(&cfg);
+        for block_id in reachability.reachable_blocks() {
+            let index = block_id.index();
+            for uses in &liveness.statement_uses[index] {
+                reachable_reads.extend(uses.iter_ones().map(|bit| SymbolId(bit as u32)));
+            }
+            reachable_reads.extend(
+                liveness.terminator_uses[index]
+                    .iter_ones()
+                    .map(|bit| SymbolId(bit as u32)),
+            );
+        }
+    }
+
     let mut processor = Processor {
         model,
         evaluator: Evaluator::default(),
+        reachable_reads: &reachable_reads,
         removed: 0,
     };
     DefaultVisitor::visit_block(block, &mut processor);
@@ -130,12 +172,14 @@ fn resolve_declaration(
 struct Processor<'a> {
     model: &'a SemanticModel,
     evaluator: Evaluator,
+    reachable_reads: &'a HashSet<SymbolId>,
     removed: usize,
 }
 
 impl Processor<'_> {
     /// Returns the symbol of a removable declaration, or `None` when the
-    /// declaration is read, written again later, or could not be resolved.
+    /// declaration is read in reachable code, written again later, or could not
+    /// be resolved.
     ///
     /// A declaration may only be removed when it is the symbol's *only* write:
     /// if a later `x = ...` exists, removing `local x` would turn that write
@@ -149,7 +193,17 @@ impl Processor<'_> {
         if self.model.symbol(symbol).name == "_ENV" {
             return None;
         }
-        (self.model.is_unused(symbol) && self.model.is_immutable(symbol)).then_some(symbol)
+        let info = self.model.symbol(symbol);
+        if !self.model.is_immutable(symbol) {
+            return None;
+        }
+        // A syntactically unread local is removable. When there are syntactic
+        // reads, at least one must be reachable from the chunk or a runtime
+        // function entry: reads in dead CFG blocks are unobservable.
+        if info.read_count > 0 && self.reachable_reads.contains(&symbol) {
+            return None;
+        }
+        Some(symbol)
     }
 
     fn side_effects<'a>(&self, values: impl Iterator<Item = &'a Expression>) -> Vec<Expression> {
@@ -323,6 +377,51 @@ mod test {
             output.contains("a + 1"),
             "the initializer must survive: {output}"
         );
+    }
+
+    #[test]
+    fn removes_locals_read_only_after_return_or_break() {
+        let cases = [
+            "local unused = 1\ndo return 2 end\nprint(unused)",
+            "local unused = 1\nwhile true do\n    break\n    print(unused)\nend\nreturn 2",
+            "local function f()\n    local unused = 1\n    return 2\n    print(unused)\nend\nreturn f",
+            "local function f()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn f",
+        ];
+
+        for code in cases {
+            let (mut block, model) = analyze_with_tokens(code);
+            remove_unused_variables(&mut block, &model)
+                .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+            let output = generate(&block);
+            assert!(!output.contains("local unused"), "`{code}`: {output}");
+            parse(&output);
+        }
+    }
+
+    #[test]
+    fn removes_locals_read_only_after_goto() {
+        let (mut block, model) = analyze_with_tokens(
+            "local unused = 1\ngoto done\nprint(unused)\n::done::\nreturn 2",
+        );
+
+        remove_unused_variables(&mut block, &model).expect("unused removal");
+
+        let output = generate(&block);
+        assert!(!output.contains("local unused"), "{output}");
+        parse(&output);
+    }
+
+    #[test]
+    fn keeps_reachable_type_field_namespaces() {
+        let (mut block, model) =
+            analyze_with_tokens("local M = {}\nlocal value: M.Player = nil\nreturn 0");
+
+        remove_unused_variables(&mut block, &model).expect("unused removal");
+
+        let output = generate(&block);
+        assert!(output.contains("local M"), "{output}");
+        assert!(output.contains("M.Player"), "{output}");
+        parse(&output);
     }
 
     #[test]
