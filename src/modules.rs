@@ -297,7 +297,9 @@ impl ModuleProvider for FileSystemModuleProvider {
         }
         Some(logical)
     }
+}
 
+impl FileSystemModuleProvider {
     fn canonical_paths(&self, key: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
         let root = self.root.canonicalize().ok()?;
         let path = self.path_for(key)?.canonicalize().ok()?;

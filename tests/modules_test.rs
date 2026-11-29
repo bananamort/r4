@@ -1418,10 +1418,7 @@ fn filesystem_case_probe_walks_parent_components_for_extensionless_files() {
                 .expect("the case alias has an identity")
         );
         assert_eq!(upper, "sub/123");
-        assert_eq!(
-            provider.module_key("Sub/123").as_deref(),
-            Some("sub/123")
-        );
+        assert_eq!(provider.module_key("Sub/123").as_deref(), Some("sub/123"));
     } else {
         write_lua(&root, "sub/123", "return 2");
         let lower = provider

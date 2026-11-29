@@ -414,8 +414,14 @@ fn empty_type_pack_is_not_a_lua_shift_operand() {
 
     // Lua 5.3/5.4 cannot parse bare `()` as a shift operand, so an explicit
     // Lua parser must reject the same source.
-    assert!(Parser::default().lua53().parse("return f<<()>>(1)").is_err());
-    assert!(Parser::default().lua54().parse("return f<<()>>(1)").is_err());
+    assert!(Parser::default()
+        .lua53()
+        .parse("return f<<()>>(1)")
+        .is_err());
+    assert!(Parser::default()
+        .lua54()
+        .parse("return f<<()>>(1)")
+        .is_err());
 }
 
 #[test]
