@@ -141,6 +141,52 @@ fn removes_string_indexed_dead_store() {
 }
 
 #[test]
+fn removes_foldable_static_string_dead_store() {
+    let (mut block, model) = analyze("local t = {}\nt[\"hea\" .. \"lth\"] = 1\nreturn 0");
+    assert_eq!(remove_dead_table_stores(&mut block, &model), 1);
+    assert!(!generate(&block).contains("hea"));
+}
+
+#[test]
+fn foldable_static_keys_respect_numeric_and_dynamic_neighbours() {
+    let (mut block, model) =
+        analyze("local t = { [1] = 0, other = 2 }\nt[\"hea\" .. \"lth\"] = 1\nreturn t[1]");
+    assert_eq!(remove_dead_table_stores(&mut block, &model), 1);
+    assert!(!generate(&block).contains("hea"));
+
+    for code in [
+        "local t = {}\nt[\"hea\" .. \"lth\"] = 1\nreturn t.health",
+        "local t = {}\nt[\"hea\" .. \"lth\"] = 1\nreturn t[\"hea\" .. \"lth\"]",
+        "local t = {}\nt[\"hea\" .. \"lth\"] = 1\nreturn t[k]",
+    ] {
+        let (mut block, model) = analyze(code);
+        let before = generate(&block);
+        assert_eq!(
+            remove_dead_table_stores(&mut block, &model),
+            0,
+            "`{code}` keeps the field observable"
+        );
+        assert_eq!(generate(&block), before);
+    }
+}
+
+#[test]
+fn dead_store_rhs_uses_the_model_dialect() {
+    let (mut block, model) = Parser::default()
+        .lua54()
+        .parse_analyzed("local t = {}\nt.x = 1 // 0\nreturn 0")
+        .expect("the Lua 5.4 integer division program must analyze");
+    let before = generate(&block);
+
+    assert_eq!(
+        remove_dead_table_stores(&mut block, &model),
+        0,
+        "integer floor division by zero can raise and must stay"
+    );
+    assert_eq!(generate(&block), before);
+}
+
+#[test]
 fn numeric_keys_do_not_keep_unrelated_string_stores_alive() {
     let code = r#"
         local child = {}

@@ -10,7 +10,7 @@ use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 use crate::utils::Permutator;
 
-use super::conflicts::{rename_would_conflict, rename_would_conflict_in_plan};
+use super::conflicts::{rename_would_conflict, RenamePlanCache};
 use super::globals::ENVIRONMENT_NAME;
 
 type CharPermutator = Permutator<std::str::Chars<'static>>;
@@ -106,6 +106,7 @@ pub fn rename_variables_with_options(
     let fixed_targets = fixed_targets_by_name(model);
     let mut assigned: HashMap<String, Vec<SymbolId>> = HashMap::new();
     let mut renames: HashMap<SymbolId, String> = HashMap::new();
+    let mut conflicts = RenamePlanCache::new(block, model);
 
     for &symbol in &candidates {
         let mut permutator = identifier_permutator();
@@ -134,13 +135,14 @@ pub fn rename_variables_with_options(
                 })
                 .map(|fixed| fixed.id)
                 .collect::<Vec<_>>();
-            if !rename_would_conflict_in_plan(block, model, symbol, &targets, &globals) {
+            if !conflicts.conflict_in_plan(symbol, &targets, &globals) {
                 assigned.entry(candidate.clone()).or_default().push(symbol);
                 break candidate;
             }
         };
         renames.insert(symbol, name);
     }
+    drop(conflicts);
 
     let mut renamer = Renamer {
         model,

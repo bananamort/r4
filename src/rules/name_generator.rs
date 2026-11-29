@@ -80,7 +80,7 @@ impl NameGenerator {
             .collect();
         reserved.extend(model.types.iter().map(|symbol| symbol.name.clone()));
         reserved.extend(model.labels.iter().map(|label| label.name.clone()));
-        Self::with_host_globals(reserved)
+        Self::with_environment(reserved)
     }
 
     /// Builds a generator reserved against every module of `graph`.
@@ -109,10 +109,10 @@ impl NameGenerator {
             reserved.insert(index.goto_label(graph, *label).name.clone());
         }
 
-        Self::with_host_globals(reserved)
+        Self::with_environment(reserved)
     }
 
-    fn with_host_globals(mut reserved: HashSet<String>) -> Self {
+    fn with_environment(mut reserved: HashSet<String>) -> Self {
         reserved.insert(ENVIRONMENT_NAME.to_owned());
 
         Self {

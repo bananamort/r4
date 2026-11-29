@@ -334,8 +334,8 @@ fn colon_method_receiver_is_not_renamed() {
     let (mut block, model) = analyze_with_tokens(
         r#"
         local t = {}
-        function t:method(a)
-            self.value = a
+        function t:method(value)
+            self.value = value
             return self.value
         end
         return t
@@ -350,7 +350,7 @@ fn colon_method_receiver_is_not_renamed() {
     assert!(receiver.is_implicit());
     assert_eq!(receiver.kind, SymbolKind::Parameter);
 
-    // Only `t` and the explicit parameter `a` are renamable.
+    // Only `t` and the explicit parameter `value` are renamable.
     let renamed = rename_variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
     assert_eq!(renamed, 2);
@@ -373,13 +373,19 @@ fn colon_method_receiver_is_not_renamed() {
         receivers[0].read_count, 2,
         "both `self` reads must still bind to the receiver: {output}"
     );
+    assert!(
+        !after.symbols.iter().any(|symbol| {
+            symbol.kind == SymbolKind::Parameter && !symbol.is_implicit() && symbol.name == "value"
+        }),
+        "the explicit parameter's original name must be renamed away: {output}"
+    );
     let explicit = after
         .symbols
         .iter()
         .find(|symbol| {
             symbol.kind == SymbolKind::Parameter && !symbol.is_implicit() && symbol.name == "a"
         })
-        .unwrap_or_else(|| panic!("the explicit parameter must stay bound as `a`: {output}"));
+        .unwrap_or_else(|| panic!("the explicit parameter must be renamed to `a`: {output}"));
     assert_eq!(explicit.read_count, 1);
 }
 

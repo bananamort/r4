@@ -22,6 +22,269 @@ use crate::nodes::{
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::semantic::{ScopeId, SemanticModel, SymbolId, SymbolKind};
 
+struct FunctionRegion {
+    body: Block,
+    cfg: ControlFlowGraph,
+    liveness: Liveness,
+    reachability: Reachability,
+    metadata: ScopeMetadata,
+    closure_facts: Option<ClosureFacts>,
+}
+
+impl FunctionRegion {
+    fn build(block: &Block, model: &SemanticModel, function_scope: ScopeId) -> Option<Self> {
+        let body = if function_scope == model.chunk_scope() {
+            block.clone()
+        } else {
+            find_function_block(block, model, function_scope)?
+        };
+        let cfg = if function_scope == model.chunk_scope() {
+            build_chunk(&body, model).ok()?
+        } else {
+            build_function(&body, model, function_scope).ok()?
+        };
+        let liveness = Liveness::analyze(&cfg, model).ok()?;
+        let metadata = ScopeMetadata::collect(&body, model)?;
+        let reachability = Reachability::analyze(&cfg);
+        let closure_facts = ClosureFacts::collect(&body, model);
+        Some(Self {
+            body,
+            cfg,
+            liveness,
+            reachability,
+            metadata,
+            closure_facts,
+        })
+    }
+
+    fn context(&self, function_scope: ScopeId) -> Option<FunctionContext<'_>> {
+        // A region is only useful when its body retains the structural identity
+        // that analysis keyed it by.
+        self.body.get_identity()?;
+        Some(FunctionContext {
+            cfg: &self.cfg,
+            liveness: &self.liveness,
+            metadata: &self.metadata,
+            reachability: &self.reachability,
+            function_scope,
+        })
+    }
+}
+
+/// Lazily builds and reuses the CFG, liveness, reachability, scope metadata and
+/// closure facts of each function while a whole-file rename plan is allocated.
+///
+/// The plan never mutates the block or model, so one region per function scope
+/// is sufficient for every symbol/candidate test in that function.
+pub(super) struct RenamePlanCache<'a> {
+    block: &'a Block,
+    model: &'a SemanticModel,
+    regions: HashMap<ScopeId, Option<FunctionRegion>>,
+}
+
+impl<'a> RenamePlanCache<'a> {
+    pub(super) fn new(block: &'a Block, model: &'a SemanticModel) -> Self {
+        Self {
+            block,
+            model,
+            regions: HashMap::new(),
+        }
+    }
+
+    /// Checks a candidate name against the fixed and already-assigned bindings
+    /// in a whole-file rename plan, preserving the static symbol graph in
+    /// unreachable code as well as runtime binding safety.
+    pub(super) fn conflict_in_plan(
+        &mut self,
+        symbol: SymbolId,
+        targets: &[SymbolId],
+        globals: &[SymbolId],
+    ) -> bool {
+        self.conflict(symbol, targets, globals, true)
+    }
+
+    fn conflict(
+        &mut self,
+        symbol: SymbolId,
+        targets: &[SymbolId],
+        globals: &[SymbolId],
+        strict: bool,
+    ) -> bool {
+        let Some(symbol_info) = self.model.try_symbol(symbol) else {
+            return true;
+        };
+        let declaring = symbol_info.declaring_scope;
+        let symbol_order = scope_order(self.model, declaring, symbol);
+
+        if targets.is_empty() && globals.is_empty() {
+            return false;
+        }
+
+        let Some(function_scope) = self.model.function_scope_of(declaring) else {
+            return true;
+        };
+        if !self.ensure_region(function_scope) {
+            return true;
+        }
+
+        // Cross-function outer/inner relations need the target function's
+        // region. Build it only when the outer symbol actually has a use inside
+        // the target scope, matching the uncached proof's short-circuit.
+        for &target in targets {
+            let target_scope = self.model.symbol(target).declaring_scope;
+            let target_function = match self.model.function_scope_of(target_scope) {
+                Some(target_function) => target_function,
+                None => continue,
+            };
+            if target_function != function_scope
+                && scope_is_within(target_scope, declaring, self.model)
+                && FunctionContext::has_use_within(self.model, symbol, target_scope) == Some(true)
+            {
+                self.ensure_region(target_function);
+            }
+        }
+
+        let Some(region) = self.region(function_scope) else {
+            return true;
+        };
+        let Some(context) = region.context(function_scope) else {
+            return true;
+        };
+        let closure_facts = region.closure_facts.as_ref();
+
+        for &target in targets {
+            let target_info = self.model.symbol(target);
+            let target_scope = target_info.declaring_scope;
+            let target_function = self.model.function_scope_of(target_scope);
+            let same_function = target_function == Some(function_scope);
+
+            let relation = if target_scope == declaring {
+                let order = scope_order(self.model, declaring, target);
+                if strict {
+                    context.same_scope_shape_conflict(
+                        self.model,
+                        closure_facts,
+                        symbol,
+                        target,
+                        symbol_order,
+                        order,
+                    )
+                } else {
+                    context.same_scope_conflict(
+                        self.model,
+                        symbol,
+                        target,
+                        symbol_order,
+                        order,
+                    )
+                }
+            } else if scope_is_within(declaring, target_scope, self.model) {
+                context.inner_symbol_outer_target(
+                    self.model,
+                    closure_facts,
+                    symbol,
+                    target,
+                    strict,
+                )
+            } else if scope_is_within(target_scope, declaring, self.model) {
+                context.outer_symbol_inner_target(
+                    self,
+                    self.model,
+                    closure_facts,
+                    symbol,
+                    target,
+                    strict,
+                )
+            } else {
+                Some(false)
+            };
+
+            let Some(conflict) = relation else {
+                return true;
+            };
+            if conflict {
+                return true;
+            }
+            if strict || !same_function {
+                continue;
+            }
+
+            let target_is_later = if target_scope == declaring {
+                symbol_order
+                    .zip(scope_order(self.model, declaring, target))
+                    .is_some_and(|(symbol_order, target_order)| symbol_order < target_order)
+            } else {
+                scope_is_within(target_scope, declaring, self.model)
+            };
+            let target_is_earlier = if target_scope == declaring {
+                symbol_order
+                    .zip(scope_order(self.model, declaring, target))
+                    .is_some_and(|(symbol_order, target_order)| target_order < symbol_order)
+            } else {
+                scope_is_within(declaring, target_scope, self.model)
+            };
+
+            let symbol_capture_needed = symbol_info.is_captured()
+                && target_is_later
+                && context.declaration_site(self.model, target, true).is_some();
+            let target_capture_needed = target_info.is_captured()
+                && target_is_earlier
+                && context.declaration_site(self.model, symbol, true).is_some();
+            if !symbol_capture_needed && !target_capture_needed {
+                continue;
+            }
+
+            let Some(facts) = closure_facts else {
+                return true;
+            };
+            if symbol_capture_needed {
+                match context.captured_conflict(self.model, facts, symbol, target) {
+                    Some(true) => return true,
+                    Some(false) => {}
+                    None => return true,
+                }
+            }
+            if target_capture_needed {
+                match context.captured_conflict(self.model, facts, target, symbol) {
+                    Some(true) => return true,
+                    Some(false) => {}
+                    None => return true,
+                }
+            }
+        }
+
+        for &global in globals {
+            let conflict = match context.global_conflict(
+                self.model,
+                closure_facts,
+                symbol,
+                global,
+                strict,
+            ) {
+                Some(conflict) => conflict,
+                None => return true,
+            };
+            if conflict {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn ensure_region(&mut self, function_scope: ScopeId) -> bool {
+        if !self.regions.contains_key(&function_scope) {
+            let region = FunctionRegion::build(self.block, self.model, function_scope);
+            self.regions.insert(function_scope, region);
+        }
+        self.region(function_scope).is_some()
+    }
+
+    fn region(&self, function_scope: ScopeId) -> Option<&FunctionRegion> {
+        self.regions.get(&function_scope).and_then(Option::as_ref)
+    }
+}
+
 /// Returns whether renaming `symbol` to `new_name` would change the binding of
 /// an occurrence.
 pub(super) fn rename_would_conflict(
@@ -51,186 +314,8 @@ pub(super) fn rename_would_conflict(
         .map(|candidate| candidate.id)
         .collect();
 
-    rename_would_conflict_with_bindings(block, model, symbol, &targets, &globals, false)
-}
-
-/// Plan-time conflict check that also preserves the static binding graph in
-/// unreachable code.
-///
-/// The normal targeted proof may ignore a declaration that can never execute.
-/// A whole-file plan must not: re-analysis still sees unreachable statements, so
-/// assigning two bindings the same spelling there would change the symbol shape
-/// even though it cannot change runtime behavior.
-pub(super) fn rename_would_conflict_in_plan(
-    block: &Block,
-    model: &SemanticModel,
-    symbol: SymbolId,
-    targets: &[SymbolId],
-    globals: &[SymbolId],
-) -> bool {
-    rename_would_conflict_with_bindings(block, model, symbol, targets, globals, true)
-}
-
-fn rename_would_conflict_with_bindings(
-    block: &Block,
-    model: &SemanticModel,
-    symbol: SymbolId,
-    targets: &[SymbolId],
-    globals: &[SymbolId],
-    strict: bool,
-) -> bool {
-    let Some(symbol_info) = model.try_symbol(symbol) else {
-        return true;
-    };
-    let declaring = symbol_info.declaring_scope;
-    let symbol_order = scope_order(model, declaring, symbol);
-
-    if targets.is_empty() && globals.is_empty() {
-        return false;
-    }
-
-    let Some(function_scope) = model.function_scope_of(declaring) else {
-        return true;
-    };
-
-    let body = if function_scope == model.chunk_scope() {
-        block.clone()
-    } else {
-        let Some(body) = find_function_block(block, model, function_scope) else {
-            return true;
-        };
-        body
-    };
-    let cfg = if function_scope == model.chunk_scope() {
-        build_chunk(&body, model)
-    } else {
-        build_function(&body, model, function_scope)
-    };
-    let Ok(cfg) = cfg else {
-        return true;
-    };
-    let Ok(liveness) = Liveness::analyze(&cfg, model) else {
-        return true;
-    };
-    let Some(metadata) = ScopeMetadata::collect(&body, model) else {
-        return true;
-    };
-    let reachability = Reachability::analyze(&cfg);
-    let context = FunctionContext {
-        cfg: &cfg,
-        liveness: &liveness,
-        metadata: &metadata,
-        reachability: &reachability,
-        function_scope,
-    };
-    let closure_facts = ClosureFacts::collect(&body, model);
-
-    for &target in targets {
-        let target_info = model.symbol(target);
-        let target_scope = target_info.declaring_scope;
-        let target_function = model.function_scope_of(target_scope);
-        let same_function = target_function == Some(function_scope);
-
-        let relation = if target_scope == declaring {
-            let order = scope_order(model, declaring, target);
-            if strict {
-                context.same_scope_shape_conflict(
-                    model,
-                    closure_facts.as_ref(),
-                    symbol,
-                    target,
-                    symbol_order,
-                    order,
-                )
-            } else {
-                context.same_scope_conflict(model, symbol, target, symbol_order, order)
-            }
-        } else if scope_is_within(declaring, target_scope, model) {
-            context.inner_symbol_outer_target(model, closure_facts.as_ref(), symbol, target, strict)
-        } else if scope_is_within(target_scope, declaring, model) {
-            context.outer_symbol_inner_target(
-                block,
-                model,
-                closure_facts.as_ref(),
-                symbol,
-                target,
-                strict,
-            )
-        } else {
-            Some(false)
-        };
-
-        let Some(conflict) = relation else {
-            return true;
-        };
-        if conflict {
-            return true;
-        }
-        if strict || !same_function {
-            // Strict shape proofs already account for every use of the other
-            // binding, including uses inside nested closures. Cross-function
-            // runtime proofs do the same.
-            continue;
-        }
-
-        let target_is_later = if target_scope == declaring {
-            symbol_order
-                .zip(scope_order(model, declaring, target))
-                .is_some_and(|(symbol_order, target_order)| symbol_order < target_order)
-        } else {
-            // An inner declaration is always introduced after the outer
-            // binding that its block can see.
-            scope_is_within(target_scope, declaring, model)
-        };
-        let target_is_earlier = if target_scope == declaring {
-            symbol_order
-                .zip(scope_order(model, declaring, target))
-                .is_some_and(|(symbol_order, target_order)| target_order < symbol_order)
-        } else {
-            scope_is_within(declaring, target_scope, model)
-        };
-
-        let symbol_capture_needed = symbol_info.is_captured()
-            && target_is_later
-            && context.declaration_site(model, target, true).is_some();
-        let target_capture_needed = target_info.is_captured()
-            && target_is_earlier
-            && context.declaration_site(model, symbol, true).is_some();
-        if !symbol_capture_needed && !target_capture_needed {
-            continue;
-        }
-
-        let Some(facts) = closure_facts.as_ref() else {
-            return true;
-        };
-        if symbol_capture_needed {
-            match context.captured_conflict(model, facts, symbol, target) {
-                Some(true) => return true,
-                Some(false) => {}
-                None => return true,
-            }
-        }
-        if target_capture_needed {
-            match context.captured_conflict(model, facts, target, symbol) {
-                Some(true) => return true,
-                Some(false) => {}
-                None => return true,
-            }
-        }
-    }
-
-    for global in globals {
-        let conflict =
-            match context.global_conflict(model, closure_facts.as_ref(), symbol, *global, strict) {
-                Some(conflict) => conflict,
-                None => return true,
-            };
-        if conflict {
-            return true;
-        }
-    }
-
-    false
+    let mut cache = RenamePlanCache::new(block, model);
+    cache.conflict(symbol, &targets, &globals, false)
 }
 
 fn scope_order(model: &SemanticModel, scope: ScopeId, symbol: SymbolId) -> Option<usize> {
@@ -553,7 +638,7 @@ impl FunctionContext<'_> {
 
     fn outer_symbol_inner_target(
         &self,
-        block: &Block,
+        cache: &RenamePlanCache<'_>,
         model: &SemanticModel,
         facts: Option<&ClosureFacts>,
         symbol: SymbolId,
@@ -567,7 +652,7 @@ impl FunctionContext<'_> {
 
         let target_function = model.function_scope_of(target_scope)?;
         if target_function != self.function_scope {
-            return self.outer_symbol_inner_target_cross(block, model, symbol, target, strict);
+            return self.outer_symbol_inner_target_cross(cache, model, symbol, target, strict);
         }
 
         self.declaration_site(model, target, false)?;
@@ -594,7 +679,7 @@ impl FunctionContext<'_> {
 
     fn outer_symbol_inner_target_cross(
         &self,
-        block: &Block,
+        cache: &RenamePlanCache<'_>,
         model: &SemanticModel,
         symbol: SymbolId,
         target: SymbolId,
@@ -602,18 +687,8 @@ impl FunctionContext<'_> {
     ) -> Option<bool> {
         let target_scope = model.symbol(target).declaring_scope;
         let target_function = model.function_scope_of(target_scope)?;
-        let target_body = find_function_block(block, model, target_function)?;
-        let cfg = build_function(&target_body, model, target_function).ok()?;
-        let liveness = Liveness::analyze(&cfg, model).ok()?;
-        let metadata = ScopeMetadata::collect(&target_body, model)?;
-        let reachability = Reachability::analyze(&cfg);
-        let context = FunctionContext {
-            cfg: &cfg,
-            liveness: &liveness,
-            metadata: &metadata,
-            reachability: &reachability,
-            function_scope: target_function,
-        };
+        let target_region = cache.region(target_function)?;
+        let context = target_region.context(target_function)?;
 
         context.declaration_site(model, target, false)?;
         let Some(target_site) = context.declaration_site(model, target, !strict) else {
@@ -623,15 +698,14 @@ impl FunctionContext<'_> {
             return Some(true);
         }
 
-        let facts = ClosureFacts::collect(&target_body, model);
-        let Some(facts) = facts else {
+        let Some(facts) = target_region.closure_facts.as_ref() else {
             return if context.has_nested_function_use(model, symbol, target_scope)? {
                 None
             } else {
                 Some(false)
             };
         };
-        context.nested_function_uses_after(model, &facts, target_site, target, symbol, strict)
+        context.nested_function_uses_after(model, facts, target_site, target, symbol, strict)
     }
 
     fn inner_symbol_outer_target(

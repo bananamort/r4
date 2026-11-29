@@ -468,6 +468,58 @@ fn whole_file_rename_can_shadow_an_unreferenced_builtin() {
 }
 
 #[test]
+fn whole_file_rename_reuses_cached_regions_across_nested_functions() {
+    let code = r#"
+        local outer = 1
+        local function first(argument)
+            local inner = outer + argument
+            local function nested()
+                return inner + outer
+            end
+            return nested
+        end
+        local function second(value)
+            local other = value + outer
+            return other
+        end
+        return first, second, outer
+    "#;
+    let (mut block, model) = analyze(code);
+
+    let renamed = rename_variables(&mut block, &model).expect("whole-file renaming must succeed");
+    assert_eq!(renamed, 8);
+
+    let output = generate(&block);
+    assert_renamed_code_reanalyzes(&block);
+    assert!(!output.contains("outer"), "unexpected: {output}");
+    assert!(!output.contains("argument"), "unexpected: {output}");
+    assert!(!output.contains("inner"), "unexpected: {output}");
+}
+
+#[test]
+fn whole_file_rename_missing_identity_uses_conservative_fallback() {
+    let code = "local first = 1\nprint(first)\nlocal second = 2\nprint(second)\nreturn 0";
+    let (mut block, model) = analyze(code);
+    block.clear_identity();
+
+    rename_variables(&mut block, &model)
+        .expect("identity loss must still produce a conservative plan");
+
+    let output = generate(&block);
+    assert_renamed_code_reanalyzes(&block);
+    assert_eq!(
+        output.matches("local a").count(),
+        1,
+        "the first local uses `a`: {output}"
+    );
+    assert_eq!(
+        output.matches("local b").count(),
+        1,
+        "missing CFG identity must conservatively avoid reusing `a`: {output}"
+    );
+}
+
+#[test]
 fn whole_file_rename_reuses_short_names_across_disjoint_lifetimes() {
     let code = r#"
         local first = 1
