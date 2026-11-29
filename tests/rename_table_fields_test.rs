@@ -324,7 +324,7 @@ fn targeted_errors_are_typed_and_do_not_mutate() {
     );
     assert_eq!(generate(&block), before);
 
-    let error = rename_table_field(&mut block, &model, table, "health", "vitality")
+    let error = rename_table_field(&mut block, &model, table, "health", "a")
         .expect_err("the literal key `a` already exists");
     assert_eq!(error.code(), "rename-table-field/conflict");
     assert_eq!(
