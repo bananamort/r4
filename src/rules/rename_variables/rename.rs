@@ -902,6 +902,10 @@ mod test {
 
         let error = rename_symbol(&mut block, &model, a, "b").expect_err("b is visible");
         assert_eq!(error.code(), "rename/conflict");
+        assert_eq!(
+            error.to_string(),
+            "renaming to `b` would conflict with a visible identifier"
+        );
         let output = generate(&block);
         assert!(output.contains("local a, b = 1, 2"), "{output}");
         assert!(output.contains("return a, b"), "{output}");
