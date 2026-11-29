@@ -1,8 +1,8 @@
+use crate::nodes::is_valid_identifier;
 use crate::nodes::{
     Block, Expression, FieldExpression, Identifier, IndexExpression, Prefix, TableEntry,
     TableExpression, TableFieldEntry, Variable,
 };
-use crate::nodes::is_valid_identifier;
 use crate::process::{DefaultVisitor, Evaluator, LuaValue, NodeProcessor, NodeVisitor};
 use crate::semantic::SemanticModel;
 

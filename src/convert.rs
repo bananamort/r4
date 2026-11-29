@@ -10,12 +10,12 @@ use std::fmt;
 use serde::ser::{self, Serialize};
 
 use crate::generator::{DenseLuaGenerator, LuaGenerator};
+use crate::nodes::is_valid_identifier;
 use crate::nodes::{
     Block, DecimalNumber, Expression, FieldExpression, FunctionCall, HexNumber, Identifier,
     ReturnStatement, StringExpression, TableEntry, TableExpression, TableFieldEntry,
     TableIndexEntry, TupleArguments,
 };
-use crate::nodes::is_valid_identifier;
 
 /// An error produced while converting data into Lua.
 #[derive(Clone, Debug, PartialEq, Eq)]

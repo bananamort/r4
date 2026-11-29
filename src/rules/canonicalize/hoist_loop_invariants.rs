@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::cfg::analysis::{LicmError, LoopInvariantAnalysis};
+use crate::cfg::build_runtime_cfgs;
 use crate::cfg::{validate_block_identities, CfgError, StatementOrigin, UnidentifiedBlock};
 use crate::nodes::{Block, Identifier, Statement, VariableAssignment};
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
-use crate::cfg::build_runtime_cfgs;
 use crate::rules::NameGenerator;
 use crate::semantic::{SemanticModel, SymbolId};
 

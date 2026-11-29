@@ -4,10 +4,10 @@ use crate::nodes::{
     Expression, FunctionCall, Identifier, Statement, TypedIdentifier, VariableAssignment,
 };
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::semantic::SemanticModel;
 use crate::rules::helpers::{
     expressions_as_expression, expressions_as_statement, preserve_arguments_side_effects,
 };
+use crate::semantic::SemanticModel;
 
 use crate::rules::name_generator::NameGenerator;
 

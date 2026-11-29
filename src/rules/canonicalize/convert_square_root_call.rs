@@ -2,8 +2,8 @@ use crate::nodes::{
     BinaryExpression, BinaryOperator, Block, Expression, FunctionCall, Prefix, Statement,
 };
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::semantic::SemanticModel;
 use crate::rules::helpers::{expressions_as_statement, preserve_arguments_side_effects};
+use crate::semantic::SemanticModel;
 
 const DEFAULT_MATH_LIBRARY: &str = "math";
 const DEFAULT_MATH_SQRT_NAME: &str = "sqrt";

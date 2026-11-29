@@ -4,13 +4,13 @@ use std::fmt;
 use crate::cfg::analysis::{
     fold_constant_branches_with, ConstantPropagation, ConstantPropagationError, Reachability,
 };
+use crate::cfg::build_runtime_cfgs;
 use crate::cfg::{
     validate_block_identities, CfgError, ConditionKind, ConditionOrigin, StatementOrigin,
     Terminator, UnidentifiedBlock,
 };
 use crate::nodes::{Block, DoStatement, Identifier, IfStatement, Statement};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::cfg::build_runtime_cfgs;
 use crate::semantic::SemanticModel;
 
 /// An error produced while removing unreachable code.

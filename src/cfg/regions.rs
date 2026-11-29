@@ -153,15 +153,13 @@ pub(crate) fn build_runtime_cfgs(
     block: &Block,
     model: &SemanticModel,
 ) -> Result<Vec<ControlFlowGraph>, CfgError> {
-    Ok(
-        build_cfg_regions(block, model, RegionSelection::Runtime)?
-            .into_iter()
-            .map(|region| {
-                debug_assert_eq!(region.graph.function_scope, region.scope);
-                region.graph
-            })
-            .collect(),
-    )
+    Ok(build_cfg_regions(block, model, RegionSelection::Runtime)?
+        .into_iter()
+        .map(|region| {
+            debug_assert_eq!(region.graph.function_scope, region.scope);
+            region.graph
+        })
+        .collect())
 }
 
 fn block_identity(block: &Block) -> Result<BlockIdentity, CfgError> {
@@ -209,10 +207,10 @@ mod test {
     fn runtime_collection_skips_type_function_subtrees() {
         let (block, model) = analyze_luau(MIXED_FUNCTIONS);
 
-        let runtime = build_cfg_regions(&block, &model, RegionSelection::Runtime)
-            .expect("runtime regions");
-        let all = build_cfg_regions(&block, &model, RegionSelection::AllFunctions)
-            .expect("all regions");
+        let runtime =
+            build_cfg_regions(&block, &model, RegionSelection::Runtime).expect("runtime regions");
+        let all =
+            build_cfg_regions(&block, &model, RegionSelection::AllFunctions).expect("all regions");
 
         assert_eq!(runtime.len(), 3, "chunk, runtime and function expression");
         assert_eq!(
@@ -237,8 +235,8 @@ mod test {
     #[test]
     fn regions_expose_their_identity_and_scope() {
         let (block, model) = analyze_luau(MIXED_FUNCTIONS);
-        let regions = build_cfg_regions(&block, &model, RegionSelection::AllFunctions)
-            .expect("all regions");
+        let regions =
+            build_cfg_regions(&block, &model, RegionSelection::AllFunctions).expect("all regions");
 
         let mut identities = HashSet::new();
         for region in &regions {
@@ -271,7 +269,8 @@ mod test {
 
     #[test]
     fn runtime_collection_reports_a_missing_runtime_function_identity() {
-        let (block, model) = analyze_luau("local function runtime()\n    return 1\nend\nreturn runtime");
+        let (block, model) =
+            analyze_luau("local function runtime()\n    return 1\nend\nreturn runtime");
         local_function_body(&block).clear_identity();
 
         let error = build_cfg_regions(&block, &model, RegionSelection::Runtime)
@@ -281,7 +280,8 @@ mod test {
 
     #[test]
     fn a_foreign_model_is_reported_as_a_missing_identity() {
-        let (block, _) = analyze_luau("local function runtime()\n    return 1\nend\nreturn runtime");
+        let (block, _) =
+            analyze_luau("local function runtime()\n    return 1\nend\nreturn runtime");
         let (_, other_model) = analyze_luau("return 1");
 
         let error = build_cfg_regions(&block, &other_model, RegionSelection::Runtime)
