@@ -1199,6 +1199,25 @@ fn filesystem_identity_deduplicates_case_aliases_when_the_filesystem_does() {
     std::fs::create_dir_all(root.join("Shared")).expect("module directory");
     std::fs::write(root.join("Shared/Remote.lua"), "return { value = 2 }").expect("module file");
     if !filesystem_is_case_insensitive(&root) {
+        std::fs::write(root.join("Shared/remote.lua"), "return { value = 3 }")
+            .expect("case-distinct module file");
+        let provider = FileSystemModuleProvider::new(&root);
+        assert_ne!(
+            provider.canonical_key("Shared/Remote"),
+            provider.canonical_key("shared/remote"),
+            "case-distinct files must keep distinct identities"
+        );
+        let (block, model) = analyze(
+            "local a = require('./Shared/Remote')\nlocal b = require('./shared/remote')\nreturn a, b",
+        );
+        let resolved = ModuleResolver::new(&provider)
+            .resolve(block, model, "main")
+            .expect("resolution must succeed");
+        assert_eq!(
+            resolved.graph.iter_ids().count(),
+            3,
+            "case-distinct files must stay distinct modules"
+        );
         let _ = std::fs::remove_dir_all(&root);
         return;
     }

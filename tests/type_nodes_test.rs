@@ -279,6 +279,29 @@ fn explicit_type_instantiation_packs_round_trip_and_lower() {
                 panic!("remove_types output for `{code}` does not parse: {error}")
             });
 
+        let mut token_typed = Parser::default()
+            .luau()
+            .preserve_tokens()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("failed to retain tokens for `{code}`: {error}"));
+        let token_model = SemanticAnalyzer::new()
+            .analyze(&token_typed)
+            .unwrap_or_else(|error| panic!("failed to analyze tokens for `{code}`: {error}"));
+        desugar::remove_types(&mut token_typed, &token_model);
+        let mut token_generator = TokenBasedLuaGenerator::new(code);
+        token_generator.write_block(&token_typed);
+        let token_typed_output = token_generator.into_string();
+        assert!(
+            !token_typed_output.contains("<<"),
+            "tokenful remove_types left an instantiation in `{code}`: {token_typed_output}"
+        );
+        Parser::default()
+            .luau()
+            .parse(&token_typed_output)
+            .unwrap_or_else(|error| {
+                panic!("tokenful remove_types output for `{code}` does not parse: {error}")
+            });
+
         let mut lowered = Parser::default()
             .luau()
             .parse(code)

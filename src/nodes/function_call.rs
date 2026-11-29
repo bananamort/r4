@@ -145,10 +145,17 @@ impl FunctionCall {
 
     /// Removes the type instantiation from the method, if any, and returns true if it was present.
     pub fn remove_type_instantiation_from_method(&mut self) -> bool {
-        self.method
+        let removed = self
+            .method
             .as_mut()
             .and_then(|method| method.types.take())
-            .is_some()
+            .is_some();
+        if removed {
+            if let Some(tokens) = &mut self.tokens {
+                tokens.type_instantiation_tokens = None;
+            }
+        }
+        removed
     }
 
     /// Returns the arguments of this function call.
