@@ -9,7 +9,8 @@ use r4::nodes::Block;
 use r4::rules::canonicalize::{remove_assertions, remove_dead_stores, remove_unused_variables};
 use r4::rules::desugar::remove_floor_division;
 use r4::rules::rename_variables::{
-    rename_symbol, rename_symbol_with_options, rename_variables, RenameOptions, RenameSymbolError,
+    rename_symbol, rename_symbol_with_options, rename_variables, rename_variables_with_options,
+    RenameOptions, RenameSymbolError,
 };
 use r4::rules::{NameGenerator, Session};
 use r4::semantic::{EscapeAnalysis, SemanticAnalyzer, SemanticModel, SymbolId, SymbolKind};
@@ -431,6 +432,39 @@ fn liveness_keeps_type_field_namespace_stores_alive() {
     let error = rename_symbol(&mut block, &model, replacement, "M")
         .expect_err("the type field keeps the target namespace live");
     assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn whole_file_rename_can_shadow_an_unreferenced_builtin() {
+    let (_, empty_model) = analyze("return 1");
+    let mut generator = NameGenerator::new(&empty_model);
+    let mut reserved = Vec::new();
+    loop {
+        let name = generator.generate();
+        if name == "io" {
+            break;
+        }
+        reserved.push(name);
+    }
+
+    let (mut block, model) = analyze("local value = 1\nreturn value");
+    let options = RenameOptions {
+        reserved_names: reserved,
+    };
+    rename_variables_with_options(&mut block, &model, &options)
+        .expect("the unused `io` global may be shadowed");
+
+    let output = generate(&block);
+    assert!(output.contains("local io"), "unexpected: {output}");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (mut block, model) = analyze("local value = 1\nreturn io");
+    rename_variables_with_options(&mut block, &model, &options)
+        .expect("a conflicting `io` global must force the next name");
+    let output = generate(&block);
+    assert!(!output.contains("local io"), "unexpected: {output}");
+    assert!(output.contains("return io"), "unexpected: {output}");
+    assert_renamed_code_reanalyzes(&block);
 }
 
 #[test]
