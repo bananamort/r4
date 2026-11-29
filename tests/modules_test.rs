@@ -1406,7 +1406,7 @@ fn filesystem_case_probe_walks_parent_components_for_extensionless_files() {
     let root = scratch_directory("extensionless-case");
     write_lua(&root, "Sub/123", "return 1");
 
-    let provider = FileSystemModuleProvider::new(&root).with_extension("");
+    let provider = FileSystemModuleProvider::with_extension(&root, "");
     let upper = provider
         .canonical_key("Sub/123")
         .expect("the extensionless module has an identity");
