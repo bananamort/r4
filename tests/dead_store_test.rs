@@ -176,8 +176,7 @@ fn keeps_type_function_body_namespace_stores() {
         )
         .expect("the type function must parse and analyze");
 
-    let removed = remove_dead_stores(&mut block, &model)
-        .expect("dead store removal must succeed");
+    let removed = remove_dead_stores(&mut block, &model).expect("dead store removal must succeed");
 
     assert_eq!(
         removed, 0,

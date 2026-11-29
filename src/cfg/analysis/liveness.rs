@@ -600,10 +600,7 @@ impl<'a> BlockAnalyzer<'a> {
     /// call [`Self::read_block`] (which would treat runtime statements as
     /// executed) or build a nested CFG. It only marks the namespace reads that
     /// keep the enclosing value binding live.
-    fn read_type_function_body_namespaces(
-        &mut self,
-        block: &Block,
-    ) -> Result<(), LivenessError> {
+    fn read_type_function_body_namespaces(&mut self, block: &Block) -> Result<(), LivenessError> {
         struct NamespaceReader<'a, 'b> {
             liveness: &'a mut BlockAnalyzer<'b>,
             error: Option<LivenessError>,
