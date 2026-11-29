@@ -380,6 +380,12 @@ pub fn rename_symbol_with_options(
         return Err(RenameSymbolError::ImplicitSymbol);
     }
 
+    validate_identifiers(block, model).map_err(|error| match error {
+        RenameError::UnresolvedIdentifier { name } => {
+            RenameSymbolError::UnresolvedIdentifier { name }
+        }
+    })?;
+
     // `_ENV` is not an ordinary local: every global access in its scope is
     // implicitly rooted at it. Give it the stable conflict error rather than
     // adding a new enum variant.
@@ -394,12 +400,6 @@ pub fn rename_symbol_with_options(
             name: new_name.to_owned(),
         });
     }
-
-    validate_identifiers(block, model).map_err(|error| match error {
-        RenameError::UnresolvedIdentifier { name } => {
-            RenameSymbolError::UnresolvedIdentifier { name }
-        }
-    })?;
 
     if rename_would_conflict(block, model, symbol, new_name) {
         return Err(RenameSymbolError::Conflict {
