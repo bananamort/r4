@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::rules::canonicalize;
 use r4::rules::desugar_to_lua51;
+use r4::rules::rename_table_fields::rename_table_fields;
 use r4::rules::rename_variables::rename_variables;
 use r4::semantic::SemanticAnalyzer;
 use r4::{Dialect, Parser};
@@ -2298,6 +2299,64 @@ fn optimized_programs_keep_identical_behavior_in_lua_dialects() {
             compared += 1;
         }
         assert!(compared > 0, "no oracle program is valid {}", dialect.name);
+    }
+}
+
+#[test]
+fn table_field_renaming_keeps_behavior_in_lua_dialects() {
+    let program = r#"
+        local t = { health = 10, mana = 2 }
+        t.health = t.health + 5
+        t["mana"] = t.mana * 3
+        print(t.health, t["mana"])
+        return t.health, t.mana
+    "#;
+
+    let (mut block, model) = Parser::default()
+        .luau()
+        .parse_analyzed(program)
+        .expect("the table-field oracle program must analyze as Luau");
+    let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
+    assert!(renamed > 0);
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let luau_output = generator.into_string();
+    assert_eq!(
+        observe(program),
+        observe(&luau_output),
+        "table-field renaming changed Luau behavior:\n{luau_output}"
+    );
+
+    let dialects = selected_lua_dialects();
+    if dialects.is_empty() {
+        eprintln!("skipping the external Lua oracle: set R4_LUA_DIALECTS to run it");
+        return;
+    }
+    for dialect in dialects {
+        let binary = required_lua_dialect(dialect);
+        let mut block = Parser::default()
+            .dialect(dialect.dialect)
+            .parse(program)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the table-field oracle program must parse as {}: {error}",
+                    dialect.name
+                )
+            });
+        let model = analyze_with_dialect(&block, dialect.dialect);
+        let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
+        assert!(renamed > 0);
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(&block);
+        let output = generator.into_string();
+
+        let before = observe_with(&binary, program);
+        let after = observe_with(&binary, &output);
+        assert_eq!(
+            before, after,
+            "table-field renaming changed behavior under {}:\n{output}",
+            dialect.name
+        );
     }
 }
 
