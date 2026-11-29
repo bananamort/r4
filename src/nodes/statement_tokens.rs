@@ -1,4 +1,4 @@
-use crate::nodes::{Prefix, Statement, Token, Variable};
+use super::{Prefix, Statement, Token, Variable};
 
 /// Returns the first token of a statement, when token data is available.
 pub(crate) fn first_statement_token(statement: &Statement) -> Option<&Token> {

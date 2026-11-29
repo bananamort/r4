@@ -10,7 +10,7 @@ use crate::cfg::{
 };
 use crate::nodes::{Block, DoStatement, Identifier, IfStatement, Statement};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
+use crate::cfg::build_runtime_cfgs;
 use crate::semantic::SemanticModel;
 
 /// An error produced while removing unreachable code.

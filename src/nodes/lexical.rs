@@ -1,52 +1,29 @@
-mod permutator;
+//! Lua lexical rules that syntax nodes need without depending on device
+//! processing or the semantic model.
 
-pub(crate) use permutator::Permutator;
+const KEYWORDS: &[&str] = &[
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
+    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+];
 
-pub(crate) type CharPermutator = Permutator<std::str::Chars<'static>>;
-
-pub(crate) fn identifier_permutator() -> CharPermutator {
-    Permutator::new("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789".chars())
-}
-
-macro_rules! matches_any_keyword {
-    () => {
-        "and"
-            | "break"
-            | "do"
-            | "else"
-            | "elseif"
-            | "end"
-            | "false"
-            | "for"
-            | "function"
-            | "goto"
-            | "if"
-            | "in"
-            | "local"
-            | "nil"
-            | "not"
-            | "or"
-            | "repeat"
-            | "return"
-            | "then"
-            | "true"
-            | "until"
-            | "while"
-    };
-}
-
+/// Returns whether `identifier` can be written as a Lua name.
+///
+/// This accepts ASCII identifiers that do not begin with a digit and rejects
+/// every reserved word. Fields written with bracket syntax can still use other
+/// strings; this predicate only answers whether dot/field syntax is valid.
 pub(crate) fn is_valid_identifier(identifier: &str) -> bool {
     !identifier.is_empty()
         && identifier.is_ascii()
         && identifier
             .char_indices()
             .all(|(i, c)| c.is_alphabetic() || c == '_' || (c.is_ascii_digit() && i > 0))
-        && !matches!(identifier, matches_any_keyword!())
+        && !KEYWORDS.contains(&identifier)
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
     #[test]
     fn is_valid_identifier_is_true() {
         assert!(is_valid_identifier("hello"));

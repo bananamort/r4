@@ -12,6 +12,7 @@ mod block;
 mod builder;
 mod graph;
 mod provenance;
+mod regions;
 
 pub mod analysis;
 
@@ -19,6 +20,8 @@ pub use block::{BasicBlock, BlockId, Terminator};
 pub use builder::{
     build_chunk, build_function, validate_function_loop_context, CfgBuilder, CfgError, CfgErrorKind,
 };
+pub use regions::{build_cfg_regions, CfgRegion, RegionSelection};
+pub(crate) use regions::build_runtime_cfgs;
 pub use graph::{ControlFlowGraph, InvariantViolation};
 pub use provenance::{
     validate_block_identities, ConditionKind, ConditionOrigin, StatementOrigin, UnidentifiedBlock,

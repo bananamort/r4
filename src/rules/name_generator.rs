@@ -3,11 +3,18 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::process::utils::{identifier_permutator, is_valid_identifier, CharPermutator};
+use crate::nodes::is_valid_identifier;
 use crate::semantic::{MultiModuleModel, SemanticModel};
+use crate::utils::Permutator;
 
 use super::rename_variables::globals::ENVIRONMENT_NAME;
 use super::rename_variables::{DEFAULT_GLOBALS, ROBLOX_GLOBALS};
+
+type CharPermutator = Permutator<std::str::Chars<'static>>;
+
+fn identifier_permutator() -> CharPermutator {
+    Permutator::new("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789".chars())
+}
 
 /// An error produced by [`NameGenerator::generate_with_prefix`].
 #[derive(Clone, Debug, PartialEq, Eq)]

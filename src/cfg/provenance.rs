@@ -16,9 +16,8 @@
 
 use std::fmt;
 
-use crate::nodes::{Block, BlockIdentity};
+use crate::nodes::{first_statement_token, Block, BlockIdentity};
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
-use crate::utils::lines;
 
 /// The structural position of a statement in the analyzed AST.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -107,7 +106,7 @@ pub fn validate_block_identities(block: &mut Block) -> Result<(), UnidentifiedBl
             }
             let line = block
                 .first_statement()
-                .and_then(lines::first_statement_token)
+                .and_then(first_statement_token)
                 .and_then(|token| token.get_line_number());
             self.error = Some(UnidentifiedBlock { line });
         }

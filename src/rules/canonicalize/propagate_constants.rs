@@ -31,7 +31,7 @@ use crate::nodes::{Block, BlockIdentity, Expression, LastStatement, Statement};
 use crate::process::{
     DefaultPostVisitor, Evaluator, LuaValue, NodePostProcessor, NodePostVisitor, NodeProcessor,
 };
-use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
+use crate::cfg::build_runtime_cfgs;
 use crate::rules::canonicalize::compute_expression::is_safe_literal;
 use crate::semantic::{SemanticModel, SymbolId};
 

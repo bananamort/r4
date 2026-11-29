@@ -1,7 +1,4 @@
-use crate::{
-    nodes::{Expression, Identifier, Token, Trivia},
-    process::utils::is_valid_identifier,
-};
+use crate::nodes::{is_valid_identifier, Expression, Identifier, Token, Trivia};
 
 use super::StringExpression;
 

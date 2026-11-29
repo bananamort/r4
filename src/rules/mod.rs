@@ -8,6 +8,7 @@
 //!   behavior.
 //! * [`rename_variables`]: host environment knowledge used by renaming passes.
 
+mod helpers;
 mod name_generator;
 
 #[cfg(test)]

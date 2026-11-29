@@ -7,7 +7,7 @@ use crate::cfg::analysis::{Liveness, LivenessError};
 use crate::cfg::{CfgError, StatementOrigin};
 use crate::nodes::{Block, Statement, Variable};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
+use crate::cfg::build_runtime_cfgs;
 use crate::semantic::{SemanticModel, SymbolKind};
 
 /// An error produced while removing dead stores.

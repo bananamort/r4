@@ -5,7 +5,7 @@ use crate::cfg::analysis::{LicmError, LoopInvariantAnalysis};
 use crate::cfg::{validate_block_identities, CfgError, StatementOrigin, UnidentifiedBlock};
 use crate::nodes::{Block, Identifier, Statement, VariableAssignment};
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
-use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
+use crate::cfg::build_runtime_cfgs;
 use crate::rules::NameGenerator;
 use crate::semantic::{SemanticModel, SymbolId};
 

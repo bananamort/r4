@@ -3,7 +3,7 @@ use crate::nodes::{
 };
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
 use crate::semantic::SemanticModel;
-use crate::utils::{expressions_as_statement, preserve_arguments_side_effects};
+use crate::rules::helpers::{expressions_as_statement, preserve_arguments_side_effects};
 
 const DEFAULT_MATH_LIBRARY: &str = "math";
 const DEFAULT_MATH_SQRT_NAME: &str = "sqrt";

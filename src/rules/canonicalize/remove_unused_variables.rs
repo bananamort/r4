@@ -5,9 +5,9 @@ use crate::cfg::analysis::{Liveness, LivenessError, Reachability};
 use crate::cfg::CfgError;
 use crate::nodes::{Block, Expression, FunctionAssignment, Identifier, Statement};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
+use crate::cfg::build_runtime_cfgs;
 use crate::semantic::{SemanticModel, SymbolId};
-use crate::utils::expressions_as_statement;
+use crate::rules::helpers::expressions_as_statement;
 
 /// An error produced while removing unused variables.
 #[derive(Clone, Debug, PartialEq, Eq)]

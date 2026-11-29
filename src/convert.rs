@@ -15,7 +15,7 @@ use crate::nodes::{
     ReturnStatement, StringExpression, TableEntry, TableExpression, TableFieldEntry,
     TableIndexEntry, TupleArguments,
 };
-use crate::process::utils::is_valid_identifier;
+use crate::nodes::is_valid_identifier;
 
 /// An error produced while converting data into Lua.
 #[derive(Clone, Debug, PartialEq, Eq)]

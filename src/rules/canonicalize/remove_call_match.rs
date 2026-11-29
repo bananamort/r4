@@ -5,7 +5,7 @@ use crate::nodes::{
 };
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
 use crate::semantic::SemanticModel;
-use crate::utils::{
+use crate::rules::helpers::{
     expressions_as_expression, expressions_as_statement, preserve_arguments_side_effects,
 };
 
