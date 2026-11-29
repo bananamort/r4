@@ -1357,7 +1357,8 @@ fn filesystem_module_keys_keep_init_module_script_instance_paths_logical() {
     assert!(resolved.graph.module_by_key("pkg/mod/init.lua").is_none());
 
     let (mut block, model) = analyze("return require('./pkg/mod')");
-    let bundled = bundle_modules(&mut block, &model, &provider).expect("folder modules must bundle");
+    let bundled =
+        bundle_modules(&mut block, &model, &provider).expect("folder modules must bundle");
     assert_eq!(bundled, 3);
     let output = generate(&block);
     assert!(!output.contains("require("), "{output}");
