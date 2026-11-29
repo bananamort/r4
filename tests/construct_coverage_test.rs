@@ -400,11 +400,21 @@ impl ChildVisitor for TagCollector {
             }
             _ => {}
         }
+        if let Expression::TypeInstantiation(instantiation) = expression {
+            for parameter in instantiation.iter_types() {
+                record!(self.seen, TypeParameterTag, parameter);
+            }
+        }
         expression.for_each_child(self);
     }
 
     fn prefix(&mut self, prefix: &Prefix) {
         record!(self.seen, PrefixTag, prefix);
+        if let Prefix::TypeInstantiation(instantiation) = prefix {
+            for parameter in instantiation.iter_types() {
+                record!(self.seen, TypeParameterTag, parameter);
+            }
+        }
         prefix.for_each_child(self);
     }
 
@@ -645,6 +655,11 @@ fn corpus() -> &'static [(&'static str, bool)] {
         ("return -a, #b, not c", false),
         ("return a :: number", false),
         ("return f<<T, U>>()", false),
+        ("return f<<()>>()", false),
+        ("return f<<...number>>()", false),
+        ("return f<<T...>>()", false),
+        ("return obj:m<<(unknown, number)>>(x)", false),
+        ("local g = f<<(unknown, number)>>\nreturn g", false),
         ("local function v(...) return ... end", false),
         ("return f<<T>>", false),
         ("return a[1]()", false),

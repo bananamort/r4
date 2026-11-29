@@ -801,6 +801,11 @@ fn semantic_walker_handles_type_packs_and_annotations() {
         "local w: number & string = 1\nreturn w",
         "local q: (number) -> (string, boolean) = f\nreturn q",
         "type Y = { [number]: string }\nreturn 1",
+        "return f<<()>>()",
+        "return f<<...number>>()",
+        "return f<<T...>>()",
+        "return obj:m<<(unknown, number)>>(x)",
+        "local g = f<<(unknown, number)>>\nreturn g",
     ] {
         let _ = Parser::default()
             .dialect(Dialect::Luau)
@@ -1907,6 +1912,11 @@ fn tokenful_and_tokenless_trees_are_equivalent_for_type_arguments() {
         "type F = (a: number, ...string) -> (boolean, number)\nreturn 1",
         "type R<T, U...> = (T, U...) -> T & U\nreturn 1",
         "return f<<SomeType>>()",
+        "return f<<()>>()",
+        "return f<<...number>>()",
+        "return f<<T...>>()",
+        "return obj:m<<(unknown, number)>>(x)",
+        "return f<<(unknown, number)>>()",
     ] {
         let tokenful = Parser::default()
             .preserve_tokens()
@@ -1947,6 +1957,11 @@ fn token_conversion_covers_typed_and_attribute_forms() {
         ("return `first { { value = 1 } } last`", Dialect::Luau),
         ("return (value :: number) :: string", Dialect::Luau),
         ("return object:method<<T, U>>(1)", Dialect::Luau),
+        ("return object:method<<(unknown, number)>>(1)", Dialect::Luau),
+        ("return f<<()>>()", Dialect::Luau),
+        ("return f<<...number>>()", Dialect::Luau),
+        ("return f<<T...>>()", Dialect::Luau),
+        ("local g = f<<(unknown, number)>>\nreturn g", Dialect::Luau),
         (
             "local a <const>, b <close> = x, y\nreturn a, b",
             Dialect::Lua54,

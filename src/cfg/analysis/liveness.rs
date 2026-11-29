@@ -287,13 +287,14 @@ impl<'a> BlockAnalyzer<'a> {
             Prefix::Parenthese(parenthese) => self.read_expression(parenthese.inner_expression()),
             Prefix::TypeInstantiation(type_instantiation) => {
                 self.read_prefix(type_instantiation.get_prefix())?;
-                self.read_types(type_instantiation.iter_types())
+                self.read_type_parameters(type_instantiation.iter_types())
             }
         }
     }
 
     fn read_call(&mut self, call: &FunctionCall) -> Result<(), LivenessError> {
         self.read_prefix(call.get_prefix())?;
+        self.read_type_parameters(call.get_method_type_instantiation())?;
 
         match call.get_arguments() {
             Arguments::String(_) => Ok(()),
@@ -351,7 +352,7 @@ impl<'a> BlockAnalyzer<'a> {
             }
             Expression::TypeInstantiation(type_instantiation) => {
                 self.read_prefix(type_instantiation.get_prefix())?;
-                self.read_types(type_instantiation.iter_types())
+                self.read_type_parameters(type_instantiation.iter_types())
             }
             Expression::False(_)
             | Expression::Nil(_)
@@ -384,6 +385,35 @@ impl<'a> BlockAnalyzer<'a> {
             self.read_type(r#type)?;
         }
         Ok(())
+    }
+
+    fn read_type_parameters<'b>(
+        &mut self,
+        parameters: impl Iterator<Item = &'b TypeParameter>,
+    ) -> Result<(), LivenessError> {
+        for parameter in parameters {
+            self.read_type_parameter(parameter)?;
+        }
+        Ok(())
+    }
+
+    fn read_type_parameter(&mut self, parameter: &TypeParameter) -> Result<(), LivenessError> {
+        match parameter {
+            TypeParameter::Type(r#type) => self.read_type(r#type),
+            TypeParameter::TypePack(type_pack) => {
+                for r#type in type_pack.iter() {
+                    self.read_type(r#type)?;
+                }
+                match type_pack.get_variadic_type() {
+                    Some(VariadicArgumentType::VariadicTypePack(pack)) => {
+                        self.read_type(pack.get_type())
+                    }
+                    Some(VariadicArgumentType::GenericTypePack(_)) | None => Ok(()),
+                }
+            }
+            TypeParameter::VariadicTypePack(variadic) => self.read_type(variadic.get_type()),
+            TypeParameter::GenericTypePack(_) => Ok(()),
+        }
     }
 
     fn read_type(&mut self, r#type: &Type) -> Result<(), LivenessError> {
@@ -437,9 +467,7 @@ impl<'a> BlockAnalyzer<'a> {
     fn read_type_name(&mut self, type_name: &TypeName) -> Result<(), LivenessError> {
         if let Some(parameters) = type_name.get_type_parameters() {
             for parameter in parameters.iter() {
-                if let TypeParameter::Type(next_type) = parameter {
-                    self.read_type(next_type)?;
-                }
+                self.read_type_parameter(parameter)?;
             }
         }
         Ok(())

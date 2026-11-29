@@ -24,6 +24,7 @@ pub(crate) struct AstConverter<'a> {
     variadic_type_packs: Vec<VariadicTypePack>,
     generic_type_packs: Vec<GenericTypePack>,
     type_parameters: Vec<TypeParameters>,
+    type_arguments: Vec<TypeParameter>,
     type_packs: Vec<TypePack>,
 }
 
@@ -158,6 +159,19 @@ impl<'a> AstConverter<'a> {
             .ok_or(ConvertError::InternalStack {
                 kind: "TypeParameters",
             })
+    }
+
+    #[inline]
+    fn pop_type_arguments(&mut self, n: usize) -> Result<Vec<TypeParameter>, ConvertError> {
+        std::iter::repeat_with(|| {
+            self.type_arguments
+                .pop()
+                .ok_or(ConvertError::InternalStack {
+                    kind: "TypeParameter",
+                })
+        })
+        .take(n)
+        .collect()
     }
 
     #[inline]
@@ -1472,6 +1486,33 @@ impl<'a> AstConverter<'a> {
 
                     self.type_parameters.push(parameters);
                 }
+                ConvertWork::MakeTypeArguments { types } => {
+                    use ast::luau::TypeInfo;
+
+                    let mut parameters = Vec::with_capacity(types.len());
+                    for r#type in types {
+                        let parameter = if is_variadic_type(r#type).is_some() {
+                            TypeParameter::VariadicTypePack(self.pop_variadic_type_pack()?)
+                        } else {
+                            match r#type {
+                                TypeInfo::Tuple { .. } => {
+                                    TypeParameter::TypePack(self.pop_type_pack()?)
+                                }
+                                TypeInfo::GenericPack { .. } => {
+                                    TypeParameter::GenericTypePack(self.pop_generic_type_pack()?)
+                                }
+                                _ => TypeParameter::Type(self.pop_type()?),
+                            }
+                        };
+                        parameters.push(parameter);
+                    }
+
+                    // The per-kind stacks hold their values newest-first, so
+                    // reversing here makes `pop_type_arguments` yield source order.
+                    for parameter in parameters.into_iter().rev() {
+                        self.type_arguments.push(parameter);
+                    }
+                }
                 ConvertWork::MakeTypeCast { type_assertion } => {
                     let r#type = self.pop_type()?;
                     let expression = self.pop_expression()?;
@@ -1963,9 +2004,9 @@ impl<'a> AstConverter<'a> {
                         let method_name = self.convert_token_to_identifier(method_call.name())?;
 
                         if let Some(type_instantiation) = method_call.type_instantiation() {
-                            call.set_type_instantiation_method(
+                            call.set_type_parameter_instantiation_method(
                                 method_name,
-                                self.pop_types(type_instantiation.types().len())?,
+                                self.pop_type_arguments(type_instantiation.types().len())?,
                             );
                         } else {
                             call.set_method(method_name);
@@ -2023,26 +2064,9 @@ impl<'a> AstConverter<'a> {
                     }
                 },
                 ast::Suffix::TypeInstantiation(type_instantiation) => {
-                    // Type-instantiation arguments are stored as plain types, so
-                    // a type pack argument (e.g. `f<<T...>>`) cannot be
-                    // represented. Report it directly instead of letting the
-                    // conversion stack underflow.
-                    if let Some(pack) = type_instantiation.types().iter().find(|type_info| {
-                        matches!(
-                            type_info,
-                            ast::luau::TypeInfo::GenericPack { .. }
-                                | ast::luau::TypeInfo::VariadicPack { .. }
-                                | ast::luau::TypeInfo::Variadic { .. }
-                        )
-                    }) {
-                        return Err(ConvertError::TypeInfo {
-                            type_info: pack.to_string(),
-                        });
-                    }
-
-                    let mut type_expression = TypeInstantiationExpression::new(
+                    let mut type_expression = TypeInstantiationExpression::from_type_parameters(
                         prefix,
-                        self.pop_types(type_instantiation.types().len())?,
+                        self.pop_type_arguments(type_instantiation.types().len())?,
                     );
                     if self.hold_token_data {
                         type_expression.set_tokens(
@@ -2244,6 +2268,23 @@ impl<'a> AstConverter<'a> {
                 self.push_maybe_variadic_type(return_type);
             }
         };
+    }
+
+    fn push_type_instantiation_arguments(
+        &mut self,
+        types: &'a ast::punctuated::Punctuated<ast::luau::TypeInfo>,
+    ) {
+        self.work_stack
+            .push(ConvertWork::MakeTypeArguments { types });
+
+        for r#type in types {
+            match r#type {
+                ast::luau::TypeInfo::Tuple { types, parentheses } => {
+                    self.push_type_pack_work(types, parentheses);
+                }
+                _ => self.push_maybe_variadic_type(r#type),
+            }
+        }
     }
 
     fn push_type_pack_work(
@@ -2569,9 +2610,7 @@ impl<'a> AstConverter<'a> {
                     ast::Call::MethodCall(method_call) => {
                         self.push_work(method_call.args());
                         if let Some(type_instantiation) = method_call.type_instantiation() {
-                            for type_info in type_instantiation.types() {
-                                self.push_work(type_info);
-                            }
+                            self.push_type_instantiation_arguments(type_instantiation.types());
                         }
                     }
                     _ => {
@@ -2595,9 +2634,7 @@ impl<'a> AstConverter<'a> {
                     }
                 },
                 ast::Suffix::TypeInstantiation(type_instantiation) => {
-                    for type_info in type_instantiation.types() {
-                        self.push_work(type_info);
-                    }
+                    self.push_type_instantiation_arguments(type_instantiation.types());
                 }
                 _ => {
                     return Err(ConvertError::Suffix {
@@ -3274,6 +3311,9 @@ enum ConvertWork<'a> {
     MakeTypeParameters {
         arrows: &'a ast::span::ContainedSpan,
         generics: &'a ast::punctuated::Punctuated<ast::luau::TypeInfo>,
+    },
+    MakeTypeArguments {
+        types: &'a ast::punctuated::Punctuated<ast::luau::TypeInfo>,
     },
     MakeTypeCast {
         type_assertion: &'a ast::luau::TypeAssertion,

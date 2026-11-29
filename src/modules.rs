@@ -78,6 +78,18 @@ pub trait ModuleProvider {
     /// (for example a permission error or non-UTF-8 bytes), so a read failure
     /// is never mistaken for a missing module.
     fn load(&self, key: &str) -> Result<Option<String>, ModuleLoadError>;
+
+    /// Returns a canonical identity for an existing module key, if the provider
+    /// has one.
+    ///
+    /// Resolution still loads modules through [`Self::load`] with the original
+    /// key. The identity is only used to recognize two keys that denote the
+    /// same module (for example a symlink and its target). Providers that do
+    /// not implement this method keep exact-key behavior: `None` means the raw
+    /// normalized key is its own identity.
+    fn canonical_key(&self, _key: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A [`ModuleProvider`] backed by an in-memory map.
@@ -238,6 +250,83 @@ impl ModuleProvider for FileSystemModuleProvider {
             }),
         }
     }
+
+    fn canonical_key(&self, key: &str) -> Option<String> {
+        let root = self.root.canonicalize().ok()?;
+        let path = self.path_for(key)?.canonicalize().ok()?;
+        let relative = path.strip_prefix(&root).ok()?;
+
+        let mut parts = Vec::new();
+        for component in relative.components() {
+            let Component::Normal(part) = component else {
+                return None;
+            };
+            parts.push(part.to_str()?.to_owned());
+        }
+        if parts.is_empty() {
+            return None;
+        }
+
+        let mut identity = parts.join("/");
+        if is_case_insensitive(&path) {
+            identity = identity.to_lowercase();
+        }
+        Some(identity)
+    }
+}
+
+/// Returns whether the filesystem containing `path` treats case variants as
+/// the same file.
+///
+/// The check toggles the case of one letter in the file name and compares the
+/// two metadata identities. On a case-sensitive filesystem the alternate path
+/// either does not exist or denotes a distinct inode, so real case-distinct
+/// siblings are never merged.
+fn is_case_insensitive(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(alternate) = alternate_case(name) else {
+        return false;
+    };
+    same_file(path, &path.with_file_name(alternate))
+}
+
+fn alternate_case(name: &str) -> Option<String> {
+    let (index, character) = name
+        .char_indices()
+        .find(|(_, character)| character.is_ascii_alphabetic())?;
+    let replacement = if character.is_ascii_lowercase() {
+        character.to_ascii_uppercase()
+    } else {
+        character.to_ascii_lowercase()
+    };
+    let mut alternate = name.to_owned();
+    alternate.replace_range(index..index + 1, &replacement.to_string());
+    Some(alternate)
+}
+
+#[cfg(unix)]
+fn same_file(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let (Ok(left), Ok(right)) = (left.metadata(), right.metadata()) else {
+        return false;
+    };
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(windows)]
+fn same_file(left: &Path, right: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (left.canonicalize(), right.canonicalize()) else {
+        return false;
+    };
+    left == right
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_file(_left: &Path, _right: &Path) -> bool {
+    false
 }
 
 /// A parsed and analyzed module source.
@@ -839,11 +928,15 @@ impl<'a, P: ModuleProvider> ModuleResolver<'a, P> {
         let root_dependencies =
             module_dependencies(&mut root_block, &root_model, root_key, &base_directory)?;
 
+        let root_identity = state
+            .provider
+            .canonical_key(root_key)
+            .unwrap_or_else(|| root_key.to_owned());
         let root = state
             .graph
             .add_module(root_key.to_owned(), root_block, root_model)?;
-        state.by_key.insert(root_key.to_owned(), root);
-        state.visiting.push(root_key.to_owned());
+        state.by_key.insert(root_identity.clone(), root);
+        state.visiting.push(root_identity);
         state.visit_dependencies(root, root_dependencies)?;
         state.visiting.pop();
         state.order.push(root);
@@ -878,11 +971,15 @@ impl<P: ModuleProvider> ResolveState<'_, P> {
     ) -> Result<(), ResolveError> {
         let mut resolved = HashMap::new();
         for (path, normalized) in dependencies {
-            if self.visiting.iter().any(|visiting| visiting == &normalized) {
-                return Err(ResolveError::CyclicRequire { path: normalized });
+            let identity = self
+                .provider
+                .canonical_key(&normalized)
+                .unwrap_or_else(|| normalized.clone());
+            if self.visiting.iter().any(|visiting| visiting == &identity) {
+                return Err(ResolveError::CyclicRequire { path: identity });
             }
 
-            let target = if let Some(&target) = self.by_key.get(&normalized) {
+            let target = if let Some(&target) = self.by_key.get(&identity) {
                 target
             } else {
                 let source = match self.provider.load(&normalized) {
@@ -923,14 +1020,14 @@ impl<P: ModuleProvider> ResolveState<'_, P> {
                 let mut block = analyzed.block.clone();
                 let model = analyzed.model.clone();
 
-                let base_directory = parent_directory(&normalized);
+                let base_directory = parent_directory(&identity);
                 let child_dependencies =
-                    module_dependencies(&mut block, &model, &normalized, &base_directory)?;
+                    module_dependencies(&mut block, &model, &identity, &base_directory)?;
 
-                let target = self.graph.add_module(normalized.clone(), block, model)?;
-                self.by_key.insert(normalized.clone(), target);
+                let target = self.graph.add_module(identity.clone(), block, model)?;
+                self.by_key.insert(identity.clone(), target);
 
-                self.visiting.push(normalized.clone());
+                self.visiting.push(identity);
                 self.visit_dependencies(target, child_dependencies)?;
                 self.visiting.pop();
                 self.order.push(target);

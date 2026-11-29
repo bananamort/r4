@@ -917,6 +917,23 @@ return ok
 "#,
     ),
     (
+        "explicit type instantiation packs",
+        r#"
+local function identity(value)
+    return value
+end
+local g = identity<<(unknown, number)>>
+print(g(1))
+local obj = { method = function(self, value) return value end }
+print(obj:m<<(unknown, number)>>(2))
+local function variadic(...: number): ...number
+    return ...
+end
+print(variadic<<...number>>(3, 4))
+return "ok"
+"#,
+    ),
+    (
         "raising value in a dead table store",
         r#"
 local ok = pcall(function()

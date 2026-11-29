@@ -117,22 +117,41 @@ fn is_dead_store(
     model: &SemanticModel,
     evaluator: &Evaluator,
 ) -> bool {
-    let Statement::Assign(assignment) = statement else {
-        return false;
+    let (symbol, values_are_unobservable) = match statement {
+        Statement::Assign(assignment) => {
+            if assignment.variables_len() != 1 {
+                return false;
+            }
+
+            let Some(Variable::Identifier(identifier)) = assignment.iter_variables().next() else {
+                return false;
+            };
+
+            // Liveness resolved every identifier in the graph before this check runs.
+            let symbol = model
+                .resolve_identifier(identifier)
+                .expect("liveness resolved every identifier in the graph");
+            (
+                symbol,
+                assignment
+                    .iter_values()
+                    .all(|value| !crate::semantic::has_observable_effect(model, evaluator, value)),
+            )
+        }
+        Statement::Function(function) => {
+            let name = function.get_name();
+            if !name.get_field_names().is_empty() || name.get_method().is_some() {
+                return false;
+            }
+
+            let symbol = model
+                .resolve_identifier(name.get_name())
+                .expect("liveness resolved every identifier in the graph");
+            // Creating the closure does not execute its body.
+            (symbol, true)
+        }
+        _ => return false,
     };
-
-    if assignment.variables_len() != 1 {
-        return false;
-    }
-
-    let Some(Variable::Identifier(identifier)) = assignment.iter_variables().next() else {
-        return false;
-    };
-
-    // Liveness resolved every identifier in the graph before this check runs.
-    let symbol = model
-        .resolve_identifier(identifier)
-        .expect("liveness resolved every identifier in the graph");
 
     let symbol_info = model.symbol(symbol);
     if symbol_info.kind != SymbolKind::Local || !symbol_info.capturing_scopes.is_empty() {
@@ -147,9 +166,7 @@ fn is_dead_store(
         return false;
     }
 
-    assignment
-        .iter_values()
-        .all(|value| !crate::semantic::has_observable_effect(model, evaluator, value))
+    values_are_unobservable
 }
 
 struct DeadStoreRemover {
@@ -277,15 +294,53 @@ mod test {
     }
 
     #[test]
-    fn removes_a_dead_store_of_a_total_value() {
-        // A variable read cannot raise, so the overwritten store is removable.
-        let (mut block, model) =
-            analyze_with_tokens("local x\nlocal a = 1\nx = a\nx = 2\nreturn x");
+    fn removes_dead_bare_function_assignments() {
+        let (mut block, model) = analyze_with_tokens(
+            "local Unused\ndo function Unused(a) return a end end\nreturn 0",
+        );
 
         let removed = remove_dead_stores(&mut block, &model)
-            .expect("dead store removal must succeed with tokens");
+            .expect("dead function stores must be removable");
 
-        assert_eq!(removed, 1, "a variable read cannot raise");
-        parse(&generate(&block));
+        assert_eq!(removed, 1);
+        let output = generate(&block);
+        assert!(!output.contains("function Unused"), "unexpected: {output}");
+        parse(&output);
+    }
+
+    #[test]
+    fn keeps_bare_function_assignments_that_are_read() {
+        let (mut block, model) =
+            analyze_with_tokens("local Used\nfunction Used() return 1 end\nreturn Used()");
+
+        let removed = remove_dead_stores(&mut block, &model)
+            .expect("dead store removal must succeed");
+
+        assert_eq!(removed, 0);
+        assert!(generate(&block).contains("function Used"));
+    }
+
+    #[test]
+    fn keeps_bare_functions_captured_by_another_closure() {
+        let (mut block, model) = analyze_with_tokens(
+            "local value\nlocal function observe() return value end\n\
+             function value() return 1 end\nreturn observe",
+        );
+
+        let removed = remove_dead_stores(&mut block, &model)
+            .expect("dead store removal must succeed");
+
+        assert_eq!(removed, 0, "the closure can observe the function value");
+    }
+
+    #[test]
+    fn never_removes_global_function_declarations() {
+        let (mut block, model) = analyze_with_tokens("function global_name() end\nreturn 0");
+
+        let removed = remove_dead_stores(&mut block, &model)
+            .expect("dead store removal must succeed");
+
+        assert_eq!(removed, 0);
+        assert!(generate(&block).contains("function global_name"));
     }
 }

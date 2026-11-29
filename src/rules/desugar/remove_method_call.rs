@@ -60,7 +60,8 @@ impl NodeProcessor for Processor {
             let mut lowered_prefix: Prefix =
                 FieldExpression::new(new_prefix.clone(), method_name).into();
             if let Some(types) = method_types {
-                let mut instantiation = TypeInstantiationExpression::new(lowered_prefix, types);
+                let mut instantiation =
+                    TypeInstantiationExpression::from_type_parameters(lowered_prefix, types);
                 if let Some(tokens) = type_tokens {
                     instantiation.set_tokens(tokens);
                 }
@@ -117,4 +118,18 @@ mod test {
             "tokens were not preserved: {token_output}"
         );
     }
+    #[test]
+    fn preserves_pack_method_type_instantiation() {
+        let (mut block, model) = analyze("obj:m<<(unknown, number)>>(x)");
+
+        remove_method_call(&mut block, &model);
+
+        let output = generate(&block);
+        assert!(output.contains("obj.m<<("), "{output}");
+        assert!(output.contains("(obj, x)"), "{output}");
+        crate::Parser::default()
+            .parse(&output)
+            .unwrap_or_else(|error| panic!("lowered method call does not parse: {error}"));
+    }
+
 }

@@ -36,3 +36,94 @@ fn removes_dead_stores() {
             .unwrap_or_else(|error| panic!("`{code}`: {error}"));
     }
 }
+
+#[test]
+fn fixed_point_canonicalization_removes_typescript_to_lua_helpers() {
+    use r4::generator::{LuaGenerator, ReadableLuaGenerator};
+    use r4::rules::canonicalize::{
+        remove_dead_table_stores, remove_empty_do, remove_unused_variables,
+    };
+    use r4::semantic::SemanticAnalyzer;
+
+    fn render(block: &r4::nodes::Block) -> String {
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(block);
+        generator.into_string()
+    }
+
+    let mut block = Parser::default()
+        .parse(
+            r#"
+            local Unused
+
+            do
+                local function helper(x)
+                    return x + 1
+                end
+                function Unused(a)
+                    return helper(a)
+                end
+            end
+
+            local function Unused2(a)
+                return a * 2
+            end
+
+            print("hi")
+            "#,
+        )
+        .expect("the TypeScriptToLua pattern parses");
+
+    for _ in 0..4 {
+        let model = SemanticAnalyzer::new().analyze(&block).expect("analysis");
+        let removed_functions = remove_dead_stores(&mut block, &model)
+            .expect("dead function stores must be removable");
+        remove_empty_do(&mut block, &model);
+
+        let model = SemanticAnalyzer::new().analyze(&block).expect("analysis");
+        let removed_variables = remove_unused_variables(&mut block, &model)
+            .expect("unused variables must be removable");
+        remove_empty_do(&mut block, &model);
+
+        if removed_functions == 0 && removed_variables == 0 {
+            break;
+        }
+    }
+
+    let output = render(&block);
+    assert!(!output.contains("Unused"), "unexpected: {output}");
+    assert!(!output.contains("helper"), "unexpected: {output}");
+    assert!(!output.contains("Unused2"), "unexpected: {output}");
+    assert!(!output.contains("do"), "the empty do block must be removed: {output}");
+    assert!(output.contains("print(\"hi\")"), "unexpected: {output}");
+    Parser::default()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("fixed-point output does not parse: {error}"));
+
+    let (mut block, model) = Parser::default()
+        .parse_analyzed("local a = true\nfunction a() end\nreturn 0")
+        .expect("the sequential function write parses");
+    assert_eq!(
+        remove_dead_stores(&mut block, &model).expect("dead function removal"),
+        1
+    );
+    let model = SemanticAnalyzer::new().analyze(&block).expect("analysis");
+    assert_eq!(
+        remove_unused_variables(&mut block, &model).expect("unused local removal"),
+        1
+    );
+    let output = render(&block);
+    assert_eq!(output.trim(), "return 0");
+
+    let (mut block, model) = Parser::default()
+        .parse_analyzed("local a = {}\nfunction a.foo() end\nfunction a:bar() end\nreturn 0")
+        .expect("dead table functions parse");
+    assert_eq!(remove_dead_table_stores(&mut block, &model), 2);
+    let model = SemanticAnalyzer::new().analyze(&block).expect("analysis");
+    assert_eq!(
+        remove_unused_variables(&mut block, &model).expect("unused table removal"),
+        1
+    );
+    let output = render(&block);
+    assert_eq!(output.trim(), "return 0");
+}

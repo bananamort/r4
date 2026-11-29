@@ -891,8 +891,8 @@ impl MutableChildren for TypeCastExpression {
 impl ReadOnlyChildren for TypeInstantiationExpression {
     fn for_each_child(&self, visitor: &mut impl ChildVisitor) {
         visitor.prefix(self.get_prefix());
-        for r#type in self.iter_types() {
-            visitor.r#type(r#type);
+        for parameter in self.iter_types() {
+            parameter.for_each_child(visitor);
         }
     }
 }
@@ -900,8 +900,8 @@ impl ReadOnlyChildren for TypeInstantiationExpression {
 impl MutableChildren for TypeInstantiationExpression {
     fn for_each_child_mut(&mut self, visitor: &mut impl ChildVisitorMut) {
         visitor.prefix(self.mutate_prefix());
-        for r#type in self.iter_mut_types() {
-            visitor.r#type(r#type);
+        for parameter in self.iter_mut_types() {
+            parameter.for_each_child_mut(visitor);
         }
     }
 }
@@ -912,8 +912,8 @@ impl ReadOnlyChildren for FunctionCall {
         if let Some(method) = self.get_method() {
             visitor.identifier(method);
         }
-        for r#type in self.get_method_type_instantiation() {
-            visitor.r#type(r#type);
+        for parameter in self.get_method_type_instantiation() {
+            parameter.for_each_child(visitor);
         }
         visitor.arguments(self.get_arguments());
     }
@@ -925,8 +925,8 @@ impl MutableChildren for FunctionCall {
         if let Some(method) = self.mutate_method() {
             visitor.identifier(method);
         }
-        for r#type in self.iter_mut_method_type_instantiation() {
-            visitor.r#type(r#type);
+        for parameter in self.iter_mut_method_type_instantiation() {
+            parameter.for_each_child_mut(visitor);
         }
         visitor.arguments(self.mutate_arguments());
     }

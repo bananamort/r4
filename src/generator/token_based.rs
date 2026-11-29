@@ -275,10 +275,10 @@ impl<'a> TokenBasedLuaGenerator<'a> {
                 self.write_token(&type_tokens.first_opening_list);
                 self.write_token(&type_tokens.second_opening_list);
 
-                let types: Vec<&Type> = call.get_method_type_instantiation().collect();
+                let types: Vec<&TypeParameter> = call.get_method_type_instantiation().collect();
                 let last_index = types.len().saturating_sub(1);
-                for (i, r#type) in types.iter().enumerate() {
-                    self.write_type(r#type);
+                for (i, parameter) in types.iter().enumerate() {
+                    self.write_type_parameter(parameter);
                     if i < last_index {
                         if let Some(comma) = type_tokens.commas.get(i) {
                             self.write_token(comma);
@@ -292,10 +292,10 @@ impl<'a> TokenBasedLuaGenerator<'a> {
                 self.write_token(&type_tokens.second_closing_list);
             } else if call.has_method_type_instantiation() {
                 self.write_symbol("<<");
-                let types: Vec<&Type> = call.get_method_type_instantiation().collect();
+                let types: Vec<&TypeParameter> = call.get_method_type_instantiation().collect();
                 let last_index = types.len().saturating_sub(1);
-                for (i, r#type) in types.iter().enumerate() {
-                    self.write_type(r#type);
+                for (i, parameter) in types.iter().enumerate() {
+                    self.write_type_parameter(parameter);
                     if i < last_index {
                         self.write_symbol(",");
                     }
@@ -342,8 +342,8 @@ impl<'a> TokenBasedLuaGenerator<'a> {
 
         let last_index = type_instantiation.types_len().saturating_sub(1);
 
-        for (i, r#type) in type_instantiation.iter_types().enumerate() {
-            self.write_type(r#type);
+        for (i, parameter) in type_instantiation.iter_types().enumerate() {
+            self.write_type_parameter(parameter);
             if i < last_index {
                 if let Some(comma) = tokens.commas.get(i) {
                     self.write_token(comma);

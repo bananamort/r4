@@ -209,3 +209,84 @@ fn complex_expressions_and_function_types_generate_valid_output() {
             .unwrap_or_else(|error| panic!("dense `{code}` does not parse: {error}"));
     }
 }
+
+const TYPE_INSTANTIATION_PACK_FORMS: &[&str] = &[
+    "task.spawn<<(unknown, number)>>(error, \"message\", 0)",
+    "f<<()>>()",
+    "f<<...number>>()",
+    "f<<T...>>()",
+    "obj:m<<(unknown, number)>>(x)",
+    "local g = f<<(unknown, number)>>",
+];
+
+#[test]
+fn explicit_type_instantiation_packs_round_trip_and_lower() {
+    use r4::nodes::Block;
+    use r4::rules::desugar;
+    use r4::rules::desugar_to_lua51;
+
+    fn lower(block: &Block) -> String {
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(block);
+        generator.into_string()
+    }
+
+    for code in TYPE_INSTANTIATION_PACK_FORMS {
+        let block = Parser::default()
+            .luau()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("failed to parse `{code}`: {error}"));
+
+        for output in [readable(&block), dense(&block)] {
+            assert!(
+                output.contains("<<"),
+                "`{code}` lost its instantiation: {output}"
+            );
+            Parser::default()
+                .luau()
+                .parse(&output)
+                .unwrap_or_else(|error| panic!("generated `{code}` does not parse: {error}"));
+        }
+
+        let token_block = Parser::default()
+            .luau()
+            .preserve_tokens()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("failed to retain tokens for `{code}`: {error}"));
+        let mut tokens = TokenBasedLuaGenerator::new(code);
+        tokens.write_block(&token_block);
+        let token_output = tokens.into_string();
+        assert!(token_output.contains("<<"), "{token_output}");
+        Parser::default()
+            .luau()
+            .parse(&token_output)
+            .unwrap_or_else(|error| panic!("token output for `{code}` does not parse: {error}"));
+
+        let (mut typed, model) = Parser::default()
+            .luau()
+            .parse_analyzed(code)
+            .unwrap_or_else(|error| panic!("failed to analyze `{code}`: {error}"));
+        desugar::remove_types(&mut typed, &model);
+        let typed_output = lower(&typed);
+        assert!(
+            !typed_output.contains("<<"),
+            "remove_types left an instantiation in `{code}`: {typed_output}"
+        );
+
+        let mut lowered = Parser::default()
+            .luau()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("failed to reparse `{code}`: {error}"));
+        desugar_to_lua51(&mut lowered)
+            .unwrap_or_else(|error| panic!("failed to lower `{code}`: {error}"));
+        let lowered_output = lower(&lowered);
+        assert!(
+            !lowered_output.contains("<<"),
+            "desugar_to_lua51 left an instantiation in `{code}`: {lowered_output}"
+        );
+        Parser::default()
+            .lua51()
+            .parse(&lowered_output)
+            .unwrap_or_else(|error| panic!("lowered `{code}` is not Lua 5.1: {error}"));
+    }
+}

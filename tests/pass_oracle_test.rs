@@ -64,6 +64,8 @@ const COMMON_PROGRAMS: &[&str] = &[
     "local function keep(n) return n < 2 end\nlocal n = 0\nwhile keep(n) do n = n + 1 end\nrepeat n = n - 1 until keep(n) or n <= 0\nreturn n",
     "local integer = 1\nlocal float_value = 1.0\nreturn integer + 1, float_value + 1",
     "local t = {}\nt.dead = 1\nreturn 0",
+    "local unused\ndo local function helper(x) return x + 1 end\nfunction unused(a) return helper(a) end end\nreturn 0",
+    "local t = {}\nfunction t.dead() end\nfunction t:dead_method() end\nreturn 0",
     "assert(true)\nreturn math.sqrt(4)",
 ];
 
