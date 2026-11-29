@@ -189,11 +189,43 @@ fn shift_is_expression(tokens: &[&Token], angle: usize, close: usize) -> bool {
 /// only allowed where Lua permits them (call arguments, not a type argument
 /// list, where `:` introduces a table field).
 fn is_lua_expression(tokens: &[&Token], method_calls: bool) -> bool {
-    !tokens.is_empty()
-        && !has_top_level_comma(tokens)
-        && tokens
-            .iter()
-            .all(|token| is_expression_token(token, method_calls))
+    if tokens.is_empty() || has_top_level_comma(tokens) {
+        return false;
+    }
+
+    // A bare `()` is not a Lua expression. It is only valid as the argument
+    // list of a call, so `f<<()>>(1)` cannot be a shift expression while
+    // `a << b >> (g())` still can.
+    for (index, token) in tokens.iter().enumerate() {
+        if is_symbol(token, Symbol::LeftParen)
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| is_symbol(next, Symbol::RightParen))
+            && !empty_parentheses_follow_call_prefix(tokens, index)
+        {
+            return false;
+        }
+    }
+
+    tokens
+        .iter()
+        .all(|token| is_expression_token(token, method_calls))
+}
+
+fn empty_parentheses_follow_call_prefix(tokens: &[&Token], index: usize) -> bool {
+    let Some(previous) = index.checked_sub(1).and_then(|index| tokens.get(index)) else {
+        return false;
+    };
+    match previous.token_type() {
+        TokenType::Identifier { .. }
+        | TokenType::StringLiteral { .. }
+        | TokenType::InterpolatedString { .. } => true,
+        TokenType::Symbol { symbol } => matches!(
+            symbol,
+            Symbol::RightParen | Symbol::RightBracket | Symbol::RightBrace
+        ),
+        _ => false,
+    }
 }
 
 /// Returns whether a token can appear inside a Lua expression.

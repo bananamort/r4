@@ -90,6 +90,18 @@ pub trait ModuleProvider {
     fn canonical_key(&self, _key: &str) -> Option<String> {
         None
     }
+
+    /// Returns the logical module key for an existing module, if the provider
+    /// can derive one.
+    ///
+    /// This is the path used for Rojo-style `script.*` resolution and for the
+    /// key recorded in a [`MultiModuleModel`]. It deliberately excludes the
+    /// physical file extension and a folder module's `<folder>.<ext>` file
+    /// name. Providers that do not implement this method use their canonical
+    /// key (which is the raw normalized key by default).
+    fn module_key(&self, _key: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A [`ModuleProvider`] backed by an in-memory map.
@@ -252,44 +264,103 @@ impl ModuleProvider for FileSystemModuleProvider {
     }
 
     fn canonical_key(&self, key: &str) -> Option<String> {
-        let root = self.root.canonicalize().ok()?;
-        let path = self.path_for(key)?.canonicalize().ok()?;
-        let relative = path.strip_prefix(&root).ok()?;
-
-        let mut parts = Vec::new();
-        for component in relative.components() {
-            let Component::Normal(part) = component else {
-                return None;
-            };
-            parts.push(part.to_str()?.to_owned());
-        }
+        let (root, path, relative) = self.canonical_paths(key)?;
+        let parts = path_parts(&relative)?;
         if parts.is_empty() {
             return None;
         }
 
         let mut identity = parts.join("/");
-        if is_case_insensitive(&path) {
+        if is_case_insensitive(&path, &root) {
             identity = identity.to_lowercase();
         }
         Some(identity)
     }
+
+    fn module_key(&self, key: &str) -> Option<String> {
+        let (root, path, relative) = self.canonical_paths(key)?;
+        let mut parts = path_parts(&relative)?;
+        let file_name = parts.pop()?;
+
+        if self.is_folder_module(key, &path) {
+            if parts.is_empty() {
+                return None;
+            }
+        } else {
+            let stem = Path::new(&file_name).file_stem()?.to_str()?.to_owned();
+            parts.push(stem);
+        }
+
+        let mut logical = parts.join("/");
+        if is_case_insensitive(&path, &root) {
+            logical = logical.to_lowercase();
+        }
+        Some(logical)
+    }
+}
+
+impl FileSystemModuleProvider {
+    fn canonical_paths(&self, key: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let root = self.root.canonicalize().ok()?;
+        let path = self.path_for(key)?.canonicalize().ok()?;
+        let relative = path.strip_prefix(&root).ok()?.to_path_buf();
+        Some((root, path, relative))
+    }
+
+    fn is_folder_module(&self, key: &str, path: &Path) -> bool {
+        let Some(base) = self.safe_join(key) else {
+            return false;
+        };
+        self.module_folders.iter().any(|folder| {
+            self.extensions.iter().any(|extension| {
+                let candidate = base.join(folder).with_extension(extension);
+                candidate.is_file() && same_file(&candidate, path)
+            })
+        })
+    }
+}
+
+fn path_parts(path: &Path) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        let Component::Normal(part) = component else {
+            return None;
+        };
+        parts.push(part.to_str()?.to_owned());
+    }
+    Some(parts)
 }
 
 /// Returns whether the filesystem containing `path` treats case variants as
 /// the same file.
 ///
-/// The check toggles the case of one letter in the file name and compares the
-/// two metadata identities. On a case-sensitive filesystem the alternate path
-/// either does not exist or denotes a distinct inode, so real case-distinct
-/// siblings are never merged.
-fn is_case_insensitive(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(alternate) = alternate_case(name) else {
-        return false;
-    };
-    same_file(path, &path.with_file_name(alternate))
+/// The check toggles one ASCII letter at a time, walking from the file towards
+/// `root` when the file name has no letters (for example an extensionless
+/// `Sub/123` module). On a case-sensitive filesystem the alternate path either
+/// does not exist or denotes a distinct inode, so real case-distinct siblings
+/// are never merged.
+fn is_case_insensitive(path: &Path, root: &Path) -> bool {
+    let mut candidate = path;
+    loop {
+        if let Some(name) = candidate.file_name().and_then(|name| name.to_str()) {
+            if let Some(alternate) = alternate_case(name) {
+                if same_file(candidate, &candidate.with_file_name(alternate)) {
+                    return true;
+                }
+            }
+        }
+
+        if candidate == root {
+            return false;
+        }
+        let Some(parent) = candidate.parent() else {
+            return false;
+        };
+        if !parent.starts_with(root) {
+            return false;
+        }
+        candidate = parent;
+    }
 }
 
 fn alternate_case(name: &str) -> Option<String> {
@@ -982,6 +1053,10 @@ impl<P: ModuleProvider> ResolveState<'_, P> {
             let target = if let Some(&target) = self.by_key.get(&identity) {
                 target
             } else {
+                let logical = self
+                    .provider
+                    .module_key(&normalized)
+                    .unwrap_or_else(|| identity.clone());
                 let source = match self.provider.load(&normalized) {
                     Ok(Some(source)) => source,
                     Ok(None) => {
@@ -1020,11 +1095,11 @@ impl<P: ModuleProvider> ResolveState<'_, P> {
                 let mut block = analyzed.block.clone();
                 let model = analyzed.model.clone();
 
-                let base_directory = parent_directory(&identity);
+                let base_directory = parent_directory(&logical);
                 let child_dependencies =
-                    module_dependencies(&mut block, &model, &identity, &base_directory)?;
+                    module_dependencies(&mut block, &model, &logical, &base_directory)?;
 
-                let target = self.graph.add_module(identity.clone(), block, model)?;
+                let target = self.graph.add_module(logical, block, model)?;
                 self.by_key.insert(identity.clone(), target);
 
                 self.visiting.push(identity);
