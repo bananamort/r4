@@ -157,7 +157,9 @@ pub(super) fn rename_would_conflict(
         let symbol_capture_needed = symbol_info.is_captured()
             && target_is_later
             && context.declaration_site(model, target, true).is_some();
-        let target_capture_needed = target_info.is_captured() && target_is_earlier;
+        let target_capture_needed = target_info.is_captured()
+            && target_is_earlier
+            && context.declaration_site(model, symbol, true).is_some();
         if !symbol_capture_needed && !target_capture_needed {
             continue;
         }
@@ -183,10 +185,7 @@ pub(super) fn rename_would_conflict(
             }
         }
         if target_capture_needed {
-            let Some(symbol_site) = context.declaration_site(model, symbol, true) else {
-                continue;
-            };
-            match context.captured_target_conflict(model, facts, target, symbol_site, declaring) {
+            match context.captured_conflict(model, facts, target, symbol) {
                 Some(true) => return true,
                 Some(false) => {}
                 None => return lexical_conflict(model, symbol, new_name),
@@ -726,30 +725,6 @@ impl FunctionContext<'_> {
             }
         }
 
-        Some(false)
-    }
-
-    fn captured_target_conflict(
-        &self,
-        model: &SemanticModel,
-        facts: &ClosureFacts,
-        target: SymbolId,
-        symbol_site: DeclarationSite,
-        shadow_scope: ScopeId,
-    ) -> Option<bool> {
-        for scope in &model.symbol(target).capturing_scopes {
-            let capturing = facts.closure_by_scope(*scope)?;
-            let root = facts.root(capturing)?;
-            let record = facts.record(root)?;
-            let creation_scope = self.metadata.scope_of(record.creation)?;
-            if !scope_is_within(creation_scope, shadow_scope, model) {
-                continue;
-            }
-            let creation = self.metadata.point_of(self.cfg, record.creation)?;
-            if self.reachable_after(symbol_site, creation) {
-                return Some(true);
-            }
-        }
         Some(false)
     }
 

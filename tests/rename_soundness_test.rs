@@ -463,14 +463,15 @@ fn cfg_construction_failure_uses_the_conservative_check() {
 
 #[test]
 fn escaping_captured_symbols_still_conflict() {
-    let (mut block, model) = analyze(CAPTURED);
-    let a = local_symbol(&model, "a");
-
-    // `read` escapes and can run after `b` is declared, so the closure proof
-    // cannot bound its lifetime even though its direct read is before `b`.
-    let error = rename_symbol(&mut block, &model, a, "b")
-        .expect_err("an escaping capture keeps the conservative conflict");
-    assert_eq!(error.code(), "rename/conflict");
+    // `read` escapes on both sides of the shadow point, so neither direction
+    // can bound its lifetime even though its direct read is before `b`.
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(CAPTURED);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("an escaping capture keeps the conservative conflict");
+        assert_eq!(error.code(), "rename/conflict", "{from} -> {to}");
+    }
 }
 
 #[test]
@@ -672,11 +673,21 @@ fn escaping_or_late_closure_uses_still_conflict() {
             "a",
             "b",
         ),
+        (
+            "local a = 1\nlocal t = { read = function() return a end }\nlocal b = 2\nreturn t, b",
+            "b",
+            "a",
+        ),
         // Passing the closure as an argument hands it to unknown code.
         (
             "local a = 1\nconsume(function() return a end)\nlocal b = 2\nreturn b",
             "a",
             "b",
+        ),
+        (
+            "local a = 1\nconsume(function() return a end)\nlocal b = 2\nreturn b",
+            "b",
+            "a",
         ),
         // A confined invocation after the shadowing declaration is still a
         // post-shadow use of the earlier binding.
@@ -684,6 +695,11 @@ fn escaping_or_late_closure_uses_still_conflict() {
             "local a = 1\nlocal function helper() return a end\nlocal b = 2\nhelper()\nreturn b",
             "a",
             "b",
+        ),
+        (
+            "local a = 1\nlocal function helper() return a end\nlocal b = 2\nhelper()\nreturn b",
+            "b",
+            "a",
         ),
     ] {
         let (mut block, model) = analyze(code);
@@ -847,46 +863,52 @@ fn closure_proofs_walk_all_statement_forms() {
 
 #[test]
 fn nested_escaping_closures_conflict() {
-    let code = "local a = 1\nlocal leaked = (function() return function() return a end end)()\nlocal b = 2\nreturn leaked, b";
-    let (mut block, model) = analyze(code);
-    let a = local_symbol(&model, "a");
-    let error = rename_symbol(&mut block, &model, a, "b")
-        .expect_err("an escaping nested closure must reject the rename");
-    assert_eq!(error.code(), "rename/conflict");
-
-    let code = "local a = 1\nlocal b = 2\nlocal holder = { read = function() return a end }\nreturn holder, b";
-    let (mut block, model) = analyze(code);
-    let a = local_symbol(&model, "a");
-    let error = rename_symbol(&mut block, &model, a, "b")
-        .expect_err("a closure created inside the shadowing statement region must conflict");
-    assert_eq!(error.code(), "rename/conflict");
+    for code in [
+        "local a = 1\nlocal leaked = (function() return function() return a end end)()\nlocal b = 2\nreturn leaked, b",
+        "local a = 1\nlocal b = 2\nlocal holder = { read = function() return a end }\nreturn holder, b",
+    ] {
+        for (from, to) in [("a", "b"), ("b", "a")] {
+            let (mut block, model) = analyze(code);
+            let symbol = local_symbol(&model, from);
+            let error = rename_symbol(&mut block, &model, symbol, to)
+                .expect_err("an escaping nested closure must reject the rename");
+            assert_eq!(error.code(), "rename/conflict", "{from} -> {to}");
+        }
+    }
 }
 
 #[test]
 fn a_closure_inside_the_later_declaration_conflicts() {
-    let code = "local a = 1\nlocal b = function() return a end\nreturn b";
-    let (mut block, model) = analyze(code);
-    let a = local_symbol(&model, "a");
-    let error = rename_symbol(&mut block, &model, a, "b")
-        .expect_err("the closure is created inside the shadowing declaration statement");
-    assert_eq!(error.code(), "rename/conflict");
+    let code = "local a = 1\nlocal b = function() return a end\nreturn b()";
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("the closure is created inside the shadowing declaration statement");
+        assert_eq!(error.code(), "rename/conflict", "{from} -> {to}");
+    }
 }
 
 #[test]
 fn confined_calls_in_conditions_are_ordered_by_the_cfg() {
     let code = "local a = 1\nlocal function helper() return a end\nif helper() then print(a) end\nwhile helper() do break end\nlocal b = 2\nreturn b";
-    let (mut block, model) = analyze(code);
-    let a = local_symbol(&model, "a");
-    rename_symbol(&mut block, &model, a, "b")
-        .expect("condition calls before the shadow point are safe");
-    assert_renamed_code_reanalyzes(&block);
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("condition calls before the shadow point are safe ({from} -> {to}): {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
 
     let code = "local a = 1\nlocal function helper() return a end\nlocal b = 2\nif helper() then print(b) end\nreturn b";
-    let (mut block, model) = analyze(code);
-    let a = local_symbol(&model, "a");
-    let error = rename_symbol(&mut block, &model, a, "b")
-        .expect_err("a condition call after the shadow point must conflict");
-    assert_eq!(error.code(), "rename/conflict");
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("a condition call after the shadow point must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{from} -> {to}");
+    }
 }
 
 #[test]
@@ -912,5 +934,17 @@ fn escaping_captures_outside_the_shadow_scope_do_not_block() {
             panic!("a capture outside the target scope is unrelated ({from} -> {to}): {error}")
         });
         assert_renamed_code_reanalyzes(&block);
+    }
+}
+
+#[test]
+fn captured_outer_reads_inside_later_inner_scope_conflict() {
+    let code = "local a = 1\nlocal function read() return a end\ndo\n    local b = 2\n    read()\n    print(b)\nend";
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("a captured outer read after the inner declaration must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{from} -> {to}");
     }
 }
