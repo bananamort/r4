@@ -302,9 +302,8 @@ fn write_count_conflicts_remain_conservative() {
     for (from, to) in [("a", "b"), ("b", "a")] {
         let (mut block, model) = analyze(pre_shadow);
         let symbol = local_symbol(&model, from);
-        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
-            panic!("`{from} -> {to}` is before the shadow point: {error}")
-        });
+        rename_symbol(&mut block, &model, symbol, to)
+            .unwrap_or_else(|error| panic!("`{from} -> {to}` is before the shadow point: {error}"));
         assert_renamed_code_reanalyzes(&block);
     }
 
@@ -543,9 +542,8 @@ fn parameters_use_cfg_liveness_and_reachable_writes() {
         assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
     }
 
-    let (mut block, model) = analyze_luau(
-        "local function f(a: number) local b: number = a + 1 return b end return f",
-    );
+    let (mut block, model) =
+        analyze_luau("local function f(a: number) local b: number = a + 1 return b end return f");
     let a = kind_symbol(&model, "a", SymbolKind::Parameter);
     rename_symbol(&mut block, &model, a, "b").expect("typed parameters use the same proof");
     assert_luau_renamed_code_reanalyzes(&block);
@@ -623,13 +621,15 @@ fn iteration_variables_use_cfg_liveness_and_reachable_writes() {
     let (mut block, model) =
         analyze_luau("for i: number = 1, 10 do local b: number = i + 1 return b end");
     let i = kind_symbol(&model, "i", SymbolKind::Iteration);
-    rename_symbol(&mut block, &model, i, "b").expect("typed iteration variables use the same proof");
+    rename_symbol(&mut block, &model, i, "b")
+        .expect("typed iteration variables use the same proof");
     assert_luau_renamed_code_reanalyzes(&block);
 }
 
 #[test]
 fn a_later_captured_binding_does_not_extend_an_earlier_lifetime() {
-    let code = "local a = 1\nprint(a)\nlocal b = 2\nlocal function read() return b end\nreturn read, b";
+    let code =
+        "local a = 1\nprint(a)\nlocal b = 2\nlocal function read() return b end\nreturn read, b";
     let (mut block, model) = analyze(code);
     let a = local_symbol(&model, "a");
     rename_symbol(&mut block, &model, a, "b")
@@ -640,10 +640,7 @@ fn a_later_captured_binding_does_not_extend_an_earlier_lifetime() {
 #[test]
 fn captures_in_an_unrelated_sibling_block_do_not_block() {
     let code = "local a = 1\ndo\n    local function read() return a end\n    read()\nend\ndo\n    local b = 2\n    print(b)\nend\nreturn a";
-    for (from, to, kind) in [
-        ("a", "b", SymbolKind::Local),
-        ("b", "a", SymbolKind::Local),
-    ] {
+    for (from, to, kind) in [("a", "b", SymbolKind::Local), ("b", "a", SymbolKind::Local)] {
         let (mut block, model) = analyze(code);
         let symbol = kind_symbol(&model, from, kind);
         rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
@@ -656,10 +653,7 @@ fn captures_in_an_unrelated_sibling_block_do_not_block() {
 #[test]
 fn confined_helper_closures_and_immediate_iifes_are_allowed() {
     let code = "local a = 1\nlocal function helper() return a end\nlocal h2 = helper\nlocal before = (function() return a end)()\nlocal result = h2()\nlocal b = 2\nreturn before, result, b";
-    for (from, to, kind) in [
-        ("a", "b", SymbolKind::Local),
-        ("b", "a", SymbolKind::Local),
-    ] {
+    for (from, to, kind) in [("a", "b", SymbolKind::Local), ("b", "a", SymbolKind::Local)] {
         let (mut block, model) = analyze(code);
         let symbol = kind_symbol(&model, from, kind);
         rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
@@ -673,7 +667,11 @@ fn confined_helper_closures_and_immediate_iifes_are_allowed() {
 fn escaping_or_late_closure_uses_still_conflict() {
     for (code, from, to) in [
         // A table-stored closure can run through an unknown target.
-        ("local a = 1\nlocal t = { read = function() return a end }\nlocal b = 2\nreturn t, b", "a", "b"),
+        (
+            "local a = 1\nlocal t = { read = function() return a end }\nlocal b = 2\nreturn t, b",
+            "a",
+            "b",
+        ),
         // Passing the closure as an argument hands it to unknown code.
         (
             "local a = 1\nconsume(function() return a end)\nlocal b = 2\nreturn b",
@@ -682,7 +680,11 @@ fn escaping_or_late_closure_uses_still_conflict() {
         ),
         // A confined invocation after the shadowing declaration is still a
         // post-shadow use of the earlier binding.
-        ("local a = 1\nlocal function helper() return a end\nlocal b = 2\nhelper()\nreturn b", "a", "b"),
+        (
+            "local a = 1\nlocal function helper() return a end\nlocal b = 2\nhelper()\nreturn b",
+            "a",
+            "b",
+        ),
     ] {
         let (mut block, model) = analyze(code);
         let symbol = local_symbol(&model, from);
@@ -706,16 +708,8 @@ fn escaping_or_late_closure_uses_still_conflict() {
 #[test]
 fn ancestor_and_descendant_uses_are_ordered_by_the_cfg() {
     for (code, from, to) in [
-        (
-            "local b = 10\ndo local a = b; print(a) end",
-            "a",
-            "b",
-        ),
-        (
-            "local b = 10\ndo local a = b; print(a) end",
-            "b",
-            "a",
-        ),
+        ("local b = 10\ndo local a = b; print(a) end", "a", "b"),
+        ("local b = 10\ndo local a = b; print(a) end", "b", "a"),
         (
             "local a = 1\ndo print(a); local b = 2; print(b) end",
             "a",
@@ -756,16 +750,8 @@ fn ancestor_and_descendant_uses_are_ordered_by_the_cfg() {
     }
 
     for (code, from, to) in [
-        (
-            "local a = 1\ndo local b = 2; print(a) end",
-            "a",
-            "b",
-        ),
-        (
-            "local a = 1\ndo local b = 2; print(a) end",
-            "b",
-            "a",
-        ),
+        ("local a = 1\ndo local b = 2; print(a) end", "a", "b"),
+        ("local a = 1\ndo local b = 2; print(a) end", "b", "a"),
         (
             "local a = 1\nif condition then local b = 2; print(a) end\nreturn 0",
             "a",
@@ -805,8 +791,16 @@ fn ancestor_and_descendant_uses_are_ordered_by_the_cfg() {
 #[test]
 fn custom_globals_only_conflict_where_the_shadow_is_visible() {
     for (code, from, to) in [
-        ("do local a = 1; print(a) end\ncustomGlobal()", "a", "customGlobal"),
-        ("customGlobal()\ndo local a = 1; print(a) end", "a", "customGlobal"),
+        (
+            "do local a = 1; print(a) end\ncustomGlobal()",
+            "a",
+            "customGlobal",
+        ),
+        (
+            "customGlobal()\ndo local a = 1; print(a) end",
+            "a",
+            "customGlobal",
+        ),
     ] {
         let (mut block, model) = analyze(code);
         let symbol = local_symbol(&model, from);
@@ -839,4 +833,14 @@ fn custom_globals_only_conflict_where_the_shadow_is_visible() {
             .expect_err("host globals stay blocked even when unreferenced");
         assert_eq!(error.code(), "rename/conflict");
     }
+}
+
+#[test]
+fn closure_proofs_walk_all_statement_forms() {
+    let code = "local a = 1\nlocal function helper()\n    local function nested() return 1 end\n    nested()\n    if (function() return a end)() then\n        local x = a\n        x = a\n        x = x + a\n    elseif a then\n        print(a)\n    else\n        print(a)\n    end\n    for i = (function() return 1 end)(), 2, 1 do\n        print(i + a)\n    end\n    for k, v in pairs({ a }) do\n        print(k, v)\n    end\n    while (function() return a end)() do\n        break\n    end\n    repeat\n        print(a)\n    until true\n    return a\nend\nlocal alias\nalias = helper\nlocal result = alias()\nlocal parenthesized = (helper)()\nhelper{}\nobj.field = a\nobj[a] = a\nlocal table_value = { nested = a }\nlocal b = 2\nreturn result, parenthesized, b, table_value";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "b")
+        .expect("confined helper invocations before the shadow point are safe");
+    assert_renamed_code_reanalyzes(&block);
 }

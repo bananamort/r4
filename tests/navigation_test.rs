@@ -15,9 +15,7 @@ fn analyzed_index(code: &str) -> (SyntaxIndex, r4::nodes::Block) {
     (index, block)
 }
 
-fn analyzed_index_with_model(
-    code: &str,
-) -> (SyntaxIndex, r4::nodes::Block, SemanticModel) {
+fn analyzed_index_with_model(code: &str) -> (SyntaxIndex, r4::nodes::Block, SemanticModel) {
     analyzed_index_in_dialect(code, false)
 }
 
@@ -50,7 +48,10 @@ fn bound_symbol(index: &SyntaxIndex, offset: usize) -> (SymbolId, r4::nodes::Bin
 
 fn assert_unique_identifiers(index: &SyntaxIndex) {
     let mut seen = HashSet::new();
-    for entry in index.iter().filter(|entry| entry.kind == NodeKind::Identifier) {
+    for entry in index
+        .iter()
+        .filter(|entry| entry.kind == NodeKind::Identifier)
+    {
         assert!(
             seen.insert((entry.span.start, entry.span.end, entry.binding)),
             "duplicate identifier entry at {:?}",

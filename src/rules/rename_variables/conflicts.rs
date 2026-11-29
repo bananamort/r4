@@ -16,8 +16,7 @@ use crate::cfg::{
 };
 use crate::nodes::{
     Block, ChildVisitor, Expression, FunctionCall, FunctionExpression, FunctionStatement,
-    Identifier, LastStatement, Prefix, ReadOnlyChildren, Statement, Variable,
-    VariableAssignment,
+    Identifier, LastStatement, Prefix, ReadOnlyChildren, Statement, Variable, VariableAssignment,
 };
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::semantic::{ScopeId, SemanticModel, SymbolId, SymbolKind};
@@ -187,13 +186,7 @@ pub(super) fn rename_would_conflict(
             let Some(symbol_site) = context.declaration_site(model, symbol, true) else {
                 continue;
             };
-            match context.captured_target_conflict(
-                model,
-                facts,
-                target,
-                symbol_site,
-                declaring,
-            ) {
+            match context.captured_target_conflict(model, facts, target, symbol_site, declaring) {
                 Some(true) => return true,
                 Some(false) => {}
                 None => return lexical_conflict(model, symbol, new_name),
@@ -355,8 +348,7 @@ impl FunctionContext<'_> {
                     if reachable_only && !self.reachability.is_reachable(block) {
                         continue;
                     }
-                    let Terminator::ForLoop { defines, body, .. } =
-                        self.cfg.terminator(block)
+                    let Terminator::ForLoop { defines, body, .. } = self.cfg.terminator(block)
                     else {
                         continue;
                     };
@@ -447,10 +439,7 @@ impl FunctionContext<'_> {
         }
         let statement_count = self.cfg.block(start.block).statements.len();
         let definitions = &self.liveness.statement_defs[start.block.index()];
-        for (offset, statement) in definitions[start.index..statement_count]
-            .iter()
-            .enumerate()
-        {
+        for (offset, statement) in definitions[start.index..statement_count].iter().enumerate() {
             let index = start.index + offset;
             let point = Point {
                 block: start.block,
@@ -998,7 +987,9 @@ impl ScopeMetadata {
             headers.sort();
             return headers.first().and_then(|origin| self.scope_of(*origin));
         }
-        basic.terminator_origin.and_then(|origin| self.scope_of(origin))
+        basic
+            .terminator_origin
+            .and_then(|origin| self.scope_of(origin))
     }
 }
 
@@ -1087,12 +1078,7 @@ impl ClosureFacts {
         calls
     }
 
-    fn collect_calls(
-        &self,
-        index: usize,
-        calls: &mut Vec<CallSite>,
-        seen: &mut HashSet<SymbolId>,
-    ) {
+    fn collect_calls(&self, index: usize, calls: &mut Vec<CallSite>, seen: &mut HashSet<SymbolId>) {
         let Some(record) = self.record(index) else {
             return;
         };
@@ -1216,11 +1202,7 @@ impl ClosureFacts {
         true
     }
 
-    fn capturing_scopes_of_binding(
-        &self,
-        model: &SemanticModel,
-        index: usize,
-    ) -> Vec<ScopeId> {
+    fn capturing_scopes_of_binding(&self, model: &SemanticModel, index: usize) -> Vec<ScopeId> {
         let Some(record) = self.record(index) else {
             return Vec::new();
         };
@@ -1290,11 +1272,8 @@ impl<'a> ClosureCollector<'a> {
         match statement {
             Statement::LocalFunction(function) => {
                 let binding = self.model.resolve_identifier(function.get_identifier())?;
-                let index = self.push_closure(
-                    function.get_block(),
-                    origin,
-                    ClosureKind::Binding(binding),
-                )?;
+                let index =
+                    self.push_closure(function.get_block(), origin, ClosureKind::Binding(binding))?;
                 self.bindings.entry(binding).or_default();
                 self.walk_closure_body(index, function.get_block())
             }
@@ -1308,7 +1287,8 @@ impl<'a> ClosureCollector<'a> {
                 self.walk_closure_body(index, function.get_block())
             }
             Statement::TypeFunction(function) => {
-                let index = self.push_closure(function.get_block(), origin, ClosureKind::Unconfined)?;
+                let index =
+                    self.push_closure(function.get_block(), origin, ClosureKind::Unconfined)?;
                 self.walk_closure_body(index, function.get_block())
             }
             Statement::Do(statement) => self.walk_block(statement.get_block()),
@@ -1341,11 +1321,7 @@ impl<'a> ClosureCollector<'a> {
                 self.walk_expression(statement.get_condition(), origin, ExpressionContext::Other)
             }
             Statement::While(statement) => {
-                self.walk_expression(
-                    statement.get_condition(),
-                    origin,
-                    ExpressionContext::Other,
-                )?;
+                self.walk_expression(statement.get_condition(), origin, ExpressionContext::Other)?;
                 self.walk_block(statement.get_block())
             }
             Statement::Assign(statement) => {
@@ -1377,9 +1353,7 @@ impl<'a> ClosureCollector<'a> {
                     true,
                 )
             }
-            Statement::Goto(_)
-            | Statement::Label(_)
-            | Statement::TypeDeclaration(_) => Some(()),
+            Statement::Goto(_) | Statement::Label(_) | Statement::TypeDeclaration(_) => Some(()),
         }
     }
 
@@ -1551,9 +1525,11 @@ impl<'a> ClosureCollector<'a> {
                 self.walk_prefix(index.get_prefix(), origin)?;
                 self.walk_expression(index.get_index(), origin, ExpressionContext::Other)
             }
-            Prefix::Parenthese(parenthese) => {
-                self.walk_expression(parenthese.inner_expression(), origin, ExpressionContext::Other)
-            }
+            Prefix::Parenthese(parenthese) => self.walk_expression(
+                parenthese.inner_expression(),
+                origin,
+                ExpressionContext::Other,
+            ),
             Prefix::TypeInstantiation(instantiation) => {
                 self.walk_prefix(instantiation.get_prefix(), origin)
             }
@@ -1619,7 +1595,11 @@ impl ChildVisitor for ChildCollector<'_, '_> {
         if self.error {
             return;
         }
-        if self.collector.walk_variable(variable, self.origin).is_none() {
+        if self
+            .collector
+            .walk_variable(variable, self.origin)
+            .is_none()
+        {
             self.error = true;
         }
     }
@@ -1694,10 +1674,7 @@ impl ExpressionContext {
     }
 }
 
-fn simple_local_binding(
-    statement: &VariableAssignment,
-    model: &SemanticModel,
-) -> Option<SymbolId> {
+fn simple_local_binding(statement: &VariableAssignment, model: &SemanticModel) -> Option<SymbolId> {
     if statement.get_variables().len() != 1 || statement.values_len() != 1 {
         return None;
     }
@@ -1738,11 +1715,12 @@ fn simple_function_binding(
 fn identifier_value(expression: &Expression, model: &SemanticModel) -> Option<SymbolId> {
     match expression {
         Expression::Identifier(identifier) => model.resolve_identifier(identifier),
-        Expression::Parenthese(parenthese) => identifier_value(parenthese.inner_expression(), model),
+        Expression::Parenthese(parenthese) => {
+            identifier_value(parenthese.inner_expression(), model)
+        }
         _ => None,
     }
 }
-
 fn direct_callee(prefix: &Prefix) -> Option<&Identifier> {
     match prefix {
         Prefix::Identifier(identifier) => Some(identifier),
