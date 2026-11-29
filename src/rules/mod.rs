@@ -8,8 +8,10 @@
 //!   behavior.
 //! * [`rename_variables`]: host environment knowledge used by renaming passes.
 
-mod helpers;
+mod expressions_as_statement;
 mod name_generator;
+mod preserve_arguments_side_effects;
+mod session;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -20,14 +22,15 @@ pub mod formatting;
 pub mod inject;
 pub mod rename_variables;
 pub mod require;
-mod session;
 
+pub(crate) use expressions_as_statement::{expressions_as_expression, expressions_as_statement};
 pub use formatting::{
     append_text_comment, append_text_comment_from_file, remove_comments, remove_comments_where,
     remove_spaces, replace_referenced_tokens, shift_token_line, AppendLocation,
 };
 pub use inject::{inject_global_values, InjectGlobalValueError};
 pub use name_generator::{NameGenerator, NameGeneratorError};
+pub(crate) use preserve_arguments_side_effects::preserve_arguments_side_effects;
 pub use session::{Session, SessionError};
 
 use crate::nodes::Block;

@@ -4,7 +4,7 @@ use crate::nodes::{
     Expression, FunctionCall, Identifier, Statement, TypedIdentifier, VariableAssignment,
 };
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::rules::helpers::{
+use crate::rules::{
     expressions_as_expression, expressions_as_statement, preserve_arguments_side_effects,
 };
 use crate::semantic::SemanticModel;
