@@ -21,13 +21,6 @@ fn parse(code: &str) -> Block {
         .unwrap_or_else(|error| panic!("failed to parse `{code}`: {error}"))
 }
 
-fn parse_luau(code: &str) -> Block {
-    Parser::default()
-        .luau()
-        .parse(code)
-        .unwrap_or_else(|error| panic!("failed to parse Luau `{code}`: {error}"))
-}
-
 fn analyze(code: &str) -> (Block, SemanticModel) {
     Parser::default()
         .parse_analyzed(code)
@@ -76,11 +69,15 @@ const READS_BOTH: &str = "local a = 1\nlocal b = 2\nprint(a, b)";
 const INITIALIZER_READS_BOTH: &str = "local a = 1\nlocal b = a\nprint(a, b)";
 const INNER_OK: &str = "local a = 1\ndo\n    local b = 2\n    return b\nend";
 const INNER_CONFLICT: &str = "local a = 1\ndo\n    local b = 2\n    return a\nend";
-const LOOP_OK: &str = "local a = 1\nwhile condition do\n    local b = 2\n    print(b)\nend\nreturn a";
-const LOOP_CONFLICT: &str = "local a = 1\nwhile condition do\n    local b = 2\n    print(a)\nend\nreturn 0";
+const LOOP_OK: &str =
+    "local a = 1\nwhile condition do\n    local b = 2\n    print(b)\nend\nreturn a";
+const LOOP_CONFLICT: &str =
+    "local a = 1\nwhile condition do\n    local b = 2\n    print(a)\nend\nreturn 0";
 const NESTED_OK: &str = "local function f()\n    local a = 1\n    print(a)\n    local b = 2\n    print(b)\nend\nreturn f";
-const NESTED_CONFLICT: &str = "local function f()\n    local a = 1\n    local b = 2\n    print(a, b)\nend\nreturn f";
-const CAPTURED: &str = "local a = 1\nlocal function read()\n    return a\nend\nlocal b = 2\nreturn read, b";
+const NESTED_CONFLICT: &str =
+    "local function f()\n    local a = 1\n    local b = 2\n    print(a, b)\nend\nreturn f";
+const CAPTURED: &str =
+    "local a = 1\nlocal function read()\n    return a\nend\nlocal b = 2\nreturn read, b";
 
 #[test]
 fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {

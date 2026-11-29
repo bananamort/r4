@@ -383,8 +383,13 @@ impl<'a> BlockAnalyzer<'a> {
             Expression::Call(call) => self.read_call(call),
             Expression::Field(field) => self.read_prefix(field.get_prefix()),
             // Function bodies run later; their internal accesses are not part of
-            // the enclosing block's liveness.
-            Expression::Function(_) => Ok(()),
+            // the enclosing block's liveness. Their signatures can still name
+            // value namespaces through `Type::Field`.
+            Expression::Function(function) => self.read_signature_types(
+                function.iter_parameters(),
+                function.get_variadic_type(),
+                function.get_return_type(),
+            ),
             Expression::Identifier(identifier) => self.read_identifier(identifier),
             Expression::If(if_expression) => {
                 self.read_expression(if_expression.get_condition())?;
@@ -580,6 +585,29 @@ impl<'a> BlockAnalyzer<'a> {
         }
     }
 
+    fn read_signature_types<'b>(
+        &mut self,
+        parameters: impl Iterator<Item = &'b TypedIdentifier>,
+        variadic: Option<&FunctionVariadicType>,
+        return_type: Option<&FunctionReturnType>,
+    ) -> Result<(), LivenessError> {
+        for parameter in parameters {
+            if let Some(r#type) = parameter.get_type() {
+                self.read_type(r#type)?;
+            }
+        }
+        if let Some(variadic) = variadic {
+            match variadic {
+                FunctionVariadicType::Type(r#type) => self.read_type(r#type)?,
+                FunctionVariadicType::GenericTypePack(_) => {}
+            }
+        }
+        if let Some(return_type) = return_type {
+            self.read_function_return_type(return_type)?;
+        }
+        Ok(())
+    }
+
     fn read_statement(&mut self, statement: &Statement) -> Result<(), LivenessError> {
         match statement {
             Statement::Assign(assign) => {
@@ -600,17 +628,27 @@ impl<'a> BlockAnalyzer<'a> {
             Statement::Do(do_statement) => self.read_block(do_statement.get_block()),
             Statement::Function(function) => {
                 let name = function.get_name();
-                if name.get_field_names().is_empty() && name.get_method().is_none() {
+                let definition = if name.get_field_names().is_empty() && name.get_method().is_none()
+                {
                     self.define_identifier(name.get_name())
                 } else {
                     self.read_identifier(name.get_name())
-                }
+                };
+                definition?;
+                self.read_signature_types(
+                    function.iter_parameters(),
+                    function.get_variadic_type(),
+                    function.get_return_type(),
+                )
             }
             Statement::GenericFor(generic_for) => {
                 for expression in generic_for.iter_expressions() {
                     self.read_expression(expression)?;
                 }
                 for identifier in generic_for.iter_identifiers() {
+                    if let Some(r#type) = identifier.get_type() {
+                        self.read_type(r#type)?;
+                    }
                     self.define_identifier(identifier.get_identifier())?;
                 }
                 self.read_block(generic_for.get_block())
@@ -627,6 +665,11 @@ impl<'a> BlockAnalyzer<'a> {
                 Ok(())
             }
             Statement::LocalAssign(assign) => {
+                for variable in assign.iter_variables() {
+                    if let Some(r#type) = variable.get_type() {
+                        self.read_type(r#type)?;
+                    }
+                }
                 for value in assign.iter_values() {
                     self.read_expression(value)?;
                 }
@@ -635,12 +678,22 @@ impl<'a> BlockAnalyzer<'a> {
                 }
                 Ok(())
             }
-            Statement::LocalFunction(function) => self.define_identifier(function.get_identifier()),
+            Statement::LocalFunction(function) => {
+                self.define_identifier(function.get_identifier())?;
+                self.read_signature_types(
+                    function.iter_parameters(),
+                    function.get_variadic_type(),
+                    function.get_return_type(),
+                )
+            }
             Statement::NumericFor(numeric_for) => {
                 self.read_expression(numeric_for.get_start())?;
                 self.read_expression(numeric_for.get_end())?;
                 if let Some(step) = numeric_for.get_step() {
                     self.read_expression(step)?;
+                }
+                if let Some(r#type) = numeric_for.get_identifier().get_type() {
+                    self.read_type(r#type)?;
                 }
                 self.define_identifier(numeric_for.get_identifier().get_identifier())?;
                 self.read_block(numeric_for.get_block())
@@ -654,8 +707,13 @@ impl<'a> BlockAnalyzer<'a> {
                 self.read_block(while_statement.get_block())
             }
             Statement::TypeDeclaration(declaration) => self.read_type(declaration.get_type()),
-            // Type functions execute at type-check time only.
-            Statement::TypeFunction(_) => Ok(()),
+            // Type functions execute at type-check time only, but their type
+            // annotations can still name value namespaces.
+            Statement::TypeFunction(function) => self.read_signature_types(
+                function.iter_parameters(),
+                function.get_variadic_type(),
+                function.get_return_type(),
+            ),
         }
     }
 
