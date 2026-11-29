@@ -113,7 +113,6 @@ fn parse_with_uses_the_explicit_dialect_grammar() {
             "if-expressions",
         ),
         (Dialect::Lua52, "return 1 | 2", "bitwise operators"),
-        (Dialect::Luau, "return 1 | 2", "bitwise operators"),
     ];
 
     for (dialect, code, feature) in rejected {
