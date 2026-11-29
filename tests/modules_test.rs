@@ -1204,11 +1204,11 @@ fn filesystem_identity_deduplicates_case_aliases_when_the_filesystem_does() {
         let provider = FileSystemModuleProvider::new(&root);
         assert_ne!(
             provider.canonical_key("Shared/Remote"),
-            provider.canonical_key("shared/remote"),
+            provider.canonical_key("Shared/remote"),
             "case-distinct files must keep distinct identities"
         );
         let (block, model) = analyze(
-            "local a = require('./Shared/Remote')\nlocal b = require('./shared/remote')\nreturn a, b",
+            "local a = require('./Shared/Remote')\nlocal b = require('./Shared/remote')\nreturn a, b",
         );
         let resolved = ModuleResolver::new(&provider)
             .resolve(block, model, "main")
