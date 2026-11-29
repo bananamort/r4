@@ -758,9 +758,7 @@ impl FunctionContext<'_> {
             if use_function == self.function_scope {
                 continue;
             }
-            let Some(facts) = facts else {
-                return None;
-            };
+            let facts = facts?;
             let index = facts.closure_by_scope(use_function)?;
             let root = facts.root(index)?;
             let record = facts.record(root)?;

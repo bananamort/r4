@@ -533,9 +533,9 @@ mod test {
             .collect();
         locals.sort_by_key(|symbol| symbol.id);
         assert_eq!(locals.len(), 2);
-        assert_ne!(
+        assert_eq!(
             locals[0].name, locals[1].name,
-            "shadowed locals must receive distinct names"
+            "non-overlapping shadowed locals should reuse the shortest name"
         );
         assert_eq!(locals[0].read_count, 1);
         assert_eq!(locals[1].read_count, 1);
