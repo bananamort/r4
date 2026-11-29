@@ -386,6 +386,7 @@ mod test {
         let cases = [
             "local unused = 1\ndo return 2 end\nprint(unused)",
             "local unused = 1\nwhile true do\n    do break end\n    print(unused)\nend\nreturn 2",
+            "local unused = 1\nwhile true do\n    do continue end\n    print(unused)\nend\nreturn 2",
             "local function f()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn f",
         ];
 

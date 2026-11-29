@@ -74,6 +74,7 @@ fn reads_only_in_unreachable_blocks_do_not_keep_locals_alive() {
     let cases = [
         "local unused = 1\ndo return 2 end\nprint(unused)",
         "local utility = function() return 1 end\ndo return 2 end\nprint(utility)",
+        "local unused = 1\nwhile true do\n    do continue end\n    print(unused)\nend\nreturn 2",
         "local function helper()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn helper",
         "local function helper()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn helper",
     ];
