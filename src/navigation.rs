@@ -15,8 +15,9 @@ use std::fmt;
 
 use crate::diagnostic::TextSpan;
 use crate::nodes::{
-    BindingId, Block, FunctionAssignment, FunctionStatement, GenericForStatement, Identifier,
-    NumericForStatement, Statement,
+    BindingId, Block, FunctionAssignment, FunctionExpression, FunctionStatement,
+    GenericForStatement, Identifier, NumericForStatement, Statement, TypeField,
+    TypeFunctionStatement,
 };
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 
@@ -302,6 +303,22 @@ impl NodeProcessor for IndexBuilder {
         for identifier in statement.iter_identifiers() {
             self.identifier(identifier.get_identifier());
         }
+    }
+
+    fn process_function_expression(&mut self, function: &mut FunctionExpression) {
+        for parameter in function.iter_parameters() {
+            self.identifier(parameter.get_identifier());
+        }
+    }
+
+    fn process_type_function(&mut self, function: &mut TypeFunctionStatement) {
+        for parameter in function.iter_parameters() {
+            self.identifier(parameter.get_identifier());
+        }
+    }
+
+    fn process_type_field(&mut self, type_field: &mut TypeField) {
+        self.identifier(type_field.get_namespace());
     }
 }
 

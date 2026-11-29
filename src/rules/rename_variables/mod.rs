@@ -1,3 +1,4 @@
+mod conflicts;
 pub mod globals;
 mod rename;
 

@@ -1,21 +1,68 @@
 //! Tests for position-to-node navigation.
 
+use std::collections::HashSet;
+
+use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::navigation::{NavigationError, NodeKind, SyntaxIndex};
-use r4::semantic::SemanticAnalyzer;
+use r4::rules::rename_variables::rename_symbol;
+use r4::semantic::{SemanticAnalyzer, SemanticModel, SymbolId, SymbolKind};
 use r4::Parser;
 
 const CODE: &str = "local value = compute(input)\nreturn value + 1\n";
 
 fn analyzed_index(code: &str) -> (SyntaxIndex, r4::nodes::Block) {
-    let block = Parser::default()
-        .preserve_tokens()
-        .parse(code)
-        .expect("valid code");
-    SemanticAnalyzer::new()
+    let (index, block, _) = analyzed_index_with_model(code);
+    (index, block)
+}
+
+fn analyzed_index_with_model(
+    code: &str,
+) -> (SyntaxIndex, r4::nodes::Block, SemanticModel) {
+    analyzed_index_in_dialect(code, false)
+}
+
+fn analyzed_index_in_dialect(
+    code: &str,
+    luau: bool,
+) -> (SyntaxIndex, r4::nodes::Block, SemanticModel) {
+    let parser = Parser::default().preserve_tokens();
+    let block = if luau {
+        parser.luau().parse(code)
+    } else {
+        parser.parse(code)
+    }
+    .expect("valid code");
+    let model = SemanticAnalyzer::new()
         .analyze(&block)
         .expect("analysis succeeds");
     let index = SyntaxIndex::build(&block).expect("the index builds");
-    (index, block)
+    (index, block, model)
+}
+
+fn bound_symbol(index: &SyntaxIndex, offset: usize) -> (SymbolId, r4::nodes::BindingId) {
+    let entry = index
+        .identifier_at(offset)
+        .unwrap_or_else(|| panic!("an identifier at offset {offset}"));
+    let binding = entry.binding.expect("the identifier has a binding");
+    assert!(binding.is_symbol(), "the binding is a runtime symbol");
+    (SymbolId(binding.index()), binding)
+}
+
+fn assert_unique_identifiers(index: &SyntaxIndex) {
+    let mut seen = HashSet::new();
+    for entry in index.iter().filter(|entry| entry.kind == NodeKind::Identifier) {
+        assert!(
+            seen.insert((entry.span.start, entry.span.end, entry.binding)),
+            "duplicate identifier entry at {:?}",
+            entry.span
+        );
+    }
+}
+
+fn generate(block: &r4::nodes::Block) -> String {
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(block);
+    generator.into_string()
 }
 
 #[test]
@@ -123,4 +170,54 @@ fn index_accessors_and_error_rendering() {
         assert!(!error.to_string().is_empty());
         assert!(error.code().starts_with("navigation/"));
     }
+}
+
+#[test]
+fn indexes_function_expression_parameters() {
+    let code = "local f = function(x) return x end\nreturn f";
+    let (index, mut block, model) = analyzed_index_with_model(code);
+    assert_unique_identifiers(&index);
+
+    let offset = code.find('x').expect("the parameter is present");
+    let (symbol, binding) = bound_symbol(&index, offset);
+    assert_eq!(model.symbol(symbol).kind, SymbolKind::Parameter);
+    assert_eq!(index.binding(index.node_at(offset).unwrap()), Some(binding));
+
+    rename_symbol(&mut block, &model, symbol, "value").expect("the parameter rename succeeds");
+    let output = generate(&block);
+    assert!(output.contains("function(value)"), "{output}");
+    assert!(output.contains("return value"), "{output}");
+}
+
+#[test]
+fn indexes_type_function_parameters() {
+    let code = "type function pick(value)\n    return value\nend\nreturn 1";
+    let (index, mut block, model) = analyzed_index_in_dialect(code, true);
+    assert_unique_identifiers(&index);
+
+    let offset = code.find("value").expect("the parameter is present");
+    let (symbol, _) = bound_symbol(&index, offset);
+    assert_eq!(model.symbol(symbol).kind, SymbolKind::Parameter);
+
+    rename_symbol(&mut block, &model, symbol, "chosen").expect("the parameter rename succeeds");
+    let output = generate(&block);
+    assert!(output.contains("type function pick(chosen)"), "{output}");
+    assert!(output.contains("return chosen"), "{output}");
+}
+
+#[test]
+fn indexes_type_field_namespaces() {
+    let code = "local M = {}\nlocal value: M.Player = nil\nreturn M, value";
+    let (index, mut block, model) = analyzed_index_in_dialect(code, true);
+    assert_unique_identifiers(&index);
+
+    let offset = code.find("M.Player").expect("the namespace is present");
+    let (symbol, _) = bound_symbol(&index, offset);
+    assert_eq!(model.symbol(symbol).kind, SymbolKind::Local);
+    assert_eq!(model.symbol(symbol).name, "M");
+
+    rename_symbol(&mut block, &model, symbol, "Namespace").expect("the namespace rename succeeds");
+    let output = generate(&block);
+    assert!(output.contains("Namespace.Player"), "{output}");
+    assert!(!output.contains("M.Player"), "{output}");
 }

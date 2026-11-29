@@ -41,11 +41,15 @@ fn analyze_block(block: &Block) -> SemanticModel {
 }
 
 fn local_symbol(model: &SemanticModel, name: &str) -> SymbolId {
+    kind_symbol(model, name, SymbolKind::Local)
+}
+
+fn kind_symbol(model: &SemanticModel, name: &str, kind: SymbolKind) -> SymbolId {
     model
         .symbols
         .iter()
-        .find(|symbol| symbol.kind == SymbolKind::Local && symbol.name == name)
-        .unwrap_or_else(|| panic!("no local symbol named `{name}`"))
+        .find(|symbol| symbol.kind == kind && symbol.name == name)
+        .unwrap_or_else(|| panic!("no {} symbol named `{name}`", kind.as_str()))
         .id
 }
 
@@ -58,6 +62,15 @@ fn generate(block: &Block) -> String {
 fn assert_renamed_code_reanalyzes(block: &Block) {
     let output = generate(block);
     let reparsed = parse(&output);
+    analyze_block(&reparsed);
+}
+
+fn assert_luau_renamed_code_reanalyzes(block: &Block) {
+    let output = generate(block);
+    let reparsed = Parser::default()
+        .luau()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("renamed Luau output does not parse: {error}\n{output}"));
     analyze_block(&reparsed);
 }
 
@@ -283,24 +296,43 @@ fn same_statement_declarations_always_conflict() {
 
 #[test]
 fn write_count_conflicts_remain_conservative() {
+    // A write that is entirely before the shadowing declaration does not keep
+    // the old binding alive, in either direction.
+    let pre_shadow = "local a = 1\na = 2\nprint(a)\nlocal b = 3\nreturn b";
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(pre_shadow);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("`{from} -> {to}` is before the shadow point: {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+
     for code in [
-        // `a` is reassigned before `b` is declared. This could be refined with a
-        // CFG order proof, but is intentionally rejected while the check stays
-        // conservative.
-        "local a = 1\na = 2\nprint(a)\nlocal b = 3\nreturn b",
-        // This write happens after the shadowing declaration and must remain a
-        // conflict.
         "local a = 1\nlocal b = 3\na = 2\nreturn b",
-        // A loop write can execute after the shadowing declaration on the
-        // back-edge.
         "local a = 1\nlocal b = 3\nwhile condition do\n    a = 2\nend\nreturn b",
     ] {
         let (mut block, model) = analyze(code);
         let a = local_symbol(&model, "a");
         let error = rename_symbol(&mut block, &model, a, "b")
-            .expect_err("the conservative write-count check must reject this rename");
+            .expect_err("a reachable post-shadow write must reject the rename");
         assert_eq!(error.code(), "rename/conflict", "{code}");
     }
+
+    let block = Parser::default()
+        .lua52()
+        .parse(
+            "local a = 1\nlocal b = 2\n::again::\na = 3\nif condition then goto again end\nreturn b",
+        )
+        .expect("the Lua 5.2 goto must parse");
+    let model = SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("the Lua 5.2 goto must analyze");
+    let a = local_symbol(&model, "a");
+    let mut block = block;
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("a write on a goto back-edge must reject the rename");
+    assert_eq!(error.code(), "rename/conflict");
 }
 
 #[test]
@@ -431,13 +463,375 @@ fn cfg_construction_failure_uses_the_conservative_check() {
 }
 
 #[test]
-fn captured_symbols_fall_back_to_the_conservative_check() {
+fn escaping_captured_symbols_still_conflict() {
     let (mut block, model) = analyze(CAPTURED);
     let a = local_symbol(&model, "a");
 
-    // `a` is captured, so an intra-procedural proof is not sufficient even
-    // though its only direct read is before `b` is declared.
+    // `read` escapes and can run after `b` is declared, so the closure proof
+    // cannot bound its lifetime even though its direct read is before `b`.
     let error = rename_symbol(&mut block, &model, a, "b")
-        .expect_err("captured bindings use the conservative closure check");
+        .expect_err("an escaping capture keeps the conservative conflict");
     assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn parameters_use_cfg_liveness_and_reachable_writes() {
+    for (code, from, to, kind) in [
+        (
+            "local function f(a) print(a) local b = 2 return b end return f",
+            "a",
+            "b",
+            SymbolKind::Parameter,
+        ),
+        (
+            "local function f(a) print(a) local b = 2 return b end return f",
+            "b",
+            "a",
+            SymbolKind::Local,
+        ),
+        (
+            "local function f(a) local b = a + 1 return b end return f",
+            "a",
+            "b",
+            SymbolKind::Parameter,
+        ),
+        (
+            "local function f(a) local b = a + 1 return b end return f",
+            "b",
+            "a",
+            SymbolKind::Local,
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = kind_symbol(&model, from, kind);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("`{from} -> {to}` should not extend the parameter's lifetime: {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, from, to, kind) in [
+        (
+            "local function f(a) local b = 2 return a, b end return f",
+            "a",
+            "b",
+            SymbolKind::Parameter,
+        ),
+        (
+            "local function f(a) local b = 2 return a, b end return f",
+            "b",
+            "a",
+            SymbolKind::Local,
+        ),
+        (
+            "local function f(a, b) return 0 end return f",
+            "a",
+            "b",
+            SymbolKind::Parameter,
+        ),
+        (
+            "local function f(a, b) return 0 end return f",
+            "b",
+            "a",
+            SymbolKind::Parameter,
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = kind_symbol(&model, from, kind);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("a simultaneous or later parameter conflict must reject the rename");
+        assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
+    }
+
+    let (mut block, model) = analyze_luau(
+        "local function f(a: number) local b: number = a + 1 return b end return f",
+    );
+    let a = kind_symbol(&model, "a", SymbolKind::Parameter);
+    rename_symbol(&mut block, &model, a, "b").expect("typed parameters use the same proof");
+    assert_luau_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn iteration_variables_use_cfg_liveness_and_reachable_writes() {
+    for (code, from, to, kind) in [
+        (
+            "for i = 1, 10 do print(i) local b = 2 return b end",
+            "i",
+            "b",
+            SymbolKind::Iteration,
+        ),
+        (
+            "for i = 1, 10 do print(i) local b = 2 return b end",
+            "b",
+            "i",
+            SymbolKind::Local,
+        ),
+        (
+            "for i = 1, 10 do local b = i + 1 return b end",
+            "i",
+            "b",
+            SymbolKind::Iteration,
+        ),
+        (
+            "for i = 1, 10 do local b = i + 1 return b end",
+            "b",
+            "i",
+            SymbolKind::Local,
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = kind_symbol(&model, from, kind);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("`{from} -> {to}` is disjoint from the iteration binding: {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, from, to, kind) in [
+        (
+            "for i = 1, 10 do local b = 2 print(i) end",
+            "i",
+            "b",
+            SymbolKind::Iteration,
+        ),
+        (
+            "for i = 1, 10 do local b = 2 print(i) end",
+            "b",
+            "i",
+            SymbolKind::Local,
+        ),
+        (
+            "for k, v in pairs(t) do local b = 2 print(b) end",
+            "k",
+            "v",
+            SymbolKind::Iteration,
+        ),
+        (
+            "for k, v in pairs(t) do local b = 2 print(b) end",
+            "v",
+            "k",
+            SymbolKind::Iteration,
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = kind_symbol(&model, from, kind);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("live or simultaneous iteration variables must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
+    }
+
+    let (mut block, model) =
+        analyze_luau("for i: number = 1, 10 do local b: number = i + 1 return b end");
+    let i = kind_symbol(&model, "i", SymbolKind::Iteration);
+    rename_symbol(&mut block, &model, i, "b").expect("typed iteration variables use the same proof");
+    assert_luau_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn a_later_captured_binding_does_not_extend_an_earlier_lifetime() {
+    let code = "local a = 1\nprint(a)\nlocal b = 2\nlocal function read() return b end\nreturn read, b";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "b")
+        .expect("capturing the later binding does not keep the earlier one live");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn captures_in_an_unrelated_sibling_block_do_not_block() {
+    let code = "local a = 1\ndo\n    local function read() return a end\n    read()\nend\ndo\n    local b = 2\n    print(b)\nend\nreturn a";
+    for (from, to, kind) in [
+        ("a", "b", SymbolKind::Local),
+        ("b", "a", SymbolKind::Local),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = kind_symbol(&model, from, kind);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("unrelated sibling captures must not conflict ({from} -> {to}): {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+}
+
+#[test]
+fn confined_helper_closures_and_immediate_iifes_are_allowed() {
+    let code = "local a = 1\nlocal function helper() return a end\nlocal h2 = helper\nlocal before = (function() return a end)()\nlocal result = h2()\nlocal b = 2\nreturn before, result, b";
+    for (from, to, kind) in [
+        ("a", "b", SymbolKind::Local),
+        ("b", "a", SymbolKind::Local),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = kind_symbol(&model, from, kind);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("confined invocations before the shadow point are safe: {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+}
+
+#[test]
+fn escaping_or_late_closure_uses_still_conflict() {
+    for (code, from, to) in [
+        // A table-stored closure can run through an unknown target.
+        ("local a = 1\nlocal t = { read = function() return a end }\nlocal b = 2\nreturn t, b", "a", "b"),
+        // Passing the closure as an argument hands it to unknown code.
+        ("consume(function() return a end)\nlocal b = 2\nreturn b", "a", "b"),
+        // A confined invocation after the shadowing declaration is still a
+        // post-shadow use of the earlier binding.
+        ("local a = 1\nlocal function helper() return a end\nlocal b = 2\nhelper()\nreturn b", "a", "b"),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("escaping or post-shadow closure use must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{code}");
+    }
+
+    // A closure definition after the shadowing declaration changes the binding
+    // it captures in either rename direction.
+    let code = "local a = 1\nlocal b = 2\nlocal function helper() return a end\nlocal result = helper()\nreturn result, b";
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("a closure defined after the shadow point must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{from} -> {to}");
+    }
+}
+
+#[test]
+fn ancestor_and_descendant_uses_are_ordered_by_the_cfg() {
+    for (code, from, to) in [
+        (
+            "local b = 10\ndo local a = b; print(a) end",
+            "a",
+            "b",
+        ),
+        (
+            "local b = 10\ndo local a = b; print(a) end",
+            "b",
+            "a",
+        ),
+        (
+            "local a = 1\ndo print(a); local b = 2; print(b) end",
+            "a",
+            "b",
+        ),
+        (
+            "local a = 1\ndo print(a); local b = 2; print(b) end",
+            "b",
+            "a",
+        ),
+        (
+            "local a = 1\nwhile condition do print(a); local b = 2; print(b) end\nreturn 0",
+            "a",
+            "b",
+        ),
+        (
+            "local a = 1\nwhile condition do print(a); local b = 2; print(b) end\nreturn 0",
+            "b",
+            "a",
+        ),
+        (
+            "local a = 1\nrepeat print(a); local b = 2 until b",
+            "a",
+            "b",
+        ),
+        (
+            "local a = 1\nrepeat print(a); local b = 2 until b",
+            "b",
+            "a",
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("a use before the inner declaration is safe ({from} -> {to}): {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, from, to) in [
+        (
+            "local a = 1\ndo local b = 2; print(a) end",
+            "a",
+            "b",
+        ),
+        (
+            "local a = 1\ndo local b = 2; print(a) end",
+            "b",
+            "a",
+        ),
+        (
+            "local a = 1\nif condition then local b = 2; print(a) end\nreturn 0",
+            "a",
+            "b",
+        ),
+        (
+            "local a = 1\nif condition then local b = 2; print(a) end\nreturn 0",
+            "b",
+            "a",
+        ),
+        (
+            "local a = 1\nrepeat local b = 2; print(b) until a",
+            "a",
+            "b",
+        ),
+        (
+            "local a = 1\nrepeat local b = 2; print(b) until a",
+            "b",
+            "a",
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("a reachable post-declaration use must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
+    }
+
+    let (mut block, model) = analyze("local a = 1\ndo\n    return a\n    local b = 2\nend");
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "b")
+        .expect("an unreachable inner declaration cannot shadow the outer binding");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn custom_globals_only_conflict_where_the_shadow_is_visible() {
+    for (code, from, to) in [
+        ("do local a = 1; print(a) end\ncustomGlobal()", "a", "customGlobal"),
+        ("customGlobal()\ndo local a = 1; print(a) end", "a", "customGlobal"),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("a global use outside the local's scope is safe: {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, from, to) in [
+        ("local a = 1\ncustomGlobal()", "a", "customGlobal"),
+        ("do local a = 1; customGlobal() end", "a", "customGlobal"),
+        (
+            "do\n    local a = 1\n    local function read() return customGlobal end\n    print(a)\nend",
+            "a",
+            "customGlobal",
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("a visible custom global use must conflict");
+        assert_eq!(error.code(), "rename/conflict", "{code}");
+    }
+
+    for reserved in ["print", "game", "_ENV"] {
+        let (mut block, model) = analyze("do local a = 1; print(a) end\nreturn 0");
+        let a = local_symbol(&model, "a");
+        let error = rename_symbol(&mut block, &model, a, reserved)
+            .expect_err("host globals stay blocked even when unreferenced");
+        assert_eq!(error.code(), "rename/conflict");
+    }
 }
