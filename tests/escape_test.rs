@@ -242,7 +242,10 @@ fn compound_index_assignments_read_and_write_through_the_index() {
         let t = symbol_named(&model, "t");
         assert!(!analysis.has_dynamic_read(t), "`{code}` is static");
         assert!(!analysis.has_dynamic_write(t), "`{code}` is static");
-        assert!(analysis.is_confined_table(&model, t), "`{code}` is confined");
+        assert!(
+            analysis.is_confined_table(&model, t),
+            "`{code}` is confined"
+        );
     }
 }
 

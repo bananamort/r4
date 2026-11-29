@@ -151,8 +151,7 @@ fn targeted_rename_allows_unreferenced_host_globals_and_reserves_environment() {
 
 #[test]
 fn host_global_shadowing_respects_lexical_closure_creation() {
-    let (mut block, model) =
-        analyze("local function log(msg) print(msg) end\nlocal a = 1\nlog(a)");
+    let (mut block, model) = analyze("local function log(msg) print(msg) end\nlocal a = 1\nlog(a)");
     let a = local_symbol(&model, "a");
     rename_symbol(&mut block, &model, a, "print")
         .expect("a closure created before `local a` keeps its global binding");
@@ -995,8 +994,7 @@ fn custom_globals_only_conflict_where_the_shadow_is_visible() {
 
     let (mut block, model) = analyze("do local a = 1; print(a) end\nreturn 0");
     let a = local_symbol(&model, "a");
-    let error = rename_symbol(&mut block, &model, a, "_ENV")
-        .expect_err("`_ENV` stays blocked");
+    let error = rename_symbol(&mut block, &model, a, "_ENV").expect_err("`_ENV` stays blocked");
     assert_eq!(error.code(), "rename/conflict");
 }
 

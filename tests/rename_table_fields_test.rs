@@ -246,7 +246,10 @@ return t[1], t.unused
 
     assert_eq!(renamed, 1);
     let output = generate_tokens(code, &block);
-    assert!(output.contains("-- keep numeric entry"), "unexpected: {output}");
+    assert!(
+        output.contains("-- keep numeric entry"),
+        "unexpected: {output}"
+    );
     assert!(output.contains("[1] ="), "unexpected: {output}");
     assert!(output.contains("t[1]"), "unexpected: {output}");
     assert!(!output.contains("unused"), "unexpected: {output}");

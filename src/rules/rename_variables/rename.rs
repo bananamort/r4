@@ -102,11 +102,7 @@ pub fn rename_variables_with_options(
 
     validate_identifiers(block, model)?;
 
-    let reserved: HashSet<&str> = options
-        .reserved_names
-        .iter()
-        .map(String::as_str)
-        .collect();
+    let reserved: HashSet<&str> = options.reserved_names.iter().map(String::as_str).collect();
     let fixed_targets = fixed_targets_by_name(model);
     let mut assigned: HashMap<String, Vec<SymbolId>> = HashMap::new();
     let mut renames: HashMap<SymbolId, String> = HashMap::new();
@@ -124,10 +120,7 @@ pub fn rename_variables_with_options(
                 continue;
             }
 
-            let mut targets = fixed_targets
-                .get(&candidate)
-                .cloned()
-                .unwrap_or_default();
+            let mut targets = fixed_targets.get(&candidate).cloned().unwrap_or_default();
             if let Some(assigned) = assigned.get(&candidate) {
                 targets.extend(assigned.iter().copied());
             }
@@ -142,10 +135,7 @@ pub fn rename_variables_with_options(
                 .map(|fixed| fixed.id)
                 .collect::<Vec<_>>();
             if !rename_would_conflict_with_bindings(block, model, symbol, &targets, &globals) {
-                assigned
-                    .entry(candidate.clone())
-                    .or_default()
-                    .push(symbol);
+                assigned.entry(candidate.clone()).or_default().push(symbol);
                 break candidate;
             }
         };

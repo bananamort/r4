@@ -112,7 +112,7 @@ pub(super) fn rename_would_conflict_with_bindings(
     };
     let closure_facts = ClosureFacts::collect(&body, model);
 
-    for target in targets {
+    for &target in targets {
         let target_info = model.symbol(target);
         let target_scope = target_info.declaring_scope;
         let target_function = model.function_scope_of(target_scope);
@@ -122,12 +122,7 @@ pub(super) fn rename_would_conflict_with_bindings(
             let order = scope_order(model, declaring, target);
             context.same_scope_conflict(model, symbol, target, symbol_order, order)
         } else if scope_is_within(declaring, target_scope, model) {
-            context.inner_symbol_outer_target(
-                model,
-                closure_facts.as_ref(),
-                symbol,
-                target,
-            )
+            context.inner_symbol_outer_target(model, closure_facts.as_ref(), symbol, target)
         } else if scope_is_within(target_scope, declaring, model) {
             context.outer_symbol_inner_target(block, model, symbol, target)
         } else {
@@ -193,12 +188,8 @@ pub(super) fn rename_would_conflict_with_bindings(
     }
 
     for global in globals {
-        let conflict = match context.global_conflict(
-            model,
-            closure_facts.as_ref(),
-            symbol,
-            *global,
-        ) {
+        let conflict = match context.global_conflict(model, closure_facts.as_ref(), symbol, *global)
+        {
             Some(conflict) => conflict,
             None => return true,
         };
@@ -677,11 +668,7 @@ impl FunctionContext<'_> {
         Some(false)
     }
 
-    fn has_use_within(
-        model: &SemanticModel,
-        symbol: SymbolId,
-        scope: ScopeId,
-    ) -> Option<bool> {
+    fn has_use_within(model: &SemanticModel, symbol: SymbolId, scope: ScopeId) -> Option<bool> {
         let uses = model.try_uses_of(symbol)?;
         Some(
             uses.iter()
@@ -727,10 +714,16 @@ impl FunctionContext<'_> {
             let index = facts.closure_by_scope(use_function)?;
             let root = facts.root(index)?;
             let record = facts.record(root)?;
-            if !self.origin_is_within(record.creation, shadow_scope, model) {
+            if !self
+                .metadata
+                .origin_is_within(record.creation, shadow_scope, model)
+            {
                 continue;
             }
-            if !self.binding_visible_at(model, shadow_symbol, boundary, record.creation)? {
+            if !self
+                .metadata
+                .binding_visible_at(model, shadow_symbol, boundary, record.creation)?
+            {
                 continue;
             }
             if boundary.origin == Some(record.creation) {
@@ -771,13 +764,19 @@ impl FunctionContext<'_> {
             let index = facts.closure_by_scope(use_function)?;
             let root = facts.root(index)?;
             let record = facts.record(root)?;
-            if !self.origin_is_within(record.creation, declaring, model) {
+            if !self
+                .metadata
+                .origin_is_within(record.creation, declaring, model)
+            {
                 continue;
             }
-            if !self.binding_visible_at(model, symbol, site, record.creation)? {
+            if !self
+                .metadata
+                .binding_visible_at(model, symbol, site, record.creation)?
+            {
                 continue;
             }
-            if record.creation == site.origin {
+            if site.origin == Some(record.creation) {
                 return Some(true);
             }
             let creation = self.metadata.point_of(self.cfg, record.creation)?;
@@ -1027,8 +1026,7 @@ impl ScopeMetadata {
         model: &SemanticModel,
     ) -> Option<()> {
         let identity = block.get_identity()?;
-        self.block_parent
-            .insert(identity, (parent, index as u32));
+        self.block_parent.insert(identity, (parent, index as u32));
         self.collect_block(block, model)
     }
 

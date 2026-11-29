@@ -33,8 +33,8 @@ pub use display::{SymbolDisplay, SymbolDisplayFormat};
 pub use error::{
     SemanticError, SemanticErrorKind, SemanticOptions, SemanticQueryError, SemanticResult,
 };
-pub use escape::{EscapeAnalysis, SymbolEscape};
 pub(crate) use escape::{classify_table_key, TableKeyKind};
+pub use escape::{EscapeAnalysis, SymbolEscape};
 pub use index::{QualifiedLabel, QualifiedSymbol, QualifiedType, WholeProgramIndex};
 pub use label::{GotoBinding, GotoLabel, GotoSite, LabelId, StatementPosition, VisibleScopes};
 pub use model::{Binding, SemanticModel};
