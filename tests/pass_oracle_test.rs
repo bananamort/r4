@@ -505,7 +505,7 @@ fn prepare_dialect(code: &str, dialect: Dialect) -> (Block, SemanticModel) {
 #[test]
 fn canonicalize_passes_optimize_nested_runtime_functions() {
     let (mut block, model) = prepare_dialect(
-        "local function f()\n    local x = 1\n    x = 2\n    return x\nend\nreturn f",
+        "local function f()\n    local x\n    x = 1\n    x = 2\n    return x\nend\nreturn f",
         Dialect::Default,
     );
     let removed = canonicalize::remove_dead_stores(&mut block, &model)
