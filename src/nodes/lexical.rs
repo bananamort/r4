@@ -1,5 +1,5 @@
-//! Lua lexical rules that syntax nodes need without depending on device
-//! processing or the semantic model.
+//! Lua lexical rules that syntax nodes need without depending on the
+//! processing layer or the semantic model.
 
 const KEYWORDS: &[&str] = &[
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
