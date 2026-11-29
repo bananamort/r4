@@ -5,7 +5,7 @@
 //! scope tree with the enclosing function's control-flow graph: declarations
 //! that cannot overlap in time do not conflict, while writes, reads and
 //! captures that can execute under the new name still do. Anything the model
-//! or graph cannot place falls back to the conservative lexical check.
+//! or graph cannot place is rejected conservatively.
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,13 +15,12 @@ use crate::cfg::{
     Terminator,
 };
 use crate::nodes::{
-    Block, ChildVisitor, Expression, FunctionCall, FunctionExpression, FunctionStatement,
-    Identifier, LastStatement, Prefix, ReadOnlyChildren, Statement, Variable, VariableAssignment,
+    Block, BlockIdentity, ChildVisitor, Expression, FunctionCall, FunctionExpression,
+    FunctionStatement, Identifier, LastStatement, Prefix, ReadOnlyChildren, Statement, Variable,
+    VariableAssignment,
 };
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::semantic::{ScopeId, SemanticModel, SymbolId, SymbolKind};
-
-use super::globals::ENVIRONMENT_NAME;
 
 /// Returns whether renaming `symbol` to `new_name` would change the binding of
 /// an occurrence.
@@ -31,12 +30,6 @@ pub(super) fn rename_would_conflict(
     symbol: SymbolId,
     new_name: &str,
 ) -> bool {
-    let Some(symbol_info) = model.try_symbol(symbol) else {
-        return true;
-    };
-    let declaring = symbol_info.declaring_scope;
-    let symbol_order = scope_order(model, declaring, symbol);
-
     let targets: Vec<SymbolId> = model
         .symbols
         .iter()
@@ -58,29 +51,40 @@ pub(super) fn rename_would_conflict(
         .map(|candidate| candidate.id)
         .collect();
 
+    rename_would_conflict_with_bindings(block, model, symbol, &targets, &globals)
+}
+
+/// Returns whether renaming `symbol` would conflict with any binding in
+/// `targets` or any global in `globals`.
+///
+/// This is the plan-aware counterpart of [`rename_would_conflict`]: callers
+/// choose which same-name bindings will actually share the final spelling.
+pub(super) fn rename_would_conflict_with_bindings(
+    block: &Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    targets: &[SymbolId],
+    globals: &[SymbolId],
+) -> bool {
+    let Some(symbol_info) = model.try_symbol(symbol) else {
+        return true;
+    };
+    let declaring = symbol_info.declaring_scope;
+    let symbol_order = scope_order(model, declaring, symbol);
+
     if targets.is_empty() && globals.is_empty() {
         return false;
     }
 
-    // A synthesized binding has no declaration that can be renamed. Renaming
-    // another occurrence onto its name would still change which implicit
-    // receiver or global it denotes, so keep the conservative fallback.
-    if targets
-        .iter()
-        .any(|target| model.symbol(*target).is_implicit())
-    {
-        return lexical_conflict(model, symbol, new_name);
-    }
-
     let Some(function_scope) = model.function_scope_of(declaring) else {
-        return lexical_conflict(model, symbol, new_name);
+        return true;
     };
 
     let body = if function_scope == model.chunk_scope() {
         block.clone()
     } else {
         let Some(body) = find_function_block(block, model, function_scope) else {
-            return lexical_conflict(model, symbol, new_name);
+            return true;
         };
         body
     };
@@ -90,13 +94,13 @@ pub(super) fn rename_would_conflict(
         build_function(&body, model, function_scope)
     };
     let Ok(cfg) = cfg else {
-        return lexical_conflict(model, symbol, new_name);
+        return true;
     };
     let Ok(liveness) = Liveness::analyze(&cfg, model) else {
-        return lexical_conflict(model, symbol, new_name);
+        return true;
     };
     let Some(metadata) = ScopeMetadata::collect(&body, model) else {
-        return lexical_conflict(model, symbol, new_name);
+        return true;
     };
     let reachability = Reachability::analyze(&cfg);
     let context = FunctionContext {
@@ -106,35 +110,40 @@ pub(super) fn rename_would_conflict(
         reachability: &reachability,
         function_scope,
     };
-
-    let mut closure_facts: Option<ClosureFacts> = None;
-    let mut closure_facts_failed = false;
+    let closure_facts = ClosureFacts::collect(&body, model);
 
     for target in targets {
         let target_info = model.symbol(target);
         let target_scope = target_info.declaring_scope;
-        if model.function_scope_of(target_scope) != Some(function_scope) {
-            // A declaration in another function region needs a proof spanning
-            // both graphs. The lexical check remains the safe answer there.
-            return lexical_conflict(model, symbol, new_name);
-        }
+        let target_function = model.function_scope_of(target_scope);
+        let same_function = target_function == Some(function_scope);
 
         let relation = if target_scope == declaring {
             let order = scope_order(model, declaring, target);
             context.same_scope_conflict(model, symbol, target, symbol_order, order)
         } else if scope_is_within(declaring, target_scope, model) {
-            context.inner_symbol_outer_target(model, symbol, target)
+            context.inner_symbol_outer_target(
+                model,
+                closure_facts.as_ref(),
+                symbol,
+                target,
+            )
         } else if scope_is_within(target_scope, declaring, model) {
-            context.outer_symbol_inner_target(model, symbol, target)
+            context.outer_symbol_inner_target(block, model, symbol, target)
         } else {
             Some(false)
         };
 
         let Some(conflict) = relation else {
-            return lexical_conflict(model, symbol, new_name);
+            return true;
         };
         if conflict {
             return true;
+        }
+        if !same_function {
+            // The cross-function proof above already accounts for every use
+            // of the other binding, including uses inside nested closures.
+            continue;
         }
 
         let target_is_later = if target_scope == declaring {
@@ -164,39 +173,34 @@ pub(super) fn rename_would_conflict(
             continue;
         }
 
-        if closure_facts.is_none() && !closure_facts_failed {
-            match ClosureFacts::collect(&body, model) {
-                Some(facts) => closure_facts = Some(facts),
-                None => closure_facts_failed = true,
-            }
-        }
-        if closure_facts_failed {
-            return lexical_conflict(model, symbol, new_name);
-        }
-        let facts = closure_facts
-            .as_ref()
-            .expect("closure facts were collected above");
-
+        let Some(facts) = closure_facts.as_ref() else {
+            return true;
+        };
         if symbol_capture_needed {
             match context.captured_conflict(model, facts, symbol, target) {
                 Some(true) => return true,
                 Some(false) => {}
-                None => return lexical_conflict(model, symbol, new_name),
+                None => return true,
             }
         }
         if target_capture_needed {
             match context.captured_conflict(model, facts, target, symbol) {
                 Some(true) => return true,
                 Some(false) => {}
-                None => return lexical_conflict(model, symbol, new_name),
+                None => return true,
             }
         }
     }
 
     for global in globals {
-        let conflict = match context.global_conflict(model, symbol, global) {
+        let conflict = match context.global_conflict(
+            model,
+            closure_facts.as_ref(),
+            symbol,
+            *global,
+        ) {
             Some(conflict) => conflict,
-            None => return lexical_conflict(model, symbol, new_name),
+            None => return true,
         };
         if conflict {
             return true;
@@ -483,40 +487,106 @@ impl FunctionContext<'_> {
 
     fn outer_symbol_inner_target(
         &self,
+        block: &Block,
         model: &SemanticModel,
         symbol: SymbolId,
         target: SymbolId,
     ) -> Option<bool> {
+        let target_scope = model.symbol(target).declaring_scope;
+        if !Self::has_use_within(model, symbol, target_scope)? {
+            return Some(false);
+        }
+
+        let target_function = model.function_scope_of(target_scope)?;
+        if target_function != self.function_scope {
+            return self.outer_symbol_inner_target_cross(
+                block,
+                model,
+                symbol,
+                target,
+                target_function,
+                target_scope,
+            );
+        }
+
         self.declaration_site(model, target, false)?;
         let Some(target_site) = self.declaration_site(model, target, true) else {
             // A declaration that cannot execute never shadows the outer
             // binding.
             return Some(false);
         };
-        self.uses_after_in_scope(
-            model,
-            target_site,
-            symbol,
-            model.symbol(target).declaring_scope,
-        )
+        self.uses_after_in_scope(model, target_site, symbol, target_scope)
+    }
+
+    fn outer_symbol_inner_target_cross(
+        &self,
+        block: &Block,
+        model: &SemanticModel,
+        symbol: SymbolId,
+        target: SymbolId,
+        target_function: ScopeId,
+        target_scope: ScopeId,
+    ) -> Option<bool> {
+        let target_body = find_function_block(block, model, target_function)?;
+        let cfg = build_function(&target_body, model, target_function).ok()?;
+        let liveness = Liveness::analyze(&cfg, model).ok()?;
+        let metadata = ScopeMetadata::collect(&target_body, model)?;
+        let reachability = Reachability::analyze(&cfg);
+        let context = FunctionContext {
+            cfg: &cfg,
+            liveness: &liveness,
+            metadata: &metadata,
+            reachability: &reachability,
+            function_scope: target_function,
+        };
+
+        context.declaration_site(model, target, false)?;
+        let Some(target_site) = context.declaration_site(model, target, true) else {
+            return Some(false);
+        };
+        if context.uses_after_in_scope(model, target_site, symbol, target_scope)? {
+            return Some(true);
+        }
+
+        let facts = ClosureFacts::collect(&target_body, model);
+        let Some(facts) = facts else {
+            return if context.has_nested_function_use(model, symbol, target_scope)? {
+                None
+            } else {
+                Some(false)
+            };
+        };
+        context.nested_function_uses_after(model, &facts, target_site, target, symbol)
     }
 
     fn inner_symbol_outer_target(
         &self,
         model: &SemanticModel,
+        facts: Option<&ClosureFacts>,
         symbol: SymbolId,
         target: SymbolId,
     ) -> Option<bool> {
+        let shadow_scope = model.symbol(symbol).declaring_scope;
+        if !Self::has_use_within(model, target, shadow_scope)? {
+            return Some(false);
+        }
+
         self.declaration_site(model, symbol, false)?;
         let Some(symbol_site) = self.declaration_site(model, symbol, true) else {
             return Some(false);
         };
-        self.uses_after_in_scope(
-            model,
-            symbol_site,
-            target,
-            model.symbol(symbol).declaring_scope,
-        )
+        if self.uses_after_in_scope(model, symbol_site, target, shadow_scope)? {
+            return Some(true);
+        }
+
+        let Some(facts) = facts else {
+            return if self.has_nested_function_use(model, target, shadow_scope)? {
+                None
+            } else {
+                Some(false)
+            };
+        };
+        self.nested_function_uses_after(model, facts, symbol_site, symbol, target)
     }
 
     fn uses_after_in_scope(
@@ -607,9 +677,77 @@ impl FunctionContext<'_> {
         Some(false)
     }
 
+    fn has_use_within(
+        model: &SemanticModel,
+        symbol: SymbolId,
+        scope: ScopeId,
+    ) -> Option<bool> {
+        let uses = model.try_uses_of(symbol)?;
+        Some(
+            uses.iter()
+                .any(|usage| scope_is_within(usage.scope, scope, model)),
+        )
+    }
+
+    fn has_nested_function_use(
+        &self,
+        model: &SemanticModel,
+        symbol: SymbolId,
+        shadow_scope: ScopeId,
+    ) -> Option<bool> {
+        let uses = model.try_uses_of(symbol)?;
+        Some(uses.iter().any(|usage| {
+            scope_is_within(usage.scope, shadow_scope, model)
+                && model
+                    .function_scope_of(usage.scope)
+                    .is_some_and(|function| function != self.function_scope)
+        }))
+    }
+
+    /// Checks uses of `use_symbol` inside closures nested in `shadow_scope`
+    /// whose creation point is after the shadowing binding becomes visible.
+    fn nested_function_uses_after(
+        &self,
+        model: &SemanticModel,
+        facts: &ClosureFacts,
+        boundary: DeclarationSite,
+        shadow_symbol: SymbolId,
+        use_symbol: SymbolId,
+    ) -> Option<bool> {
+        let shadow_scope = model.symbol(shadow_symbol).declaring_scope;
+        for usage in model.try_uses_of(use_symbol)? {
+            if !scope_is_within(usage.scope, shadow_scope, model) {
+                continue;
+            }
+            let use_function = model.function_scope_of(usage.scope)?;
+            if use_function == self.function_scope {
+                // Direct uses are covered by the CFG statement scan.
+                continue;
+            }
+            let index = facts.closure_by_scope(use_function)?;
+            let root = facts.root(index)?;
+            let record = facts.record(root)?;
+            if !self.origin_is_within(record.creation, shadow_scope, model) {
+                continue;
+            }
+            if !self.binding_visible_at(model, shadow_symbol, boundary, record.creation)? {
+                continue;
+            }
+            if boundary.origin == Some(record.creation) {
+                return Some(true);
+            }
+            let creation = self.metadata.point_of(self.cfg, record.creation)?;
+            if self.reachable_after(boundary, creation) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
     fn global_conflict(
         &self,
         model: &SemanticModel,
+        facts: Option<&ClosureFacts>,
         symbol: SymbolId,
         global: SymbolId,
     ) -> Option<bool> {
@@ -618,21 +756,35 @@ impl FunctionContext<'_> {
             return Some(false);
         };
         let declaring = model.symbol(symbol).declaring_scope;
-        let function_scope = self.function_scope;
 
-        for usage in model.try_uses_of(global).unwrap_or(&[]) {
+        for usage in model.try_uses_of(global)? {
             if !scope_is_within(usage.scope, declaring, model) {
                 continue;
             }
-            // Code in a nested function can run after the local declaration
-            // even when the closure was created earlier. Keep the conservative
-            // conflict for every global use reached through a function
-            // boundary.
-            if model.function_scope_of(usage.scope) != Some(function_scope) {
+            let use_function = model.function_scope_of(usage.scope)?;
+            if use_function == self.function_scope {
+                continue;
+            }
+            let Some(facts) = facts else {
+                return None;
+            };
+            let index = facts.closure_by_scope(use_function)?;
+            let root = facts.root(index)?;
+            let record = facts.record(root)?;
+            if !self.origin_is_within(record.creation, declaring, model) {
+                continue;
+            }
+            if !self.binding_visible_at(model, symbol, site, record.creation)? {
+                continue;
+            }
+            if record.creation == site.origin {
+                return Some(true);
+            }
+            let creation = self.metadata.point_of(self.cfg, record.creation)?;
+            if self.reachable_after(site, creation) {
                 return Some(true);
             }
         }
-
         self.uses_after_in_scope(model, site, global, declaring)
     }
 
@@ -822,35 +974,6 @@ fn scope_is_within(scope: ScopeId, ancestor: ScopeId, model: &SemanticModel) -> 
     false
 }
 
-fn lexical_conflict(model: &SemanticModel, symbol: SymbolId, new_name: &str) -> bool {
-    let declaring = model.symbol(symbol).declaring_scope;
-    let mut visible = vec![declaring];
-    let mut index = 0;
-    while index < visible.len() {
-        let scope = visible[index];
-        visible.extend(model.scope(scope).children.iter().copied());
-        index += 1;
-    }
-    let mut ancestor = model.scope(declaring).parent;
-    while let Some(scope) = ancestor {
-        visible.push(scope);
-        ancestor = model.scope(scope).parent;
-    }
-    for scope in &visible {
-        for &other in &model.scope(*scope).symbols {
-            if other != symbol && model.symbol(other).name == new_name {
-                return true;
-            }
-        }
-    }
-    model.symbols.iter().any(|candidate| {
-        candidate.kind == SymbolKind::Global
-            && candidate.name == new_name
-            && candidate.id != symbol
-            && candidate.name != ENVIRONMENT_NAME
-    })
-}
-
 fn find_function_block(block: &Block, model: &SemanticModel, target: ScopeId) -> Option<Block> {
     struct Finder<'a> {
         model: &'a SemanticModel,
@@ -878,6 +1001,9 @@ fn find_function_block(block: &Block, model: &SemanticModel, target: ScopeId) ->
 struct ScopeMetadata {
     origin_scope: HashMap<StatementOrigin, ScopeId>,
     repeat_condition_scope: HashMap<StatementOrigin, ScopeId>,
+    repeat_condition_block: HashMap<StatementOrigin, BlockIdentity>,
+    block_parent: HashMap<BlockIdentity, (BlockIdentity, u32)>,
+    local_functions: HashSet<StatementOrigin>,
 }
 
 impl ScopeMetadata {
@@ -885,9 +1011,25 @@ impl ScopeMetadata {
         let mut metadata = Self {
             origin_scope: HashMap::new(),
             repeat_condition_scope: HashMap::new(),
+            repeat_condition_block: HashMap::new(),
+            block_parent: HashMap::new(),
+            local_functions: HashSet::new(),
         };
         metadata.collect_block(block, model)?;
         Some(metadata)
+    }
+
+    fn collect_child(
+        &mut self,
+        block: &Block,
+        parent: BlockIdentity,
+        index: usize,
+        model: &SemanticModel,
+    ) -> Option<()> {
+        let identity = block.get_identity()?;
+        self.block_parent
+            .insert(identity, (parent, index as u32));
+        self.collect_block(block, model)
     }
 
     fn collect_block(&mut self, block: &Block, model: &SemanticModel) -> Option<()> {
@@ -900,28 +1042,36 @@ impl ScopeMetadata {
             };
             self.origin_scope.insert(origin, scope);
             match statement {
-                Statement::Do(statement) => self.collect_block(statement.get_block(), model)?,
+                Statement::Do(statement) => {
+                    self.collect_child(statement.get_block(), identity, index, model)?
+                }
                 Statement::GenericFor(statement) => {
-                    self.collect_block(statement.get_block(), model)?;
+                    self.collect_child(statement.get_block(), identity, index, model)?;
                 }
                 Statement::If(statement) => {
                     for branch in statement.iter_branches() {
-                        self.collect_block(branch.get_block(), model)?;
+                        self.collect_child(branch.get_block(), identity, index, model)?;
                     }
                     if let Some(block) = statement.get_else_block() {
-                        self.collect_block(block, model)?;
+                        self.collect_child(block, identity, index, model)?;
                     }
                 }
+                Statement::LocalFunction(_) => {
+                    self.local_functions.insert(origin);
+                }
                 Statement::NumericFor(statement) => {
-                    self.collect_block(statement.get_block(), model)?;
+                    self.collect_child(statement.get_block(), identity, index, model)?;
                 }
                 Statement::Repeat(statement) => {
-                    let body_scope = model.try_scope_of(statement.get_block()).ok()?;
+                    let body = statement.get_block();
+                    let body_scope = model.try_scope_of(body).ok()?;
+                    let body_identity = body.get_identity()?;
                     self.repeat_condition_scope.insert(origin, body_scope);
-                    self.collect_block(statement.get_block(), model)?;
+                    self.repeat_condition_block.insert(origin, body_identity);
+                    self.collect_child(body, identity, index, model)?;
                 }
                 Statement::While(statement) => {
-                    self.collect_block(statement.get_block(), model)?;
+                    self.collect_child(statement.get_block(), identity, index, model)?;
                 }
                 Statement::Assign(_)
                 | Statement::Call(_)
@@ -930,7 +1080,6 @@ impl ScopeMetadata {
                 | Statement::Goto(_)
                 | Statement::Label(_)
                 | Statement::LocalAssign(_)
-                | Statement::LocalFunction(_)
                 | Statement::TypeDeclaration(_)
                 | Statement::TypeFunction(_) => {}
             }
@@ -1004,6 +1153,84 @@ impl ScopeMetadata {
         basic
             .terminator_origin
             .and_then(|origin| self.scope_of(origin))
+    }
+
+    /// Returns whether an origin is lexically inside `scope`, including the
+    /// repeat body's condition (whose CFG origin lives in the parent block).
+    fn origin_is_within(
+        &self,
+        origin: StatementOrigin,
+        scope: ScopeId,
+        model: &SemanticModel,
+    ) -> bool {
+        if self
+            .scope_of(origin)
+            .is_some_and(|origin_scope| scope_is_within(origin_scope, scope, model))
+        {
+            return true;
+        }
+        self.repeat_condition_scope
+            .get(&origin)
+            .is_some_and(|body_scope| scope_is_within(*body_scope, scope, model))
+    }
+
+    /// Returns whether a local, parameter or iteration binding is lexically in
+    /// scope at `origin`.
+    fn binding_visible_at(
+        &self,
+        model: &SemanticModel,
+        symbol: SymbolId,
+        site: DeclarationSite,
+        origin: StatementOrigin,
+    ) -> Option<bool> {
+        let info = model.try_symbol(symbol)?;
+        if matches!(site.kind, SiteKind::Parameter | SiteKind::Iteration) {
+            if let Some(origin_scope) = self.scope_of(origin) {
+                if scope_is_within(origin_scope, info.declaring_scope, model) {
+                    return Some(true);
+                }
+            }
+            return Some(
+                self.repeat_condition_scope
+                    .get(&origin)
+                    .is_some_and(|body_scope| {
+                        scope_is_within(*body_scope, info.declaring_scope, model)
+                    }),
+            );
+        }
+
+        let declaration = site.origin?;
+        if declaration == origin {
+            return Some(self.local_functions.contains(&declaration));
+        }
+        if self.repeat_condition_block.get(&origin) == Some(&declaration.block) {
+            // Every statement in a repeat body is before its `until` condition;
+            // only locals declared directly in that body remain in scope.
+            return Some(true);
+        }
+        if origin.block == declaration.block {
+            return Some(
+                origin.index > declaration.index
+                    || (origin.index == declaration.index
+                        && self.local_functions.contains(&declaration)),
+            );
+        }
+
+        let mut current = origin.block;
+        for _ in 0..self.block_parent.len().saturating_add(1) {
+            let Some((parent, statement)) = self.block_parent.get(&current).copied() else {
+                return Some(false);
+            };
+            if parent == declaration.block {
+                return Some(
+                    statement > declaration.index
+                        || (statement == declaration.index
+                            && self.local_functions.contains(&declaration)),
+                );
+            }
+            current = parent;
+        }
+        Some(false)
     }
 }
 

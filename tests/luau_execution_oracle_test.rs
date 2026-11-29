@@ -2305,11 +2305,12 @@ fn optimized_programs_keep_identical_behavior_in_lua_dialects() {
 #[test]
 fn table_field_renaming_keeps_behavior_in_lua_dialects() {
     let program = r#"
-        local t = { health = 10, mana = 2 }
+        local child = { value = 7 }
+        local t = { [1] = child, health = 10, mana = 2 }
         t.health = t.health + 5
         t["mana"] = t.mana * 3
-        print(t.health, t["mana"])
-        return t.health, t.mana
+        print(t[1].value, t.health, t["mana"])
+        return t[1].value, t.health, t.mana
     "#;
 
     let (mut block, model) = Parser::default()

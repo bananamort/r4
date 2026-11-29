@@ -21,7 +21,7 @@ use crate::nodes::{
     Statement, TableEntry, TableExpression, Type, TypeDeclarationStatement, TypeParameter,
     UnaryExpression, Variable, VariableAssignment, VariadicArgumentType,
 };
-use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+use crate::process::{DefaultVisitor, Evaluator, LuaValue, NodeProcessor, NodeVisitor};
 
 use super::{SemanticModel, SymbolId, SymbolKind};
 
@@ -67,6 +67,7 @@ impl EscapeAnalysis {
             model,
             symbols: HashMap::new(),
             computed_table_keys: HashSet::new(),
+            evaluator: Evaluator::for_dialect(model.dialect()),
             environment_written: false,
         };
         analyzer.analyze_block(block);
@@ -124,12 +125,13 @@ impl EscapeAnalysis {
             && model.is_immutable(symbol)
     }
 
-    /// Returns whether the local table constructor for `symbol` contains a
-    /// non-static `TableEntry::Index` key (`{ [expression] = value }`).
+    /// Returns whether the local table constructor for `symbol` contains a key
+    /// that can alias a string field at runtime.
     ///
-    /// A computed key can alias any string field at runtime, so a table with one
-    /// is never treated as confined. Static string keys such as `["health"]`
-    /// are visible and do not set this flag.
+    /// Static strings such as `["health"]`, including foldable string
+    /// expressions, and provably pure non-string primitive keys such as `[1]`
+    /// or `[true]` do not set this flag. Calls, identifiers, `nil`, tables,
+    /// functions and other opaque keys do.
     pub fn has_computed_constructor_key(&self, symbol: SymbolId) -> bool {
         self.computed_table_keys.contains(&symbol)
     }
@@ -178,8 +180,9 @@ impl EscapeAnalysis {
 struct EscapeAnalyzer<'m> {
     model: &'m SemanticModel,
     symbols: HashMap<SymbolId, SymbolEscape>,
-    /// Local tables whose constructor has a non-static index key.
+    /// Local tables whose constructor has a key that can alias a string field.
     computed_table_keys: HashSet<SymbolId>,
+    evaluator: Evaluator,
     /// Set when a write goes through the global environment table.
     environment_written: bool,
 }
@@ -284,7 +287,7 @@ impl EscapeAnalyzer<'_> {
                 if let Expression::Table(table) = value {
                     if let Some(symbol) = self.symbol(variable.get_identifier()) {
                         self.entry(symbol).is_table = true;
-                        if table_has_computed_key(table) {
+                        if table_has_computed_key(table, &self.evaluator) {
                             self.computed_table_keys.insert(symbol);
                         }
                     }
@@ -395,11 +398,12 @@ impl EscapeAnalyzer<'_> {
     fn record_index_access(&mut self, index: &IndexExpression) {
         if let Some(identifier) = base_identifier(index.get_prefix()) {
             if let Some(symbol) = self.symbol(identifier) {
-                match string_literal(index.get_index()) {
-                    Some(name) => {
+                match classify_table_key(&self.evaluator, index.get_index()) {
+                    TableKeyKind::String(name) => {
                         self.entry(symbol).field_reads.insert(name);
                     }
-                    None => self.entry(symbol).has_dynamic_read = true,
+                    TableKeyKind::Disjoint => {}
+                    TableKeyKind::Dynamic => self.entry(symbol).has_dynamic_read = true,
                 }
             }
         }
@@ -409,11 +413,12 @@ impl EscapeAnalyzer<'_> {
     fn record_index_read(&mut self, index: &IndexExpression) {
         if let Some(identifier) = base_identifier(index.get_prefix()) {
             if let Some(symbol) = self.symbol(identifier) {
-                match string_literal(index.get_index()) {
-                    Some(name) => {
+                match classify_table_key(&self.evaluator, index.get_index()) {
+                    TableKeyKind::String(name) => {
                         self.entry(symbol).field_reads.insert(name);
                     }
-                    None => self.entry(symbol).has_dynamic_read = true,
+                    TableKeyKind::Disjoint => {}
+                    TableKeyKind::Dynamic => self.entry(symbol).has_dynamic_read = true,
                 }
             }
         }
@@ -422,11 +427,12 @@ impl EscapeAnalyzer<'_> {
     fn record_index_write(&mut self, index: &IndexExpression) {
         if let Some(identifier) = base_identifier(index.get_prefix()) {
             if let Some(symbol) = self.symbol(identifier) {
-                match string_literal(index.get_index()) {
-                    Some(name) => {
+                match classify_table_key(&self.evaluator, index.get_index()) {
+                    TableKeyKind::String(name) => {
                         self.entry(symbol).field_writes.insert(name);
                     }
-                    None => self.entry(symbol).has_dynamic_write = true,
+                    TableKeyKind::Disjoint => {}
+                    TableKeyKind::Dynamic => self.entry(symbol).has_dynamic_write = true,
                 }
             }
         }
@@ -719,14 +725,60 @@ fn base_expression_identifier(expression: &Expression) -> Option<&Identifier> {
     }
 }
 
-/// Returns whether any index entry in a table constructor has a non-static key.
-fn table_has_computed_key(table: &TableExpression) -> bool {
+/// Returns whether any index entry in a table constructor has a key that can
+/// alias a string field.
+fn table_has_computed_key(table: &TableExpression, evaluator: &Evaluator) -> bool {
     table.iter_entries().any(|entry| {
         matches!(
             entry,
-            TableEntry::Index(index) if string_literal(index.get_key()).is_none()
+            TableEntry::Index(index)
+                if matches!(
+                    classify_table_key(evaluator, index.get_key()),
+                    TableKeyKind::Dynamic
+                )
         )
     })
+}
+
+/// The field-key space a table index expression can reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TableKeyKind {
+    /// A static UTF-8 string key, equivalent to a `.field` access.
+    String(String),
+    /// A statically known non-string primitive key. Lua keeps string and
+    /// non-string keys in disjoint namespaces.
+    Disjoint,
+    /// A key that may alias any string field, or whose evaluation is not a
+    /// provably pure non-nil primitive.
+    Dynamic,
+}
+
+/// Classifies a table constructor or index key using the dialect's evaluator.
+///
+/// Only pure expressions with no identifier environment are folded. Strings are
+/// static field names; numbers, integers and booleans cannot alias string keys;
+/// everything else stays conservatively dynamic.
+pub(crate) fn classify_table_key(evaluator: &Evaluator, expression: &Expression) -> TableKeyKind {
+    if !evaluator.is_pure(expression) {
+        return TableKeyKind::Dynamic;
+    }
+    let Some(value) = evaluator.evaluate_with(expression, &|_| None) else {
+        return TableKeyKind::Dynamic;
+    };
+    match value {
+        LuaValue::String(value) => match String::from_utf8(value) {
+            Ok(value) => TableKeyKind::String(value),
+            // Valid Lua fields are UTF-8 in this AST. A non-UTF-8 byte string
+            // cannot equal any string field we can rename.
+            Err(_) => TableKeyKind::Disjoint,
+        },
+        LuaValue::Number(_) | LuaValue::Integer(_) | LuaValue::True | LuaValue::False => {
+            TableKeyKind::Disjoint
+        }
+        LuaValue::Function | LuaValue::Nil | LuaValue::Table | LuaValue::Unknown => {
+            TableKeyKind::Dynamic
+        }
+    }
 }
 
 /// Collects the globals whose table an occurrence can mutate.
@@ -871,15 +923,6 @@ fn function_name_variable(name: &FunctionName) -> Variable {
     Variable::from(field)
 }
 
-fn string_literal(expression: &Expression) -> Option<String> {
-    match expression {
-        Expression::String(string) => std::str::from_utf8(string.get_value())
-            .ok()
-            .map(str::to_owned),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1021,7 +1064,8 @@ mod test {
     fn computed_constructor_keys_prevent_confinement() {
         for code in [
             "local t = { [key] = 1 }\nreturn 0",
-            "local t = { [1] = 1 }\nreturn 0",
+            "local t = { [nil] = 1 }\nreturn 0",
+            "local t = { [f()] = 1 }\nreturn 0",
             "local t = { [key] = 1, health = 2 }\nreturn t.health",
         ] {
             let (block, model) = Parser::default()
@@ -1044,21 +1088,34 @@ mod test {
             );
         }
 
-        let (block, model) = Parser::default()
-            .parse_analyzed("local t = { ['health'] = 1, 'keep' }\nreturn t.health")
-            .expect("the program must analyze");
-        let analysis = EscapeAnalysis::analyze(&block, &model);
-        let t = model
-            .symbols
-            .iter()
-            .find(|symbol| symbol.name == "t")
-            .expect("the local table must be modeled")
-            .id;
-        assert!(!analysis.has_computed_constructor_key(t));
-        assert!(
-            analysis.is_confined_table(&model, t),
-            "static string keys and array values preserve confinement"
-        );
+        for code in [
+            "local t = { ['health'] = 1, 'keep' }\nreturn t.health",
+            "local t = { [1] = 1 }\nreturn 0",
+            "local t = { [-1] = 1 }\nreturn 0",
+            "local t = { [1 + 1] = 1 }\nreturn 0",
+            "local t = { [true] = 1 }\nreturn 0",
+            "local t = { [false] = 1 }\nreturn 0",
+            "local t = { ['hea' .. 'lth'] = 1 }\nreturn t.health",
+        ] {
+            let (block, model) = Parser::default()
+                .parse_analyzed(code)
+                .unwrap_or_else(|error| panic!("`{code}` must analyze: {error}"));
+            let analysis = EscapeAnalysis::analyze(&block, &model);
+            let t = model
+                .symbols
+                .iter()
+                .find(|symbol| symbol.name == "t")
+                .expect("the local table must be modeled")
+                .id;
+            assert!(
+                !analysis.has_computed_constructor_key(t),
+                "`{code}` has a disjoint or static constructor key"
+            );
+            assert!(
+                analysis.is_confined_table(&model, t),
+                "`{code}` must stay confined"
+            );
+        }
     }
 
     #[test]

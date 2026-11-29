@@ -95,24 +95,44 @@ const SAME_STATEMENT: &str = "local a, b = 1, 2";
 const SAME_STATEMENT_READS_B: &str = "local a, b = 1, 2\nreturn b";
 
 #[test]
-fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {
-    for reserved in ["print", "game", "_ENV"] {
+fn targeted_rename_allows_unreferenced_host_globals_and_reserves_environment() {
+    for allowed in ["print", "math", "game", "script"] {
         let (mut block, model) = analyze("local value = 1\nreturn value");
+        let value = local_symbol(&model, "value");
+
+        rename_symbol(&mut block, &model, value, allowed).unwrap_or_else(|error| {
+            panic!("an unreferenced host global must be shadowable: {allowed}: {error}")
+        });
+        let output = generate(&block);
+        assert!(output.contains(&format!("local {allowed}")), "{output}");
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, name) in [
+        ("local value = 1\nprint(value)", "print"),
+        ("local value = 1\nreturn math.floor(value)", "math"),
+        ("local value = 1\nreturn game", "game"),
+    ] {
+        let (mut block, model) = analyze(code);
         let value = local_symbol(&model, "value");
         let original = block.clone();
 
-        let error = rename_symbol(&mut block, &model, value, reserved)
-            .expect_err("a reserved host name must not become a target");
-        assert_eq!(error.code(), "rename/conflict");
+        let error = rename_symbol(&mut block, &model, value, name)
+            .expect_err("a live host-global access must reject the shadow");
+        assert_eq!(error.code(), "rename/conflict", "`{code}`");
         assert!(matches!(
             &error,
-            RenameSymbolError::Conflict { name } if name == reserved
+            RenameSymbolError::Conflict { name: conflict } if conflict == name
         ));
         assert_eq!(block, original, "a rejected rename must not mutate the AST");
     }
 
     let (mut block, model) = analyze("local value = 1\nreturn value");
     let value = local_symbol(&model, "value");
+    let error = rename_symbol(&mut block, &model, value, "_ENV")
+        .expect_err("`_ENV` remains reserved even when unreferenced");
+    assert_eq!(error.code(), "rename/conflict");
+
     let options = RenameOptions {
         reserved_names: vec!["custom_name".to_owned()],
     };
@@ -127,6 +147,113 @@ fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {
     rename_symbol_with_options(&mut block, &model, value, "safe_name", &options)
         .expect("a non-reserved name remains usable");
     assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn host_global_shadowing_respects_lexical_closure_creation() {
+    let (mut block, model) =
+        analyze("local function log(msg) print(msg) end\nlocal a = 1\nlog(a)");
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "print")
+        .expect("a closure created before `local a` keeps its global binding");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (mut block, model) = analyze("local a = function() print(1) end\nreturn a");
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "print")
+        .expect("a local is not in scope in its own initializer");
+    assert_renamed_code_reanalyzes(&block);
+
+    for code in [
+        "local a = 1\nlocal function log() print(1) end\nreturn log",
+        "local a = 1\ndo local function log() print(1) end end\nreturn a",
+        "local a = 1\nif condition then local log = function() print(1) end return log end",
+    ] {
+        let (mut block, model) = analyze(code);
+        let a = local_symbol(&model, "a");
+        let error = rename_symbol(&mut block, &model, a, "print")
+            .expect_err("a closure created after `local a` captures the shadowing local");
+        assert_eq!(error.code(), "rename/conflict", "`{code}`");
+    }
+
+    let (mut block, model) = analyze("local function a() print(1) end\nreturn a");
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "print")
+        .expect_err("a local function is in scope inside its own body");
+    assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn cross_function_locals_only_conflict_when_the_other_binding_is_used() {
+    let code = "local obj = 1\nlocal function f(player) return player end\nreturn obj, f";
+    let (mut block, model) = analyze(code);
+    let obj = local_symbol(&model, "obj");
+    rename_symbol(&mut block, &model, obj, "player")
+        .expect("the nested parameter never reads the unrelated outer local");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (mut block, model) = analyze(code);
+    let player = kind_symbol(&model, "player", SymbolKind::Parameter);
+    rename_symbol(&mut block, &model, player, "obj")
+        .expect("the outer local is never used inside the nested function");
+    assert_renamed_code_reanalyzes(&block);
+
+    for code in [
+        "local obj = 1\nlocal function f(player) return obj end\nreturn obj, f",
+        "local obj = 1\nlocal function f(player) obj = 2 return player end\nreturn obj, f",
+        "local obj = 1\nlocal function f(player) return function() return obj end end\nreturn obj, f",
+    ] {
+        let (mut block, model) = analyze(code);
+        let obj = local_symbol(&model, "obj");
+        let player = kind_symbol(&model, "player", SymbolKind::Parameter);
+        let original = block.clone();
+
+        let error = rename_symbol(&mut block, &model, obj, "player")
+            .expect_err("the nested binding observes the outer local");
+        assert_eq!(error.code(), "rename/conflict", "`{code}`");
+        assert_eq!(block, original);
+
+        let error = rename_symbol(&mut block, &model, player, "obj")
+            .expect_err("the outer binding is used inside the nested function");
+        assert_eq!(error.code(), "rename/conflict", "`{code}`");
+        assert_eq!(block, original);
+    }
+}
+
+#[test]
+fn implicit_self_targets_use_the_same_cfg_proof() {
+    let (mut block, model) =
+        analyze("local t = {}\nfunction t:m()\n    local b = self\n    local a = 1\n    return a, b\nend\nreturn t");
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "self")
+        .expect("`self` is no longer live when `a` is declared");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (mut block, model) =
+        analyze("local t = {}\nfunction t:m()\n    local a = 1\n    return a, self\nend\nreturn t");
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "self")
+        .expect_err("a live `self` read after the local declaration must conflict");
+    assert_eq!(error.code(), "rename/conflict");
+
+    let (mut block, model) =
+        analyze("local t = {}\nfunction t:a()\n    local value = 1\n    return value\nend\nfunction t:b()\n    return self\nend\nreturn t");
+    let value = local_symbol(&model, "value");
+    rename_symbol(&mut block, &model, value, "self")
+        .expect("an unrelated method's `self` does not conflict");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (block, model) = analyze("local t = {}\nfunction t:m() return self end\nreturn t");
+    let receiver = model
+        .symbols
+        .iter()
+        .find(|symbol| symbol.is_implicit())
+        .expect("the method receiver is implicit")
+        .id;
+    let mut block = block;
+    let error = rename_symbol(&mut block, &model, receiver, "receiver")
+        .expect_err("direct renames of implicit `self` remain forbidden");
+    assert_eq!(error.code(), "rename/implicit-symbol");
 }
 
 #[test]
@@ -236,6 +363,30 @@ fn liveness_keeps_type_field_namespace_stores_alive() {
     let error = rename_symbol(&mut block, &model, replacement, "M")
         .expect_err("the type field keeps the target namespace live");
     assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn whole_file_rename_reuses_short_names_across_disjoint_lifetimes() {
+    let code = r#"
+        local first = 1
+        print(first)
+        local second = 2
+        print(second)
+        do local third = 3; print(third) end
+        do local fourth = 4; print(fourth) end
+        return 0
+    "#;
+    let (mut block, model) = analyze(code);
+
+    rename_variables(&mut block, &model).expect("whole-file renaming must succeed");
+
+    let output = generate(&block);
+    assert_eq!(
+        output.matches("local a").count(),
+        4,
+        "sequential and sibling locals should all reuse `a`: {output}"
+    );
+    assert_renamed_code_reanalyzes(&block);
 }
 
 #[test]
@@ -842,13 +993,11 @@ fn custom_globals_only_conflict_where_the_shadow_is_visible() {
         assert_eq!(error.code(), "rename/conflict", "{code}");
     }
 
-    for reserved in ["print", "game", "_ENV"] {
-        let (mut block, model) = analyze("do local a = 1; print(a) end\nreturn 0");
-        let a = local_symbol(&model, "a");
-        let error = rename_symbol(&mut block, &model, a, reserved)
-            .expect_err("host globals stay blocked even when unreferenced");
-        assert_eq!(error.code(), "rename/conflict");
-    }
+    let (mut block, model) = analyze("do local a = 1; print(a) end\nreturn 0");
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "_ENV")
+        .expect_err("`_ENV` stays blocked");
+    assert_eq!(error.code(), "rename/conflict");
 }
 
 #[test]

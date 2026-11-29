@@ -8,7 +8,6 @@ use crate::semantic::{MultiModuleModel, SemanticModel};
 use crate::utils::Permutator;
 
 use super::rename_variables::globals::ENVIRONMENT_NAME;
-use super::rename_variables::{DEFAULT_GLOBALS, ROBLOX_GLOBALS};
 
 type CharPermutator = Permutator<std::str::Chars<'static>>;
 
@@ -56,12 +55,14 @@ impl std::error::Error for NameGeneratorError {}
 ///   identifiers visible in any single scope;
 /// * for [`NameGenerator::for_whole_program`], every canonical global,
 ///   module-local symbol, type alias and goto label in the module graph;
-/// * the default Lua/Luau and Roblox host globals;
 /// * the Lua 5.2+ lexical environment name `_ENV`;
 /// * every identifier it has already generated.
 ///
-/// Consequently a generated name cannot capture or be captured by any existing
-/// binding, regardless of scope.
+/// Consequently a generated name cannot capture or be captured by any binding
+/// that exists in the analyzed tree. Host globals that the tree does not
+/// reference are deliberately not reserved: only globals actually used by the
+/// program are present in the model or whole-program index. Passes that insert
+/// new global references must arrange their own conflict proof.
 #[derive(Debug)]
 pub struct NameGenerator {
     reserved: HashSet<String>,
@@ -69,8 +70,8 @@ pub struct NameGenerator {
 }
 
 impl NameGenerator {
-    /// Builds a generator reserved against every model symbol, type symbol and
-    /// host global.
+    /// Builds a generator reserved against every model symbol, type symbol,
+    /// label and the lexical environment name.
     pub fn new(model: &SemanticModel) -> Self {
         let mut reserved: HashSet<String> = model
             .symbols
@@ -87,10 +88,10 @@ impl NameGenerator {
     /// This is the multi-module counterpart of [`Self::new`]. It reserves every
     /// canonical global, every module-local symbol, every type alias and every
     /// goto label from the graph's
-    /// [`WholeProgramIndex`](crate::semantic::WholeProgramIndex), plus the host
-    /// globals. A bundler uses it so a name minted while inlining several
-    /// modules cannot capture a binding in any of them. Globals are only
-    /// reserved, never renamed.
+    /// [`WholeProgramIndex`](crate::semantic::WholeProgramIndex), plus `_ENV`.
+    /// A bundler uses it so a name minted while inlining several modules cannot
+    /// capture a binding in any of them. Globals are only reserved, never
+    /// renamed.
     pub fn for_whole_program(graph: &MultiModuleModel) -> Self {
         let index = graph.whole_program_index();
 
@@ -112,8 +113,6 @@ impl NameGenerator {
     }
 
     fn with_host_globals(mut reserved: HashSet<String>) -> Self {
-        reserved.extend(DEFAULT_GLOBALS.iter().map(|name| (*name).to_owned()));
-        reserved.extend(ROBLOX_GLOBALS.iter().map(|name| (*name).to_owned()));
         reserved.insert(ENVIRONMENT_NAME.to_owned());
 
         Self {
@@ -130,7 +129,7 @@ impl NameGenerator {
     /// Reserves an additional name so it can never be generated.
     ///
     /// Use this for names discovered after construction; the constructors
-    /// already reserve every analyzed symbol, type, label and host global.
+    /// already reserve every analyzed symbol, type, label and `_ENV`.
     pub fn reserve(&mut self, name: impl Into<String>) {
         self.reserved.insert(name.into());
     }
@@ -190,18 +189,25 @@ impl NameGenerator {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::rules::rename_variables::{DEFAULT_GLOBALS, ROBLOX_GLOBALS};
     use crate::rules::test_support::analyze_with_tokens;
 
     #[test]
-    fn avoids_model_symbols_and_host_globals() {
+    fn avoids_model_symbols_and_reserves_only_referenced_host_globals() {
         let (_, model) =
             analyze_with_tokens("local a = 1\nlocal __R4_SELECT = 2\nreturn a + __R4_SELECT");
 
         let mut generator = NameGenerator::new(&model);
         assert!(generator.is_reserved(ENVIRONMENT_NAME));
-        let names: Vec<String> = (0..5).map(|_| generator.generate()).collect();
+        assert!(
+            !generator.is_reserved("print"),
+            "an unreferenced host global must not consume a short name"
+        );
+        assert!(
+            !generator.is_reserved("game"),
+            "an unreferenced Roblox global must not consume a short name"
+        );
 
+        let names: Vec<String> = (0..5).map(|_| generator.generate()).collect();
         let unique: std::collections::HashSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "generated names must be unique");
 
@@ -210,8 +216,6 @@ mod test {
                 !model.symbols.iter().any(|symbol| symbol.name == *name),
                 "generated `{name}` collides with a model symbol"
             );
-            assert!(!DEFAULT_GLOBALS.contains(&name.as_str()));
-            assert!(!ROBLOX_GLOBALS.contains(&name.as_str()));
         }
 
         let prefixed = generator
@@ -220,6 +224,24 @@ mod test {
         assert_ne!(
             prefixed, "__R4_SELECT",
             "the prefix collides with a model symbol"
+        );
+        assert_eq!(
+            generator
+                .generate_with_prefix("print")
+                .expect("`print` is a valid prefix"),
+            "print",
+            "an unreferenced host global must remain available"
+        );
+
+        let (_, model) = analyze_with_tokens("print(1)\nreturn game");
+        let generator = NameGenerator::new(&model);
+        assert!(
+            generator.is_reserved("print"),
+            "a referenced global is reserved through the model"
+        );
+        assert!(
+            generator.is_reserved("game"),
+            "a referenced Roblox global is reserved through the model"
         );
     }
 

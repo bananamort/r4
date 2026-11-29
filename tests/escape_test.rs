@@ -141,6 +141,28 @@ fn removes_string_indexed_dead_store() {
 }
 
 #[test]
+fn numeric_keys_do_not_keep_unrelated_string_stores_alive() {
+    let code = r#"
+        local child = {}
+        local t = { [1] = child, unused = 2, keep = 3 }
+        t.unused = 4
+        return t[1], t.keep
+    "#;
+    let (mut block, model) = analyze(code);
+    let analysis = EscapeAnalysis::analyze(&block, &model);
+    let t = local_symbol_named(&model, "t");
+    assert!(!analysis.has_dynamic_read(t));
+    assert!(!analysis.has_dynamic_write(t));
+    assert!(analysis.is_confined_table(&model, t));
+
+    assert_eq!(remove_dead_table_stores(&mut block, &model), 1);
+    let output = generate(&block);
+    assert!(!output.contains("t.unused"), "unexpected: {output}");
+    assert!(output.contains("t.keep"), "unexpected: {output}");
+    assert!(output.contains("t[1]"), "unexpected: {output}");
+}
+
+#[test]
 fn nested_field_read_is_recorded() {
     let (block, model) = analyze("local t = {}\nt.x = 1\nreturn t.x.y");
     let analysis = EscapeAnalysis::analyze(&block, &model);
@@ -199,14 +221,28 @@ fn tables_stay_confined_across_every_control_flow_statement() {
 #[test]
 fn compound_index_assignments_read_and_write_through_the_index() {
     for code in [
-        "local t = {}\nt[1] += 1\nreturn 0",
         "local t = {}\nt[k] += 1\nreturn 0",
+        "local t = {}\nt[nil] += 1\nreturn 0",
+        "local t = {}\nt[f()] += 1\nreturn 0",
     ] {
         let (block, model) = analyze(code);
         let analysis = EscapeAnalysis::analyze(&block, &model);
         let t = symbol_named(&model, "t");
         assert!(analysis.has_dynamic_read(t), "`{code}` reads dynamically");
         assert!(analysis.has_dynamic_write(t), "`{code}` writes dynamically");
+    }
+
+    for code in [
+        "local t = {}\nt[1] += 1\nreturn 0",
+        "local t = {}\nt[1 + 1] += 1\nreturn 0",
+        "local t = {}\nt[true] += 1\nreturn 0",
+    ] {
+        let (block, model) = analyze(code);
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        let t = symbol_named(&model, "t");
+        assert!(!analysis.has_dynamic_read(t), "`{code}` is static");
+        assert!(!analysis.has_dynamic_write(t), "`{code}` is static");
+        assert!(analysis.is_confined_table(&model, t), "`{code}` is confined");
     }
 }
 
@@ -279,11 +315,12 @@ fn escape_analysis_reports_unknown_symbols_as_unconfined() {
 
 #[test]
 fn parenthesized_and_index_bases_record_the_right_facts() {
-    // `(t[1]).y` reads through a parenthesized index base.
+    // `(t[1]).y` reads a disjoint numeric index through a parenthesized base.
     let (block, model) = analyze("local t = {}\nreturn (t[1]).y");
     let analysis = EscapeAnalysis::analyze(&block, &model);
     let t = symbol_named(&model, "t");
-    assert!(analysis.has_dynamic_read(t));
+    assert!(!analysis.has_dynamic_read(t));
+    assert!(analysis.is_confined_table(&model, t));
 
     // `(t + 1).y` observes `t` as a value, so it escapes.
     let (block, model) = analyze("local t = {}\nreturn (t + 1).y");
