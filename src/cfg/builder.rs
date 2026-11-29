@@ -759,60 +759,6 @@ pub fn validate_function_loop_context(
     block: &Block,
     model: &SemanticModel,
 ) -> Result<(), CfgError> {
-    use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
-
-    build_chunk(block, model)?;
-
-    struct Validator<'a> {
-        model: &'a SemanticModel,
-        error: Option<CfgError>,
-    }
-
-    impl Validator<'_> {
-        fn check(&mut self, body: &Block) {
-            if self.error.is_some() {
-                return;
-            }
-            let function_scope = match self.model.try_scope_of(body) {
-                Ok(scope) => scope,
-                Err(_) => {
-                    self.error = Some(CfgError {
-                        kind: CfgErrorKind::MissingBlockIdentity,
-                        line: None,
-                    });
-                    return;
-                }
-            };
-            if let Err(error) = build_function(body, self.model, function_scope) {
-                self.error = Some(error);
-            }
-        }
-    }
-
-    impl ImmutableProcessor for Validator<'_> {
-        fn process_statement(&mut self, statement: &crate::nodes::Statement) {
-            use crate::nodes::Statement;
-            match statement {
-                Statement::Function(function) => self.check(function.get_block()),
-                Statement::LocalFunction(function) => self.check(function.get_block()),
-                Statement::TypeFunction(function) => self.check(function.get_block()),
-                _ => {}
-            }
-        }
-
-        fn process_expression(&mut self, expression: &crate::nodes::Expression) {
-            use crate::nodes::Expression;
-            if let Expression::Function(function) = expression {
-                self.check(function.get_block());
-            }
-        }
-    }
-
-    let mut validator = Validator { model, error: None };
-    Walk::visit_block(block, &mut validator);
-
-    match validator.error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    super::regions::build_cfg_regions(block, model, super::regions::RegionSelection::AllFunctions)?;
+    Ok(())
 }

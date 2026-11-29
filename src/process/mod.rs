@@ -7,7 +7,6 @@ mod node_counter;
 mod node_processor;
 mod post_visitor;
 mod tokens;
-pub mod utils;
 mod visitors;
 
 pub use detokenize::{detokenize, detokenize_expression, detokenize_statement};

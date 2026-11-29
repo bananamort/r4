@@ -1,17 +1,17 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::cfg::analysis::{Liveness, Reachability};
 use crate::cfg::{build_chunk, build_function, BlockId, ControlFlowGraph};
 use crate::nodes::{
-    Block, FunctionAssignment, FunctionExpression, FunctionStatement, GenericForStatement,
-    Identifier, NumericForStatement, Statement, TypeField, TypeFunctionStatement, TypedIdentifier,
-    VariableAssignment,
+    is_valid_identifier, Block, FunctionAssignment, FunctionExpression, FunctionStatement,
+    GenericForStatement, Identifier, NumericForStatement, Statement, TypeField,
+    TypeFunctionStatement, TypedIdentifier, VariableAssignment,
 };
-use crate::process::utils::{identifier_permutator, is_valid_identifier};
 use crate::process::{
     DefaultVisitor, ImmutableProcessor, ImmutableVisitor, NodeProcessor, NodeVisitor, Walk,
 };
+use crate::rules::NameGenerator;
 use crate::semantic::{ScopeId, SemanticModel, SymbolId, SymbolKind};
 
 use super::globals::{DEFAULT as DEFAULT_GLOBALS, ENVIRONMENT_NAME, ROBLOX as ROBLOX_GLOBALS};
@@ -89,27 +89,14 @@ pub fn rename_variables_with_options(
 
     validate_identifiers(block, model)?;
 
-    let mut reserved: HashSet<String> = HashSet::new();
-    reserved.extend(DEFAULT_GLOBALS.iter().map(|name| (*name).to_owned()));
-    reserved.extend(ROBLOX_GLOBALS.iter().map(|name| (*name).to_owned()));
-    reserved.insert(ENVIRONMENT_NAME.to_owned());
-    reserved.extend(model.symbols.iter().map(|symbol| symbol.name.clone()));
-    reserved.extend(options.reserved_names.iter().cloned());
+    let mut names = NameGenerator::new(model);
+    for name in &options.reserved_names {
+        names.reserve(name.clone());
+    }
 
-    let mut permutator = identifier_permutator();
     let mut renames: HashMap<SymbolId, String> = HashMap::new();
-
     for &symbol in &candidates {
-        let name = loop {
-            let candidate = permutator
-                .next()
-                .expect("the identifier permutator always yields names");
-            if is_valid_identifier(&candidate) && !reserved.contains(&candidate) {
-                reserved.insert(candidate.clone());
-                break candidate;
-            }
-        };
-        renames.insert(symbol, name);
+        renames.insert(symbol, names.generate());
     }
 
     let mut renamer = Renamer {

@@ -12,6 +12,7 @@ mod block;
 mod builder;
 mod graph;
 mod provenance;
+mod regions;
 
 pub mod analysis;
 
@@ -23,3 +24,5 @@ pub use graph::{ControlFlowGraph, InvariantViolation};
 pub use provenance::{
     validate_block_identities, ConditionKind, ConditionOrigin, StatementOrigin, UnidentifiedBlock,
 };
+pub(crate) use regions::build_runtime_cfgs;
+pub use regions::{build_cfg_regions, CfgRegion, RegionSelection};

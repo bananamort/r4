@@ -1,12 +1,12 @@
 #[derive(Debug)]
-pub struct Permutator<I> {
+pub(crate) struct Permutator<I> {
     original_producer: I,
     current_producers: Vec<I>,
     root: String,
 }
 
 impl<I: Iterator + Clone> Permutator<I> {
-    pub fn new(producer: I) -> Self {
+    pub(crate) fn new(producer: I) -> Self {
         Self {
             original_producer: producer.clone(),
             current_producers: vec![producer],

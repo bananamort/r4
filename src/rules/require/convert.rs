@@ -2,8 +2,8 @@ use std::fmt;
 
 use crate::nodes::{Block, Expression, FunctionCall, Prefix, Statement};
 use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+use crate::rules::expressions_as_statement;
 use crate::semantic::SemanticModel;
-use crate::utils::expressions_as_statement;
 
 use crate::modules::{classify_require_call, require_call_line, InstanceSegment, RequireCall};
 
