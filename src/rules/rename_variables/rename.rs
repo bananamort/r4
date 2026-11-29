@@ -322,9 +322,10 @@ impl fmt::Display for RenameSymbolError {
             RenameSymbolError::ImplicitSymbol => {
                 write!(f, "the symbol has no declaration to rename")
             }
-            RenameSymbolError::Conflict { name } => {
-                write!(f, "renaming would conflict with `{name}`")
-            }
+            RenameSymbolError::Conflict { name } => write!(
+                f,
+                "renaming to `{name}` would conflict with a visible variable"
+            ),
             RenameSymbolError::UnresolvedIdentifier { name } => {
                 write!(f, "identifier `{name}` is not bound in the semantic model")
             }
@@ -559,8 +560,21 @@ fn same_scope_conflict(
     let symbol_order = symbols.iter().position(|candidate| *candidate == symbol)?;
     let target_order = symbols.iter().position(|candidate| *candidate == target)?;
     let reachability = Reachability::analyze(cfg);
-    let symbol_declaration = declaration_position(cfg, model, symbol, &reachability)?;
-    let target_declaration = declaration_position(cfg, model, target, &reachability)?;
+    // Parameters and iteration variables have no declaration statement. If
+    // either side is one of those, the intra-procedural proof cannot place the
+    // definition, so the caller must use the lexical fallback.
+    declaration_position(cfg, model, symbol, &reachability, false)?;
+    declaration_position(cfg, model, target, &reachability, false)?;
+    let symbol_declaration = declaration_position(cfg, model, symbol, &reachability, true);
+    let target_declaration = declaration_position(cfg, model, target, &reachability, true);
+
+    // If either declaration is unreachable, the name is not active on any
+    // executable path where the two bindings could overlap.
+    let (Some(symbol_declaration), Some(target_declaration)) =
+        (symbol_declaration, target_declaration)
+    else {
+        return Some(false);
+    };
 
     if symbol_order < target_order {
         // The target declaration comes later and shadows the renamed symbol
@@ -591,8 +605,12 @@ fn declaration_position(
     model: &SemanticModel,
     symbol: SymbolId,
     reachability: &Reachability,
+    reachable_only: bool,
 ) -> Option<DeclarationPosition> {
-    for block in reachability.reachable_blocks() {
+    for block in cfg.iter_block_ids() {
+        if reachable_only && !reachability.is_reachable(block) {
+            continue;
+        }
         let basic = cfg.block(block);
         for (index, statement) in basic.statements.iter().enumerate() {
             let declares = match statement {

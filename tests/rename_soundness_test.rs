@@ -354,6 +354,15 @@ fn goto_and_loop_back_edges_keep_live_ranges_apart() {
 }
 
 #[test]
+fn unreachable_same_scope_declarations_do_not_block_a_rename() {
+    let (mut block, model) = analyze("local a = 1\ndo\n    return a\nend\nlocal b = 2");
+    let a = local_symbol(&model, "a");
+    rename_symbol(&mut block, &model, a, "b")
+        .expect("the later declaration is unreachable and cannot conflict");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
 fn cfg_construction_failure_uses_the_conservative_check() {
     let (mut block, model) = analyze("local a = 1\nlocal b = 2\nreturn b");
     let a = local_symbol(&model, "a");
