@@ -413,6 +413,32 @@ mod test {
     }
 
     #[test]
+    fn ignores_captured_reads_in_unreachable_closure_blocks() {
+        let (mut block, model) = analyze_with_tokens(
+            "local captured = 1\nlocal function f()\n    do return 2 end\n    print(captured)\nend\nreturn f",
+        );
+
+        remove_unused_variables(&mut block, &model).expect("unused removal");
+
+        let output = generate(&block);
+        assert!(!output.contains("local captured"), "{output}");
+        parse(&output);
+    }
+
+    #[test]
+    fn keeps_captured_reads_in_reachable_closure_blocks() {
+        let (mut block, model) = analyze_with_tokens(
+            "local captured = 1\nlocal function f()\n    return captured\nend\nreturn f",
+        );
+
+        remove_unused_variables(&mut block, &model).expect("unused removal");
+
+        let output = generate(&block);
+        assert!(output.contains("local captured"), "{output}");
+        parse(&output);
+    }
+
+    #[test]
     fn keeps_reachable_type_field_namespaces() {
         let (mut block, model) =
             analyze_with_tokens("local M = {}\nlocal value: M.Player = nil\nreturn value");

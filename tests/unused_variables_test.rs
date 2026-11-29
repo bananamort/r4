@@ -105,6 +105,19 @@ fn goto_unreachable_reads_do_not_keep_locals_alive() {
 }
 
 #[test]
+fn captured_reads_only_in_unreachable_closure_blocks_are_ignored() {
+    let (mut block, model) = analyze(
+        "local captured = 1\nlocal function f()\n    do return 2 end\n    print(captured)\nend\nreturn f",
+    );
+
+    remove_unused_variables(&mut block, &model).expect("unused removal");
+
+    let output = generate(&block);
+    assert!(!output.contains("local captured"), "{output}");
+    Parser::default().parse(&output).expect("output parses");
+}
+
+#[test]
 fn reachable_type_field_namespace_keeps_its_local() {
     let (mut block, model) = analyze("local M = {}\nlocal value: M.Player = nil\nreturn value");
 
