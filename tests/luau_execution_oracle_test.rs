@@ -917,6 +917,28 @@ return ok
 "#,
     ),
     (
+        "dead function statements",
+        r#"
+local Unused
+
+do
+    local function helper(x)
+        return x + 1
+    end
+
+    function Unused(a)
+        return helper(a)
+    end
+end
+
+local t = {}
+function t.dead() end
+function t:dead_method() end
+print("ok")
+return "ok"
+"#,
+    ),
+    (
         "explicit type instantiation packs",
         r#"
 local function identity(value)
