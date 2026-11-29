@@ -290,7 +290,7 @@ pub enum RenameSymbolError {
     /// binding, so the rename would capture, be captured, or change global
     /// lookup.
     Conflict {
-        /// The requested name.
+        /// The existing identifier whose name causes the conflict.
         name: String,
     },
     /// The tree does not match the model: an identifier is unbound.
@@ -324,7 +324,7 @@ impl fmt::Display for RenameSymbolError {
                 write!(f, "the symbol has no declaration to rename")
             }
             RenameSymbolError::Conflict { name } => {
-                write!(f, "renaming would conflict with identifier `{name}`")
+                write!(f, "renaming would conflict with existing identifier `{name}`")
             }
             RenameSymbolError::UnresolvedIdentifier { name } => {
                 write!(f, "identifier `{name}` is not bound in the semantic model")
