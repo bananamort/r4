@@ -4367,7 +4367,7 @@ mod test {
         let luau = Parser::default().luau();
         let errors = vec![
             parser.parse("local x = ").expect_err("a syntax error"),
-            luau.parse("return f<<A...>>")
+            luau.parse(r#"return "\oo""#)
                 .expect_err("a conversion error"),
             luau.parse("return 3 & 1").expect_err("an upstream panic"),
             parser

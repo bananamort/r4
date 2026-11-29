@@ -1200,19 +1200,23 @@ fn partial_tokens_synthesize_keywords_and_commas() {
 }
 
 #[test]
-fn type_instantiation_pack_arguments_are_rejected_clearly() {
+fn type_instantiation_pack_arguments_are_supported() {
     for code in ["return f<<T, U>>", "return f<<(number), string>>"] {
-        let _ = parse_with(code, Dialect::Luau);
+        let block = parse_with(code, Dialect::Luau);
+        assert!(generate(&block).contains("<<"), "{code}");
     }
-    for code in ["return f<<A...>>", "return f<<(number), A...>>"] {
-        let error = Parser::default()
-            .dialect(Dialect::Luau)
-            .parse(code)
-            .expect_err("a type pack argument is not representable");
-        assert!(
-            !error.to_string().contains("internal conversion stack"),
-            "`{code}`: {error}"
-        );
+
+    for (code, expected) in [("return f<<A...>>", 1), ("return f<<(number), A...>>", 2)] {
+        let block = parse_with(code, Dialect::Luau);
+        let Some(r4::nodes::LastStatement::Return(statement)) = block.get_last_statement() else {
+            panic!("expected a return in `{code}`");
+        };
+        let r4::nodes::Expression::TypeInstantiation(instantiation) =
+            statement.iter_expressions().next().expect("return value")
+        else {
+            panic!("expected a type instantiation in `{code}`");
+        };
+        assert_eq!(instantiation.types_len(), expected);
     }
 }
 

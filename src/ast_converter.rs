@@ -2546,6 +2546,16 @@ impl<'a> AstConverter<'a> {
                 self.types
                     .push(TypeName::new(self.convert_token_to_identifier(name)?).into());
             }
+            TypeInfo::GenericPack { name, ellipsis } => {
+                let mut generic_pack =
+                    GenericTypePack::new(self.convert_token_to_identifier(name)?);
+
+                if self.hold_token_data {
+                    generic_pack.set_token(self.convert_token(ellipsis)?);
+                }
+
+                self.generic_type_packs.push(generic_pack);
+            }
             _ => {
                 return Err(ConvertError::TypeInfo {
                     type_info: type_info.to_string(),
