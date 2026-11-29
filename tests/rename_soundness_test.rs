@@ -78,6 +78,8 @@ const NESTED_CONFLICT: &str =
     "local function f()\n    local a = 1\n    local b = 2\n    print(a, b)\nend\nreturn f";
 const CAPTURED: &str =
     "local a = 1\nlocal function read()\n    return a\nend\nlocal b = 2\nreturn read, b";
+const SAME_STATEMENT: &str = "local a, b = 1, 2";
+const SAME_STATEMENT_READS_B: &str = "local a, b = 1, 2\nreturn b";
 
 #[test]
 fn targeted_rename_reserves_unreferenced_host_globals_and_environment() {
@@ -254,6 +256,50 @@ fn same_scope_renames_use_cfg_liveness() {
         let error = rename_symbol(&mut block, &model, symbol, to)
             .expect_err("overlapping live ranges must conflict");
         assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
+    }
+}
+
+#[test]
+fn same_statement_declarations_always_conflict() {
+    for (code, from, to) in [
+        (SAME_STATEMENT, "a", "b"),
+        (SAME_STATEMENT, "b", "a"),
+        (SAME_STATEMENT_READS_B, "a", "b"),
+        (SAME_STATEMENT_READS_B, "b", "a"),
+    ] {
+        let (mut block, model) = analyze(code);
+        let original = block.clone();
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("same-statement declarations cannot be renamed onto each other");
+        assert_eq!(error.code(), "rename/conflict", "{code}: {from} -> {to}");
+        assert!(matches!(
+            error,
+            RenameSymbolError::Conflict { name } if name == to
+        ));
+        assert_eq!(block, original, "a rejected rename must not mutate the AST");
+    }
+}
+
+#[test]
+fn write_count_conflicts_remain_conservative() {
+    for code in [
+        // `a` is reassigned before `b` is declared. This could be refined with a
+        // CFG order proof, but is intentionally rejected while the check stays
+        // conservative.
+        "local a = 1\na = 2\nprint(a)\nlocal b = 3\nreturn b",
+        // This write happens after the shadowing declaration and must remain a
+        // conflict.
+        "local a = 1\nlocal b = 3\na = 2\nreturn b",
+        // A loop write can execute after the shadowing declaration on the
+        // back-edge.
+        "local a = 1\nlocal b = 3\nwhile condition do\n    a = 2\nend\nreturn b",
+    ] {
+        let (mut block, model) = analyze(code);
+        let a = local_symbol(&model, "a");
+        let error = rename_symbol(&mut block, &model, a, "b")
+            .expect_err("the conservative write-count check must reject this rename");
+        assert_eq!(error.code(), "rename/conflict", "{code}");
     }
 }
 

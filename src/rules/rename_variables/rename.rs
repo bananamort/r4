@@ -290,7 +290,8 @@ pub enum RenameSymbolError {
     /// binding, so the rename would capture, be captured, or change global
     /// lookup.
     Conflict {
-        /// The requested name.
+        /// The conflicting identifier. For a protected source `_ENV` this is
+        /// `_ENV`; otherwise it is the requested target name.
         name: String,
     },
     /// The tree does not match the model: an identifier is unbound.
@@ -564,8 +565,17 @@ fn same_scope_conflict(
     // Parameters and iteration variables have no declaration statement. If
     // either side is one of those, the intra-procedural proof cannot place the
     // definition, so the caller must use the lexical fallback.
-    declaration_position(cfg, model, symbol, &reachability, false)?;
-    declaration_position(cfg, model, target, &reachability, false)?;
+    let symbol_any = declaration_position(cfg, model, symbol, &reachability, false)?;
+    let target_any = declaration_position(cfg, model, target, &reachability, false)?;
+
+    // A single `local a, b = ...` introduces both names at the same point.
+    // Renaming one to the other would produce `local b, b = ...`, so there is
+    // no lifetime proof that can make the rename safe. This mirrors the
+    // conservative treatment of loop variables and parameters.
+    if symbol_any.block == target_any.block && symbol_any.index == target_any.index {
+        return Some(true);
+    }
+
     let symbol_declaration = declaration_position(cfg, model, symbol, &reachability, true);
     let target_declaration = declaration_position(cfg, model, target, &reachability, true);
 
@@ -579,8 +589,12 @@ fn same_scope_conflict(
 
     if symbol_order < target_order {
         // The target declaration comes later and shadows the renamed symbol
-        // from that point on. The renamed symbol must not still be live, and it
-        // must not be written, after the shadowing declaration.
+        // from that point on. The renamed symbol must not still be live after
+        // the shadowing declaration. The write-count check is deliberately
+        // conservative for reassignments: liveness tracks reads, not whether
+        // each write executes before or after the shadowing point, so this
+        // rejects a pre-shadow reassignment too. Refining it needs a separate
+        // CFG order proof for every write.
         Some(
             liveness.is_live_after_statement(
                 target_declaration.block,
@@ -590,7 +604,8 @@ fn same_scope_conflict(
         )
     } else {
         // The target already exists when the renamed symbol is declared. Its
-        // value must be dead (and not written) from that point on.
+        // value must be dead after that point. As above, any second write keeps
+        // the conservative conflict because it may execute after the shadow.
         Some(
             liveness.is_live_after_statement(
                 symbol_declaration.block,
@@ -891,7 +906,7 @@ mod test {
 
     #[test]
     fn rename_symbol_rejects_a_visible_conflict() {
-        let (mut block, model) = analyze_with_tokens("local a, b = 1, 2\nreturn a, b");
+        let (mut block, model) = analyze_with_tokens("local a, b = 1, 2");
         let a = model
             .scope(model.chunk_scope())
             .symbols
@@ -906,9 +921,7 @@ mod test {
             error.to_string(),
             "renaming to `b` would conflict with a visible identifier"
         );
-        let output = generate(&block);
-        assert!(output.contains("local a, b = 1, 2"), "{output}");
-        assert!(output.contains("return a, b"), "{output}");
+        assert_eq!(generate(&block).trim(), "local a, b = 1, 2");
     }
 
     #[test]

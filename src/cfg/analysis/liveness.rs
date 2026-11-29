@@ -303,6 +303,13 @@ impl<'a> BlockAnalyzer<'a> {
     /// in Lua 5.2+ the global name resolves through `_ENV`. Keeping those
     /// bindings live prevents both dead-store removal and a later rename from
     /// silently changing the environment of a global access.
+    ///
+    /// Liveness is computed per basic block and does not retain the lexical
+    /// scope tree (nested function bodies are not lowered into the enclosing
+    /// graph yet either). Marking every local `_ENV` in the model is therefore
+    /// deliberately conservative: it may keep an `_ENV` from a sibling block
+    /// live, but it can never miss the environment used by a nested global
+    /// access.
     fn note_global_access(&mut self, symbol: SymbolId) {
         if self.model.symbol(symbol).kind != SymbolKind::Global {
             return;
