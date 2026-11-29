@@ -648,10 +648,12 @@ impl FunctionContext<'_> {
         let shadow_scope = model.symbol(target).declaring_scope;
 
         let mut roots = HashSet::new();
+        let mut strict = HashSet::new();
         for scope in &model.symbol(symbol).capturing_scopes {
             let index = facts.closure_by_scope(*scope)?;
             let root = facts.root(index)?;
             roots.insert(root);
+            facts.collect_ancestors(index, &mut strict)?;
         }
 
         if roots.is_empty() {
@@ -661,16 +663,17 @@ impl FunctionContext<'_> {
         let mut required = roots.clone();
         let mut queue: Vec<usize> = roots.iter().copied().collect();
         while let Some(index) = queue.pop() {
-            if !facts.confined(model, index) {
-                return Some(true);
-            }
             for scope in facts.capturing_scopes_of_binding(model, index) {
                 let capturing = facts.closure_by_scope(scope)?;
                 let root = facts.root(capturing)?;
+                facts.collect_ancestors(capturing, &mut strict)?;
                 if required.insert(root) {
                     queue.push(root);
                 }
             }
+        }
+        if strict.iter().any(|index| !facts.confined(model, *index)) {
+            return Some(true);
         }
 
         for root in required {
@@ -1066,6 +1069,20 @@ impl ClosureFacts {
             match parent {
                 Some(parent) => index = parent,
                 None => return Some(index),
+            }
+        }
+        None
+    }
+
+    fn collect_ancestors(&self, mut index: usize, chain: &mut HashSet<usize>) -> Option<()> {
+        for _ in 0..self.closures.len() {
+            if !chain.insert(index) {
+                return Some(());
+            }
+            let parent = self.closures.get(index)?.parent;
+            match parent {
+                Some(parent) => index = parent,
+                None => return Some(()),
             }
         }
         None
@@ -1748,4 +1765,3 @@ fn function_expression(expression: &Expression) -> Option<&FunctionExpression> {
         _ => None,
     }
 }
-

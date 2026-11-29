@@ -844,3 +844,30 @@ fn closure_proofs_walk_all_statement_forms() {
         .expect("confined helper invocations before the shadow point are safe");
     assert_renamed_code_reanalyzes(&block);
 }
+
+#[test]
+fn nested_escaping_closures_conflict() {
+    let code = "local a = 1\nlocal leaked = (function() return function() return a end end)()\nlocal b = 2\nreturn leaked, b";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("an escaping nested closure must reject the rename");
+    assert_eq!(error.code(), "rename/conflict");
+
+    let code = "local a = 1\nlocal b = 2\nlocal holder = { read = function() return a end }\nreturn holder, b";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("a closure created inside the shadowing statement region must conflict");
+    assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn a_closure_inside_the_later_declaration_conflicts() {
+    let code = "local a = 1\nlocal b = function() return a end\nreturn b";
+    let (mut block, model) = analyze(code);
+    let a = local_symbol(&model, "a");
+    let error = rename_symbol(&mut block, &model, a, "b")
+        .expect_err("the closure is created inside the shadowing declaration statement");
+    assert_eq!(error.code(), "rename/conflict");
+}
