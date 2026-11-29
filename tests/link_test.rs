@@ -324,7 +324,10 @@ fn top_level_declarations(block: &Block) -> (Vec<String>, Vec<String>) {
 fn assert_unique(names: &[String], namespace: &str) {
     let mut seen = std::collections::HashSet::new();
     for name in names {
-        assert!(seen.insert(name), "duplicate top-level {namespace} `{name}`");
+        assert!(
+            seen.insert(name),
+            "duplicate top-level {namespace} `{name}`"
+        );
     }
 }
 
@@ -345,8 +348,14 @@ fn bundles_colliding_names_across_modules_without_collisions() {
     );
 
     assert!(!output.contains("require("), "{output}");
-    assert!(!output.contains("a.add"), "the export read was not linked: {output}");
-    assert!(!output.contains("b.shared"), "the export read was not linked: {output}");
+    assert!(
+        !output.contains("a.add"),
+        "the export read was not linked: {output}"
+    );
+    assert!(
+        !output.contains("b.shared"),
+        "the export read was not linked: {output}"
+    );
     assert!(output.contains("__R4_VALUE_b_shared"), "{output}");
     assert!(output.contains("['a']"), "{output}");
     assert!(output.contains("['b']"), "{output}");

@@ -63,7 +63,10 @@ fn parse_with_records_each_explicit_dialect() {
         (Dialect::Lua53, "return 7 // 2, 1 | 2"),
         (Dialect::Lua54, "local x <const> = 1\nreturn x"),
         (Dialect::LuaJit, "goto done\n::done::\nreturn 0"),
-        (Dialect::Luau, "local x: number = 1\nreturn if x > 0 then x else -x"),
+        (
+            Dialect::Luau,
+            "local x: number = 1\nreturn if x > 0 then x else -x",
+        ),
         (Dialect::Default, "return 1 + 2"),
     ];
 
@@ -78,7 +81,10 @@ fn parse_with_records_each_explicit_dialect() {
 
         force_refresh(&mut session);
         assert_eq!(
-            session.model().expect("the session must re-analyze").dialect(),
+            session
+                .model()
+                .expect("the session must re-analyze")
+                .dialect(),
             dialect,
             "{dialect:?}"
         );
@@ -91,9 +97,21 @@ fn parse_with_uses_the_explicit_dialect_grammar() {
         (Dialect::Lua51, "::top::\ngoto top", "goto"),
         (Dialect::Lua51, "return 7 // 2", "floor division"),
         (Dialect::Lua51, "return 1 | 2", "bitwise operators"),
-        (Dialect::Lua51, "local x <const> = 1\nreturn x", "local attributes"),
-        (Dialect::Lua51, "local x: number = 1\nreturn x", "type annotations"),
-        (Dialect::Lua51, "return if true then 1 else 2", "if-expressions"),
+        (
+            Dialect::Lua51,
+            "local x <const> = 1\nreturn x",
+            "local attributes",
+        ),
+        (
+            Dialect::Lua51,
+            "local x: number = 1\nreturn x",
+            "type annotations",
+        ),
+        (
+            Dialect::Lua51,
+            "return if true then 1 else 2",
+            "if-expressions",
+        ),
         (Dialect::Lua52, "return 1 | 2", "bitwise operators"),
         (Dialect::Luau, "return 1 | 2", "bitwise operators"),
     ];
@@ -115,11 +133,17 @@ fn parse_with_uses_the_explicit_dialect_grammar() {
 
 #[test]
 fn from_block_uses_the_default_semantic_dialect() {
-    let block = Parser::default().lua53().parse("return '' .. 1.0").expect("valid Lua 5.3");
+    let block = Parser::default()
+        .lua53()
+        .parse("return '' .. 1.0")
+        .expect("valid Lua 5.3");
     let mut session = Session::from_block(block).expect("the block must analyze");
 
     assert_eq!(session.dialect(), Dialect::Default);
-    assert_eq!(session.model().expect("analysis").dialect(), Dialect::Default);
+    assert_eq!(
+        session.model().expect("analysis").dialect(),
+        Dialect::Default
+    );
 
     session
         .apply_semantic(canonicalize::compute_expression)
@@ -129,7 +153,9 @@ fn from_block_uses_the_default_semantic_dialect() {
 
 #[test]
 fn from_block_with_dialect_records_dialect_for_an_existing_block() {
-    let block = Parser::default().parse("return '' .. 1.0").expect("valid code");
+    let block = Parser::default()
+        .parse("return '' .. 1.0")
+        .expect("valid code");
     let mut session =
         Session::from_block_with_dialect(block, Dialect::Lua53).expect("the block must analyze");
 
@@ -165,7 +191,10 @@ fn with_dialect_invalidates_the_cached_model() {
 
     session = session.with_dialect(Dialect::Lua53);
     assert_eq!(session.dialect(), Dialect::Lua53);
-    assert_eq!(session.model().expect("re-analysis").dialect(), Dialect::Lua53);
+    assert_eq!(
+        session.model().expect("re-analysis").dialect(),
+        Dialect::Lua53
+    );
 
     session
         .apply_semantic(canonicalize::compute_expression)
@@ -180,7 +209,10 @@ fn set_dialect_invalidates_the_cached_model() {
 
     session.set_dialect(Dialect::Lua53);
     assert_eq!(session.dialect(), Dialect::Lua53);
-    assert_eq!(session.model().expect("re-analysis").dialect(), Dialect::Lua53);
+    assert_eq!(
+        session.model().expect("re-analysis").dialect(),
+        Dialect::Lua53
+    );
 
     session
         .apply_semantic(canonicalize::compute_expression)

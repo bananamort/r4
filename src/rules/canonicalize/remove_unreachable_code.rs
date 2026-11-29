@@ -422,8 +422,7 @@ mod test {
 
     #[test]
     fn does_not_optimize_type_function_bodies_as_runtime_code() {
-        let (mut block, model) =
-            analyze_with_tokens("type function f() return 1 end\nreturn 1");
+        let (mut block, model) = analyze_with_tokens("type function f() return 1 end\nreturn 1");
 
         let removed = remove_unreachable_code(&mut block, &model)
             .expect("the type function body is not a runtime CFG");

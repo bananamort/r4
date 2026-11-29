@@ -99,7 +99,9 @@ impl Session {
 
     /// Analyzes an existing block with `dialect` recorded on the model.
     pub fn from_block_with_dialect(block: Block, dialect: Dialect) -> Result<Self, SessionError> {
-        let model = SemanticAnalyzer::new().with_dialect(dialect).analyze(&block)?;
+        let model = SemanticAnalyzer::new()
+            .with_dialect(dialect)
+            .analyze(&block)?;
         Ok(Self {
             block,
             model: Some(model),

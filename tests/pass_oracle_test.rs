@@ -510,15 +510,21 @@ fn canonicalize_passes_optimize_nested_runtime_functions() {
     );
     let removed = canonicalize::remove_dead_stores(&mut block, &model)
         .expect("nested dead-store removal must succeed");
-    assert!(removed > 0, "dead store inside a local function was skipped");
+    assert!(
+        removed > 0,
+        "dead store inside a local function was skipped"
+    );
 
     let (mut block, model) = prepare_dialect(
-        "local function f()\n    return 1\n    dead()\nend\nreturn f",
+        "local function f()\n    do return 1 end\n    dead()\nend\nreturn f",
         Dialect::Default,
     );
     let removed = canonicalize::remove_unreachable_code(&mut block, &model)
         .expect("nested unreachable-code removal must succeed");
-    assert!(removed > 0, "unreachable code inside a function was skipped");
+    assert!(
+        removed > 0,
+        "unreachable code inside a function was skipped"
+    );
 
     let (mut block, model) = prepare_dialect(
         "local function f(flag)\n    local k = 1\n    if flag then\n        return k\n    end\n    return 0\nend\nreturn f",

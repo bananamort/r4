@@ -148,8 +148,8 @@ fn removes_dead_stores_inside_nested_functions() {
     use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 
     for code in [
-        "local function f()\n    local x = 1\n    x = 2\n    return x\nend\nreturn f",
-        "local f = function()\n    local x = 1\n    x = 2\n    return x\nend\nreturn f",
+        "local function f()\n    local x\n    x = 1\n    x = 2\n    return x\nend\nreturn f",
+        "local f = function()\n    local x\n    x = 1\n    x = 2\n    return x\nend\nreturn f",
     ] {
         let (mut block, model) = Parser::default()
             .parse_analyzed(code)
