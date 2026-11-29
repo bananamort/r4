@@ -685,8 +685,9 @@ fn rule_errors_are_all_triggered() {
 
     let mut unused_cfg_target = luau("break");
     let unused_cfg_model = analyze(&unused_cfg_target);
-    let unused_cfg = canonicalize::remove_unused_variables(&mut unused_cfg_target, &unused_cfg_model)
-        .expect_err("break outside a loop is rejected");
+    let unused_cfg =
+        canonicalize::remove_unused_variables(&mut unused_cfg_target, &unused_cfg_model)
+            .expect_err("break outside a loop is rejected");
 
     let (mut unused_liveness_target, unused_liveness_model) = unbound_local();
     let unused_liveness =

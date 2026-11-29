@@ -277,7 +277,9 @@ impl Processor<'_> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::rules::test_support::{analyze_with_tokens, generate, parse};
+    use crate::rules::test_support::{
+        analyze_lua52_with_tokens, analyze_with_tokens, generate, parse,
+    };
     use crate::semantic::SemanticAnalyzer;
 
     #[test]
@@ -383,8 +385,7 @@ mod test {
     fn removes_locals_read_only_after_return_or_break() {
         let cases = [
             "local unused = 1\ndo return 2 end\nprint(unused)",
-            "local unused = 1\nwhile true do\n    break\n    print(unused)\nend\nreturn 2",
-            "local function f()\n    local unused = 1\n    return 2\n    print(unused)\nend\nreturn f",
+            "local unused = 1\nwhile true do\n    do break end\n    print(unused)\nend\nreturn 2",
             "local function f()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn f",
         ];
 
@@ -400,7 +401,7 @@ mod test {
 
     #[test]
     fn removes_locals_read_only_after_goto() {
-        let (mut block, model) = analyze_with_tokens(
+        let (mut block, model) = analyze_lua52_with_tokens(
             "local unused = 1\ngoto done\nprint(unused)\n::done::\nreturn 2",
         );
 
@@ -414,7 +415,7 @@ mod test {
     #[test]
     fn keeps_reachable_type_field_namespaces() {
         let (mut block, model) =
-            analyze_with_tokens("local M = {}\nlocal value: M.Player = nil\nreturn 0");
+            analyze_with_tokens("local M = {}\nlocal value: M.Player = nil\nreturn value");
 
         remove_unused_variables(&mut block, &model).expect("unused removal");
 

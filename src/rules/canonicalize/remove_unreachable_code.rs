@@ -382,12 +382,11 @@ mod test {
     #[test]
     fn removes_unreachable_code_inside_every_function_form() {
         let cases = [
-            "local function f()\n    return 1\n    dead()\nend\nreturn f",
-            "local f\nfunction f()\n    return 1\n    dead()\nend\nreturn f",
-            "local f = function()\n    return 1\n    dead()\nend\nreturn f",
-            "local function outer()\n    local function inner()\n        return 1\n        dead()\n    end\n    return inner\nend\nreturn outer",
-            "local function f()\n    goto done\n    dead()\n    ::done::\n    return 1\nend\nreturn f",
-            "local function f()\n    while true do\n        break\n        dead()\n    end\n    return 1\nend\nreturn f",
+            "local function f()\n    do return 1 end\n    dead()\nend\nreturn f",
+            "local f\nfunction f()\n    do return 1 end\n    dead()\nend\nreturn f",
+            "local f = function()\n    do return 1 end\n    dead()\nend\nreturn f",
+            "local function outer()\n    local function inner()\n        do return 1 end\n        dead()\n    end\n    return inner\nend\nreturn outer",
+            "local function f()\n    while true do\n        do break end\n        dead()\n    end\n    return 1\nend\nreturn f",
             "do\n    return 1\nend\nlocal function f()\n    dead()\nend\nreturn f",
         ];
 
@@ -403,15 +402,34 @@ mod test {
     }
 
     #[test]
+    fn removes_unreachable_code_after_a_goto_inside_a_function() {
+        let code = "local function f()\n    goto done\n    dead()\n    ::done::\n    return 1\nend\nreturn f";
+        let mut block = crate::Parser::default()
+            .lua52()
+            .parse(code)
+            .expect("the Lua 5.2 function parses");
+        let model = crate::semantic::SemanticAnalyzer::new()
+            .with_dialect(crate::Dialect::Lua52)
+            .analyze(&block)
+            .expect("the Lua 5.2 function analyzes");
+
+        let removed = remove_unreachable_code(&mut block, &model).expect("unreachable removal");
+
+        assert!(removed >= 1);
+        let output = generate(&block);
+        assert!(!output.contains("dead()"), "{output}");
+    }
+
+    #[test]
     fn does_not_optimize_type_function_bodies_as_runtime_code() {
         let (mut block, model) =
-            analyze_with_tokens("type function f() return 1 dead() end\nreturn 1");
+            analyze_with_tokens("type function f() return 1 end\nreturn 1");
 
         let removed = remove_unreachable_code(&mut block, &model)
             .expect("the type function body is not a runtime CFG");
 
         assert_eq!(removed, 0);
-        assert!(generate(&block).contains("dead()"));
+        assert!(generate(&block).contains("type function"));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::process::utils::{identifier_permutator, is_valid_identifier, CharPermutator};
-use crate::semantic::SemanticModel;
+use crate::semantic::{MultiModuleModel, SemanticModel};
 
 use super::rename_variables::globals::ENVIRONMENT_NAME;
 use super::rename_variables::{DEFAULT_GLOBALS, ROBLOX_GLOBALS};
@@ -47,6 +47,8 @@ impl std::error::Error for NameGeneratorError {}
 ///
 /// * every symbol name in the [`SemanticModel`], which is a superset of the
 ///   identifiers visible in any single scope;
+/// * for [`NameGenerator::for_whole_program`], every canonical global,
+///   module-local symbol, type alias and goto label in the module graph;
 /// * the default Lua/Luau and Roblox host globals;
 /// * the Lua 5.2+ lexical environment name `_ENV`;
 /// * every identifier it has already generated.
@@ -70,6 +72,39 @@ impl NameGenerator {
             .collect();
         reserved.extend(model.types.iter().map(|symbol| symbol.name.clone()));
         reserved.extend(model.labels.iter().map(|label| label.name.clone()));
+        Self::with_host_globals(reserved)
+    }
+
+    /// Builds a generator reserved against every module of `graph`.
+    ///
+    /// This is the multi-module counterpart of [`Self::new`]. It reserves every
+    /// canonical global, every module-local symbol, every type alias and every
+    /// goto label from the graph's
+    /// [`WholeProgramIndex`](crate::semantic::WholeProgramIndex), plus the host
+    /// globals. A bundler uses it so a name minted while inlining several
+    /// modules cannot capture a binding in any of them. Globals are only
+    /// reserved, never renamed.
+    pub fn for_whole_program(graph: &MultiModuleModel) -> Self {
+        let index = graph.whole_program_index();
+
+        let mut reserved: HashSet<String> = HashSet::new();
+        for global in index.globals() {
+            reserved.insert(global.name.clone());
+        }
+        for symbol in index.locals() {
+            reserved.insert(index.symbol(graph, *symbol).name.clone());
+        }
+        for r#type in index.types() {
+            reserved.insert(index.type_symbol(graph, *r#type).name.clone());
+        }
+        for label in index.labels() {
+            reserved.insert(index.goto_label(graph, *label).name.clone());
+        }
+
+        Self::with_host_globals(reserved)
+    }
+
+    fn with_host_globals(mut reserved: HashSet<String>) -> Self {
         reserved.extend(DEFAULT_GLOBALS.iter().map(|name| (*name).to_owned()));
         reserved.extend(ROBLOX_GLOBALS.iter().map(|name| (*name).to_owned()));
         reserved.insert(ENVIRONMENT_NAME.to_owned());
@@ -87,8 +122,8 @@ impl NameGenerator {
 
     /// Reserves an additional name so it can never be generated.
     ///
-    /// Bundlers use this to reserve the symbols of every module they inline,
-    /// not just the symbols of the root model.
+    /// Use this for names discovered after construction; the constructors
+    /// already reserve every analyzed symbol, type, label and host global.
     pub fn reserve(&mut self, name: impl Into<String>) {
         self.reserved.insert(name.into());
     }

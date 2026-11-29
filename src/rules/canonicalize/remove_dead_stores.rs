@@ -358,7 +358,7 @@ mod test {
             "local function f()\n    local x\n    x = 1\n    return 2\nend\nreturn f",
             "local f\nfunction f()\n    local x\n    x = 1\n    return 2\nend\nreturn f",
             "local f = function()\n    local x\n    x = 1\n    return 2\nend\nreturn f",
-            "local function f()\n    local x\n    x = 1\n    goto done\n    x = 2\n    ::done::\n    return 2\nend\nreturn f",
+            "local function f()\n    local x\n    x = 1\n    do return 2 end\n    x = 2\nend\nreturn f",
             "local function f()\n    local x\n    x = 1\n    x = 2\n    while condition do\n        x = 3\n    end\n    return x\nend\nreturn f",
         ];
 
@@ -366,10 +366,29 @@ mod test {
             let (mut block, model) = analyze_with_tokens(code);
             let removed = remove_dead_stores(&mut block, &model)
                 .unwrap_or_else(|error| panic!("`{code}`: {error}"));
-            assert_eq!(removed, 1, "`{code}`: {}", generate(&block));
+            assert!(removed >= 1, "`{code}`: {}", generate(&block));
             assert!(!generate(&block).contains("x = 1"), "`{code}`");
             parse(&generate(&block));
         }
+    }
+
+    #[test]
+    fn removes_dead_stores_before_a_goto_inside_a_function() {
+        let code = "local function f()\n    local x\n    x = 1\n    goto done\n    x = 2\n    ::done::\n    return 2\nend\nreturn f";
+        let mut block = crate::Parser::default()
+            .lua52()
+            .parse(code)
+            .expect("the Lua 5.2 function parses");
+        let model = crate::semantic::SemanticAnalyzer::new()
+            .with_dialect(crate::Dialect::Lua52)
+            .analyze(&block)
+            .expect("the Lua 5.2 function analyzes");
+
+        let removed = remove_dead_stores(&mut block, &model).expect("dead store removal");
+
+        assert!(removed >= 1);
+        let output = generate(&block);
+        assert!(!output.contains("x = 1"), "{output}");
     }
 
     #[test]

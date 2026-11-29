@@ -49,3 +49,29 @@ fn licm_error_renders_and_converts() {
     .into();
     assert!(!converted.to_string().is_empty());
 }
+#[test]
+fn hoists_loop_invariants_inside_nested_functions() {
+    use r4::generator::{LuaGenerator, ReadableLuaGenerator};
+    use r4::rules::canonicalize::hoist_loop_invariants;
+    use r4::semantic::SemanticAnalyzer;
+    use r4::Parser;
+
+    let code = "local function f(base)\n    while condition do\n        local x = base\n        use(x)\n    end\nend\nreturn f";
+    let (mut block, model) = Parser::default()
+        .parse_analyzed(code)
+        .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+    let hoisted = hoist_loop_invariants(&mut block, &model).expect("hoisting");
+    assert_eq!(hoisted, 1);
+
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let output = generator.into_string();
+    assert!(output.matches("= base").count() == 1, "{output}");
+
+    let reparsed = Parser::default()
+        .parse(&output)
+        .unwrap_or_else(|error| panic!("hoisted output does not parse: {error}"));
+    SemanticAnalyzer::new()
+        .analyze(&reparsed)
+        .expect("hoisted output must analyze");
+}

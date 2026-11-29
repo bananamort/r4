@@ -227,16 +227,9 @@ fn bundle_graph(resolved: ResolvedModules) -> Result<Block, BundleError> {
         order,
     } = resolved;
 
-    let mut names = NameGenerator::new(&graph.module(root).model);
-    for module in graph.iter_ids() {
-        let module = graph.module(module);
-        for symbol in &module.model.symbols {
-            names.reserve(symbol.name.clone());
-        }
-        for type_symbol in &module.model.types {
-            names.reserve(type_symbol.name.clone());
-        }
-    }
+    // Reserve every binding in the whole graph up front, so loader, link and
+    // hoisted-type names cannot shadow a symbol in any module.
+    let mut names = NameGenerator::for_whole_program(&graph);
 
     validate_cross_module_types(&graph, &order, root)?;
     let linked_values = link::link_exported_values(&mut graph, root, &order, &mut names);

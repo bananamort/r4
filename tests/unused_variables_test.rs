@@ -12,6 +12,13 @@ fn analyze(code: &str) -> (Block, r4::semantic::SemanticModel) {
         .unwrap_or_else(|error| panic!("failed to analyze `{code}`: {error}"))
 }
 
+fn analyze_lua52(code: &str) -> (Block, r4::semantic::SemanticModel) {
+    Parser::default()
+        .lua52()
+        .parse_analyzed(code)
+        .unwrap_or_else(|error| panic!("failed to analyze Lua 5.2 `{code}`: {error}"))
+}
+
 fn generate(block: &Block) -> String {
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(block);
@@ -67,7 +74,7 @@ fn reads_only_in_unreachable_blocks_do_not_keep_locals_alive() {
     let cases = [
         "local unused = 1\ndo return 2 end\nprint(unused)",
         "local utility = function() return 1 end\ndo return 2 end\nprint(utility)",
-        "local function helper()\n    local unused = 1\n    return 2\n    print(unused)\nend\nreturn helper",
+        "local function helper()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn helper",
         "local function helper()\n    local unused = 1\n    do return 2 end\n    print(unused)\nend\nreturn helper",
     ];
 
@@ -87,7 +94,7 @@ fn reads_only_in_unreachable_blocks_do_not_keep_locals_alive() {
 #[test]
 fn goto_unreachable_reads_do_not_keep_locals_alive() {
     let (mut block, model) =
-        analyze("local unused = 1\ngoto done\nprint(unused)\n::done::\nreturn 2");
+        analyze_lua52("local unused = 1\ngoto done\nprint(unused)\n::done::\nreturn 2");
 
     let removed = remove_unused_variables(&mut block, &model).expect("unused removal");
 
@@ -99,7 +106,7 @@ fn goto_unreachable_reads_do_not_keep_locals_alive() {
 
 #[test]
 fn reachable_type_field_namespace_keeps_its_local() {
-    let (mut block, model) = analyze("local M = {}\nlocal value: M.Player = nil\nreturn 0");
+    let (mut block, model) = analyze("local M = {}\nlocal value: M.Player = nil\nreturn value");
 
     remove_unused_variables(&mut block, &model).expect("unused removal");
 

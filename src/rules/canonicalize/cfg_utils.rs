@@ -5,11 +5,9 @@
 //! separate region. Type functions run at type-check time and are deliberately
 //! excluded from this runtime view.
 
-use crate::cfg::{
-    build_chunk, build_function, CfgError, CfgErrorKind, ControlFlowGraph,
-};
+use crate::cfg::{build_chunk, build_function, CfgError, CfgErrorKind, ControlFlowGraph};
 use crate::nodes::{Block, Expression, Statement};
-use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
+use crate::process::{ImmutableProcessor, ImmutableVisitor};
 use crate::semantic::SemanticModel;
 
 /// Builds the CFG of the chunk and every runtime nested function body.
@@ -76,10 +74,7 @@ pub(crate) fn build_runtime_cfgs(
     struct RuntimeWalk;
 
     impl ImmutableVisitor for RuntimeWalk {
-        fn visit_statement(
-            statement: &Statement,
-            processor: &mut impl ImmutableProcessor,
-        ) {
+        fn visit_statement(statement: &Statement, processor: &mut impl ImmutableProcessor) {
             processor.process_statement(statement);
             if !matches!(statement, Statement::TypeFunction(_)) {
                 Self::visit_children(statement, processor);

@@ -143,3 +143,27 @@ fn fixed_point_canonicalization_removes_typescript_to_lua_helpers() {
     let output = render(&block);
     assert_eq!(output.trim(), "return 0");
 }
+#[test]
+fn removes_dead_stores_inside_nested_functions() {
+    use r4::generator::{LuaGenerator, ReadableLuaGenerator};
+
+    for code in [
+        "local function f()\n    local x = 1\n    x = 2\n    return x\nend\nreturn f",
+        "local f = function()\n    local x = 1\n    x = 2\n    return x\nend\nreturn f",
+    ] {
+        let (mut block, model) = Parser::default()
+            .parse_analyzed(code)
+            .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+        let removed = remove_dead_stores(&mut block, &model)
+            .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+        assert!(removed >= 1, "`{code}` was not optimized");
+
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(&block);
+        let output = generator.into_string();
+        assert!(!output.contains("x = 1"), "`{code}`: {output}");
+        Parser::default()
+            .parse(&output)
+            .unwrap_or_else(|error| panic!("`{code}` output does not parse: {error}"));
+    }
+}
