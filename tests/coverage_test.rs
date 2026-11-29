@@ -1957,7 +1957,10 @@ fn token_conversion_covers_typed_and_attribute_forms() {
         ("return `first { { value = 1 } } last`", Dialect::Luau),
         ("return (value :: number) :: string", Dialect::Luau),
         ("return object:method<<T, U>>(1)", Dialect::Luau),
-        ("return object:method<<(unknown, number)>>(1)", Dialect::Luau),
+        (
+            "return object:method<<(unknown, number)>>(1)",
+            Dialect::Luau,
+        ),
         ("return f<<()>>()", Dialect::Luau),
         ("return f<<...number>>()", Dialect::Luau),
         ("return f<<T...>>()", Dialect::Luau),

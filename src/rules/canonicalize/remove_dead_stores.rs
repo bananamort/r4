@@ -295,12 +295,11 @@ mod test {
 
     #[test]
     fn removes_dead_bare_function_assignments() {
-        let (mut block, model) = analyze_with_tokens(
-            "local Unused\ndo function Unused(a) return a end end\nreturn 0",
-        );
+        let (mut block, model) =
+            analyze_with_tokens("local Unused\ndo function Unused(a) return a end end\nreturn 0");
 
-        let removed = remove_dead_stores(&mut block, &model)
-            .expect("dead function stores must be removable");
+        let removed =
+            remove_dead_stores(&mut block, &model).expect("dead function stores must be removable");
 
         assert_eq!(removed, 1);
         let output = generate(&block);
@@ -313,8 +312,8 @@ mod test {
         let (mut block, model) =
             analyze_with_tokens("local Used\nfunction Used() return 1 end\nreturn Used()");
 
-        let removed = remove_dead_stores(&mut block, &model)
-            .expect("dead store removal must succeed");
+        let removed =
+            remove_dead_stores(&mut block, &model).expect("dead store removal must succeed");
 
         assert_eq!(removed, 0);
         assert!(generate(&block).contains("function Used"));
@@ -327,8 +326,8 @@ mod test {
              function value() return 1 end\nreturn observe",
         );
 
-        let removed = remove_dead_stores(&mut block, &model)
-            .expect("dead store removal must succeed");
+        let removed =
+            remove_dead_stores(&mut block, &model).expect("dead store removal must succeed");
 
         assert_eq!(removed, 0, "the closure can observe the function value");
     }
@@ -337,8 +336,8 @@ mod test {
     fn never_removes_global_function_declarations() {
         let (mut block, model) = analyze_with_tokens("function global_name() end\nreturn 0");
 
-        let removed = remove_dead_stores(&mut block, &model)
-            .expect("dead store removal must succeed");
+        let removed =
+            remove_dead_stores(&mut block, &model).expect("dead store removal must succeed");
 
         assert_eq!(removed, 0);
         assert!(generate(&block).contains("function global_name"));

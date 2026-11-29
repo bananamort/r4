@@ -131,5 +131,4 @@ mod test {
             .parse(&output)
             .unwrap_or_else(|error| panic!("lowered method call does not parse: {error}"));
     }
-
 }

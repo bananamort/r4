@@ -1177,8 +1177,9 @@ fn filesystem_identity_deduplicates_case_aliases_when_the_filesystem_does() {
         provider.canonical_key("shared/remote")
     );
 
-    let (block, model) =
-        analyze("local a = require('./Shared/Remote')\nlocal b = require('./shared/remote')\nreturn a, b");
+    let (block, model) = analyze(
+        "local a = require('./Shared/Remote')\nlocal b = require('./shared/remote')\nreturn a, b",
+    );
     let resolved = ModuleResolver::new(&provider)
         .resolve(block, model, "main")
         .expect("resolution must succeed");

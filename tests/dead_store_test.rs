@@ -76,8 +76,8 @@ fn fixed_point_canonicalization_removes_typescript_to_lua_helpers() {
 
     for _ in 0..4 {
         let model = SemanticAnalyzer::new().analyze(&block).expect("analysis");
-        let removed_functions = remove_dead_stores(&mut block, &model)
-            .expect("dead function stores must be removable");
+        let removed_functions =
+            remove_dead_stores(&mut block, &model).expect("dead function stores must be removable");
         remove_empty_do(&mut block, &model);
 
         let model = SemanticAnalyzer::new().analyze(&block).expect("analysis");
@@ -94,7 +94,10 @@ fn fixed_point_canonicalization_removes_typescript_to_lua_helpers() {
     assert!(!output.contains("Unused"), "unexpected: {output}");
     assert!(!output.contains("helper"), "unexpected: {output}");
     assert!(!output.contains("Unused2"), "unexpected: {output}");
-    assert!(!output.contains("do"), "the empty do block must be removed: {output}");
+    assert!(
+        !output.contains("do"),
+        "the empty do block must be removed: {output}"
+    );
     assert!(output.contains("print(\"hi\")"), "unexpected: {output}");
     Parser::default()
         .parse(&output)

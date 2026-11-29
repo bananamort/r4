@@ -169,7 +169,8 @@ mod test {
 
     #[test]
     fn removes_dead_direct_field_function_stores() {
-        let (mut block, model) = analyze_with_tokens("local t = {}\nfunction t.foo() end\nreturn 0");
+        let (mut block, model) =
+            analyze_with_tokens("local t = {}\nfunction t.foo() end\nreturn 0");
 
         let removed = remove_dead_table_stores(&mut block, &model);
 
@@ -179,7 +180,8 @@ mod test {
 
     #[test]
     fn removes_dead_direct_method_function_stores() {
-        let (mut block, model) = analyze_with_tokens("local t = {}\nfunction t:foo() end\nreturn 0");
+        let (mut block, model) =
+            analyze_with_tokens("local t = {}\nfunction t:foo() end\nreturn 0");
 
         let removed = remove_dead_table_stores(&mut block, &model);
 
@@ -200,9 +202,8 @@ mod test {
 
     #[test]
     fn keeps_function_stores_when_the_body_exposes_the_table() {
-        let (mut block, model) = analyze_with_tokens(
-            "local t = {}\nfunction t.foo() return t end\nreturn 0",
-        );
+        let (mut block, model) =
+            analyze_with_tokens("local t = {}\nfunction t.foo() return t end\nreturn 0");
 
         let removed = remove_dead_table_stores(&mut block, &model);
 

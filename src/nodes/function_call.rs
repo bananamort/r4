@@ -1,6 +1,5 @@
 use crate::nodes::{
-    Arguments, Expression, Identifier, Prefix, Token, Type, TypeInstantiationTokens,
-    TypeParameter,
+    Arguments, Expression, Identifier, Prefix, Token, Type, TypeInstantiationTokens, TypeParameter,
 };
 
 /// Tokens associated with a function call.
@@ -178,7 +177,9 @@ impl FunctionCall {
     }
 
     /// Returns a mutable iterator over the type instantiations of the method.
-    pub fn iter_mut_method_type_instantiation(&mut self) -> impl Iterator<Item = &mut TypeParameter> {
+    pub fn iter_mut_method_type_instantiation(
+        &mut self,
+    ) -> impl Iterator<Item = &mut TypeParameter> {
         self.method
             .iter_mut()
             .flat_map(|method| method.types.iter_mut().flatten())

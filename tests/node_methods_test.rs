@@ -1727,7 +1727,7 @@ fn type_instantiation_nodes_accept_pack_parameters() {
         ">"
     );
 
-    let call = FunctionCall::from_name("obj")
+    let mut call = FunctionCall::from_name("obj")
         .with_type_parameter_instantiation_method("method", parameters.clone());
     assert!(call.has_method_type_instantiation());
     assert_eq!(call.get_method_type_instantiation().count(), 3);
@@ -1737,7 +1737,6 @@ fn type_instantiation_nodes_accept_pack_parameters() {
         "every type parameter is mutable"
     );
     let taken = call
-        .clone()
         .take_method_type_instantiation()
         .expect("the method instantiation exists");
     assert_eq!(taken.len(), 3);

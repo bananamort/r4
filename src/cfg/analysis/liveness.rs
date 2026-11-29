@@ -377,16 +377,6 @@ impl<'a> BlockAnalyzer<'a> {
         Ok(())
     }
 
-    fn read_types<'b>(
-        &mut self,
-        types: impl Iterator<Item = &'b Type>,
-    ) -> Result<(), LivenessError> {
-        for r#type in types {
-            self.read_type(r#type)?;
-        }
-        Ok(())
-    }
-
     fn read_type_parameters<'b>(
         &mut self,
         parameters: impl Iterator<Item = &'b TypeParameter>,

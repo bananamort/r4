@@ -40,18 +40,12 @@ impl TypeInstantiationExpression {
     /// This constructor accepts plain [`Type`] arguments for compatibility.
     /// Use [`Self::from_type_parameters`] when one or more arguments are packs.
     pub fn new(prefix: impl Into<Prefix>, types: Vec<Type>) -> Self {
-        Self::from_type_parameters(
-            prefix,
-            types.into_iter().map(TypeParameter::Type).collect(),
-        )
+        Self::from_type_parameters(prefix, types.into_iter().map(TypeParameter::Type).collect())
     }
 
     /// Creates a new type instantiation expression from arbitrary type
     /// parameters, including tuple, variadic and generic packs.
-    pub fn from_type_parameters(
-        prefix: impl Into<Prefix>,
-        types: Vec<TypeParameter>,
-    ) -> Self {
+    pub fn from_type_parameters(prefix: impl Into<Prefix>, types: Vec<TypeParameter>) -> Self {
         Self {
             prefix: prefix.into(),
             types,
