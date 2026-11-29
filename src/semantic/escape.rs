@@ -55,6 +55,7 @@ pub struct SymbolEscape {
 #[derive(Clone, Debug, Default)]
 pub struct EscapeAnalysis {
     symbols: HashMap<SymbolId, SymbolEscape>,
+    computed_table_keys: HashSet<SymbolId>,
     exposed_globals: HashSet<SymbolId>,
     global_environment_open: bool,
 }
@@ -65,6 +66,7 @@ impl EscapeAnalysis {
         let mut analyzer = EscapeAnalyzer {
             model,
             symbols: HashMap::new(),
+            computed_table_keys: HashSet::new(),
             environment_written: false,
         };
         analyzer.analyze_block(block);
@@ -73,6 +75,7 @@ impl EscapeAnalysis {
             global_environment_is_open(&analyzer.symbols, model, analyzer.environment_written);
         Self {
             symbols: analyzer.symbols,
+            computed_table_keys: analyzer.computed_table_keys,
             exposed_globals,
             global_environment_open,
         }
@@ -116,8 +119,19 @@ impl EscapeAnalysis {
         };
         info.is_table
             && !info.escapes
+            && !self.has_computed_constructor_key(symbol)
             && !model.symbol(symbol).is_captured()
             && model.is_immutable(symbol)
+    }
+
+    /// Returns whether the local table constructor for `symbol` contains a
+    /// non-static `TableEntry::Index` key (`{ [expression] = value }`).
+    ///
+    /// A computed key can alias any string field at runtime, so a table with one
+    /// is never treated as confined. Static string keys such as `["health"]`
+    /// are visible and do not set this flag.
+    pub fn has_computed_constructor_key(&self, symbol: SymbolId) -> bool {
+        self.computed_table_keys.contains(&symbol)
     }
 
     /// Returns whether the field `name` of `symbol` is read as a value.
@@ -164,6 +178,8 @@ impl EscapeAnalysis {
 struct EscapeAnalyzer<'m> {
     model: &'m SemanticModel,
     symbols: HashMap<SymbolId, SymbolEscape>,
+    /// Local tables whose constructor has a non-static index key.
+    computed_table_keys: HashSet<SymbolId>,
     /// Set when a write goes through the global environment table.
     environment_written: bool,
 }
@@ -265,9 +281,12 @@ impl EscapeAnalyzer<'_> {
             let variables: Vec<_> = assignment.iter_variables().collect();
             let values: Vec<_> = assignment.iter_values().collect();
             for (variable, value) in variables.iter().zip(values.iter()) {
-                if matches!(value, Expression::Table(_)) {
+                if let Expression::Table(table) = value {
                     if let Some(symbol) = self.symbol(variable.get_identifier()) {
                         self.entry(symbol).is_table = true;
+                        if table_has_computed_key(table) {
+                            self.computed_table_keys.insert(symbol);
+                        }
                     }
                 }
             }
@@ -456,10 +475,20 @@ impl EscapeAnalyzer<'_> {
     fn direct_identifier(&self, prefix: &Prefix) -> Option<SymbolId> {
         match prefix {
             Prefix::Identifier(identifier) => self.symbol(identifier),
-            Prefix::Parenthese(parenthese) => match parenthese.inner_expression() {
-                Expression::Identifier(identifier) => self.symbol(identifier),
-                _ => None,
-            },
+            Prefix::Parenthese(parenthese) => {
+                self.direct_expression_identifier(parenthese.inner_expression())
+            }
+            _ => None,
+        }
+    }
+
+    /// Looks through arbitrarily nested parentheses around an expression.
+    fn direct_expression_identifier(&self, expression: &Expression) -> Option<SymbolId> {
+        match expression {
+            Expression::Identifier(identifier) => self.symbol(identifier),
+            Expression::Parenthese(parenthese) => {
+                self.direct_expression_identifier(parenthese.inner_expression())
+            }
             _ => None,
         }
     }
@@ -673,13 +702,31 @@ fn root_identifier_of_expression(expression: &Expression) -> Option<&Identifier>
 fn base_identifier(prefix: &Prefix) -> Option<&Identifier> {
     match prefix {
         Prefix::Identifier(identifier) => Some(identifier),
-        Prefix::Parenthese(parenthese) => match parenthese.inner_expression() {
-            Expression::Identifier(identifier) => Some(identifier),
-            _ => None,
-        },
+        Prefix::Parenthese(parenthese) => base_expression_identifier(parenthese.inner_expression()),
         Prefix::TypeInstantiation(instantiation) => base_identifier(instantiation.get_prefix()),
         Prefix::Field(_) | Prefix::Index(_) | Prefix::Call(_) => None,
     }
+}
+
+/// Looks through arbitrarily nested parentheses in a field or index base.
+fn base_expression_identifier(expression: &Expression) -> Option<&Identifier> {
+    match expression {
+        Expression::Identifier(identifier) => Some(identifier),
+        Expression::Parenthese(parenthese) => {
+            base_expression_identifier(parenthese.inner_expression())
+        }
+        _ => None,
+    }
+}
+
+/// Returns whether any index entry in a table constructor has a non-static key.
+fn table_has_computed_key(table: &TableExpression) -> bool {
+    table.iter_entries().any(|entry| {
+        matches!(
+            entry,
+            TableEntry::Index(index) if string_literal(index.get_key()).is_none()
+        )
+    })
 }
 
 /// Collects the globals whose table an occurrence can mutate.
@@ -889,6 +936,132 @@ mod test {
                 .info(symbol)
                 .is_some_and(|info| info.field_writes.contains("dead")),
             "the function target field was not recorded"
+        );
+    }
+
+    #[test]
+    fn nested_parentheses_do_not_hide_field_or_dynamic_accesses() {
+        let (block, model) = Parser::default()
+            .parse_analyzed("local t = {}\nreturn ((t)).x")
+            .expect("the program must analyze");
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        let t = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "t")
+            .expect("the local table must be modeled")
+            .id;
+        assert!(!analysis.escapes(t));
+        assert!(analysis.is_field_read(t, "x"));
+
+        let (block, model) = Parser::default()
+            .parse_analyzed("local t = {}\n(((t))).x = 1\nreturn 0")
+            .expect("the program must analyze");
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        let t = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "t")
+            .expect("the local table must be modeled")
+            .id;
+        assert!(
+            analysis
+                .info(t)
+                .is_some_and(|info| info.field_writes.contains("x")),
+            "a nested parenthesized write is still a field write"
+        );
+        assert!(analysis.is_confined_table(&model, t));
+
+        let (block, model) = Parser::default()
+            .parse_analyzed("(((_G))).custom = 1")
+            .expect("the program must analyze");
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        assert!(
+            analysis.global_environment_is_open(),
+            "nested parentheses must not hide an environment write"
+        );
+
+        for code in [
+            "local t = {}\nreturn (((t)))[key]",
+            "local t = {}\n(((t)))[key] = 1\nreturn 0",
+        ] {
+            let (block, model) = Parser::default()
+                .parse_analyzed(code)
+                .unwrap_or_else(|error| panic!("`{code}` must analyze: {error}"));
+            let analysis = EscapeAnalysis::analyze(&block, &model);
+            let t = model
+                .symbols
+                .iter()
+                .find(|symbol| symbol.name == "t")
+                .expect("the local table must be modeled")
+                .id;
+            assert!(
+                analysis.has_dynamic_read(t) || analysis.has_dynamic_write(t),
+                "`{code}` must retain its dynamic access"
+            );
+            assert!(
+                !analysis.is_confined_table(&model, t),
+                "`{code}` must not be confined"
+            );
+        }
+
+        let (block, model) = Parser::default()
+            .parse_analyzed("local t = {}\n((t))()")
+            .expect("the program must analyze");
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        let t = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "t")
+            .expect("the local table must be modeled")
+            .id;
+        assert!(
+            analysis.escapes(t),
+            "a doubly-parenthesized call target still escapes"
+        );
+    }
+
+    #[test]
+    fn computed_constructor_keys_prevent_confinement() {
+        for code in [
+            "local t = { [key] = 1 }\nreturn 0",
+            "local t = { [1] = 1 }\nreturn 0",
+            "local t = { [key] = 1, health = 2 }\nreturn t.health",
+        ] {
+            let (block, model) = Parser::default()
+                .parse_analyzed(code)
+                .unwrap_or_else(|error| panic!("`{code}` must analyze: {error}"));
+            let analysis = EscapeAnalysis::analyze(&block, &model);
+            let t = model
+                .symbols
+                .iter()
+                .find(|symbol| symbol.name == "t")
+                .expect("the local table must be modeled")
+                .id;
+            assert!(
+                analysis.has_computed_constructor_key(t),
+                "`{code}` must report a computed constructor key"
+            );
+            assert!(
+                !analysis.is_confined_table(&model, t),
+                "`{code}` must not be confined"
+            );
+        }
+
+        let (block, model) = Parser::default()
+            .parse_analyzed("local t = { ['health'] = 1, 'keep' }\nreturn t.health")
+            .expect("the program must analyze");
+        let analysis = EscapeAnalysis::analyze(&block, &model);
+        let t = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "t")
+            .expect("the local table must be modeled")
+            .id;
+        assert!(!analysis.has_computed_constructor_key(t));
+        assert!(
+            analysis.is_confined_table(&model, t),
+            "static string keys and array values preserve confinement"
         );
     }
 

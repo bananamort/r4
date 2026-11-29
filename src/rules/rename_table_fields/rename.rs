@@ -1,0 +1,576 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::nodes::{
+    is_valid_identifier, Block, Expression, FieldExpression, FunctionAssignment, FunctionExpression,
+    FunctionName, FunctionStatement, GenericForStatement, Identifier, IndexExpression,
+    NumericForStatement, Prefix, TableEntry, TypeField, TypeFunctionStatement, TypedIdentifier,
+    VariableAssignment,
+};
+use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+use crate::semantic::{EscapeAnalysis, SemanticModel, SymbolId, SymbolKind};
+use crate::utils::Permutator;
+
+use super::{RenameTableFieldError, RenameTableFieldsError, TableFieldRenameOptions};
+
+type FieldRenames = HashMap<SymbolId, HashMap<String, String>>;
+type CharPermutator = Permutator<std::str::Chars<'static>>;
+
+const IDENTIFIER_CHARACTERS: &str =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+
+/// Renames every statically visible field of every confined local table to a
+/// short generated identifier.
+///
+/// The returned count is the number of distinct `(table, field)` bindings
+/// rewritten. Each table allocates names independently, starting with `a`, `b`,
+/// and so on, and reserves every key that occurs on that table as well as the
+/// caller's [`TableFieldRenameOptions::reserved_names`].
+///
+/// Static keys that are not valid Lua identifiers are left unchanged and remain
+/// reserved. Use [`super::rename_table_field`] to target one explicitly.
+///
+/// The pass validates every identifier in `block` before mutating it. A stale
+/// model is rejected with [`RenameTableFieldsError::UnresolvedIdentifier`] and
+/// leaves the AST untouched.
+pub fn rename_table_fields(
+    block: &mut Block,
+    model: &SemanticModel,
+) -> Result<usize, RenameTableFieldsError> {
+    rename_table_fields_with_options(block, model, &TableFieldRenameOptions::default())
+}
+
+/// Like [`rename_table_fields`], with explicit options.
+pub fn rename_table_fields_with_options(
+    block: &mut Block,
+    model: &SemanticModel,
+    options: &TableFieldRenameOptions,
+) -> Result<usize, RenameTableFieldsError> {
+    validate_identifiers(block, model)?;
+
+    let analysis = EscapeAnalysis::analyze(block, model);
+    let facts = collect_table_facts(block, model);
+
+    let mut renames = FieldRenames::new();
+    for symbol in &model.symbols {
+        let Some(table) = facts.get(&symbol.id) else {
+            continue;
+        };
+        if !is_eligible_table(model, &analysis, symbol.id, table) {
+            continue;
+        }
+        let field_renames = generate_field_names(table, options);
+        if !field_renames.is_empty() {
+            renames.insert(symbol.id, field_renames);
+        }
+    }
+
+    let renamed = renames.values().map(HashMap::len).sum();
+    if renamed == 0 {
+        return Ok(0);
+    }
+
+    apply_field_renames(block, model, &renames);
+    Ok(renamed)
+}
+
+/// Renames one static field of a confined local table.
+///
+/// The rename is rejected before any mutation when the requested name is
+/// invalid, the symbol is unknown or implicit, the tree does not match the
+/// model, the table is not confined, the field does not occur statically, or
+/// the target name is already a key on the table (or reserved by the caller).
+pub fn rename_table_field(
+    block: &mut Block,
+    model: &SemanticModel,
+    table: SymbolId,
+    field: &str,
+    new_name: &str,
+) -> Result<(), RenameTableFieldError> {
+    rename_table_field_with_options(
+        block,
+        model,
+        table,
+        field,
+        new_name,
+        &TableFieldRenameOptions::default(),
+    )
+}
+
+/// Like [`rename_table_field`], with explicit options.
+pub fn rename_table_field_with_options(
+    block: &mut Block,
+    model: &SemanticModel,
+    table: SymbolId,
+    field: &str,
+    new_name: &str,
+    options: &TableFieldRenameOptions,
+) -> Result<(), RenameTableFieldError> {
+    if !is_valid_identifier(new_name) {
+        return Err(RenameTableFieldError::UnsupportedIdentifier {
+            name: new_name.to_owned(),
+        });
+    }
+    if model.symbols.get(table.index()).map(|symbol| symbol.id) != Some(table) {
+        return Err(RenameTableFieldError::UnknownSymbol);
+    }
+    if model.symbol(table).is_implicit() {
+        return Err(RenameTableFieldError::ImplicitSymbol);
+    }
+
+    validate_identifiers(block, model).map_err(|error| match error {
+        RenameTableFieldsError::UnresolvedIdentifier { name } => {
+            RenameTableFieldError::UnresolvedIdentifier { name }
+        }
+    })?;
+
+    let analysis = EscapeAnalysis::analyze(block, model);
+    let facts = collect_table_facts(block, model);
+    let Some(table_facts) = facts.get(&table) else {
+        return Err(RenameTableFieldError::NotConfinedTable);
+    };
+    if !is_eligible_table(model, &analysis, table, table_facts) {
+        return Err(RenameTableFieldError::NotConfinedTable);
+    }
+    if !table_facts.field_set.contains(field) {
+        return Err(RenameTableFieldError::MissingField {
+            field: field.to_owned(),
+        });
+    }
+    if table_facts.field_set.contains(new_name)
+        || options
+            .reserved_names
+            .iter()
+            .any(|reserved| reserved == new_name)
+    {
+        return Err(RenameTableFieldError::Conflict {
+            name: new_name.to_owned(),
+        });
+    }
+
+    let mut field_renames = HashMap::new();
+    field_renames.insert(field.to_owned(), new_name.to_owned());
+    let mut renames = FieldRenames::new();
+    renames.insert(table, field_renames);
+    apply_field_renames(block, model, &renames);
+    Ok(())
+}
+
+#[derive(Default)]
+struct TableFacts {
+    constructor_seen: bool,
+    has_computed_key: bool,
+    fields: Vec<String>,
+    field_set: HashSet<String>,
+}
+
+impl TableFacts {
+    fn add_field(&mut self, field: &str) {
+        let field = field.to_owned();
+        if self.field_set.insert(field.clone()) {
+            self.fields.push(field);
+        }
+    }
+}
+
+fn is_eligible_table(
+    model: &SemanticModel,
+    analysis: &EscapeAnalysis,
+    symbol: SymbolId,
+    facts: &TableFacts,
+) -> bool {
+    facts.constructor_seen
+        && !facts.has_computed_key
+        && !analysis.has_computed_constructor_key(symbol)
+        && !analysis.has_dynamic_read(symbol)
+        && !analysis.has_dynamic_write(symbol)
+        && analysis.is_confined_table(model, symbol)
+        && model.symbol(symbol).kind != SymbolKind::Global
+        && !model.symbol(symbol).is_implicit()
+}
+
+fn generate_field_names(
+    table: &TableFacts,
+    options: &TableFieldRenameOptions,
+) -> HashMap<String, String> {
+    let mut reserved: HashSet<String> = table.field_set.iter().cloned().collect();
+    reserved.extend(options.reserved_names.iter().cloned());
+
+    let mut permutator = identifier_permutator();
+    let mut renames = HashMap::new();
+    for field in &table.fields {
+        if !is_valid_identifier(field) {
+            continue;
+        }
+        let new_name = loop {
+            let candidate = permutator
+                .next()
+                .expect("the identifier permutator always yields names");
+            if is_valid_identifier(&candidate) && !reserved.contains(&candidate) {
+                reserved.insert(candidate.clone());
+                break candidate;
+            }
+        };
+        renames.insert(field.clone(), new_name);
+    }
+    renames
+}
+
+fn identifier_permutator() -> CharPermutator {
+    Permutator::new(IDENTIFIER_CHARACTERS.chars())
+}
+
+fn collect_table_facts(block: &mut Block, model: &SemanticModel) -> HashMap<SymbolId, TableFacts> {
+    let mut collector = TableFactCollector {
+        model,
+        tables: HashMap::new(),
+    };
+    DefaultVisitor::visit_block(block, &mut collector);
+    collector.tables
+}
+
+struct TableFactCollector<'a> {
+    model: &'a SemanticModel,
+    tables: HashMap<SymbolId, TableFacts>,
+}
+
+impl TableFactCollector<'_> {
+    fn table(&mut self, symbol: SymbolId) -> &mut TableFacts {
+        self.tables.entry(symbol).or_default()
+    }
+
+    fn record_field(&mut self, prefix: &Prefix, name: &str) {
+        let Some(symbol) = prefix_table_symbol(self.model, prefix) else {
+            return;
+        };
+        self.table(symbol).add_field(name);
+    }
+}
+
+impl NodeProcessor for TableFactCollector<'_> {
+    fn process_local_assign_statement(&mut self, assignment: &mut VariableAssignment) {
+        let symbols: Vec<_> = assignment
+            .iter_variables()
+            .map(|variable| self.model.resolve_identifier(variable.get_identifier()))
+            .collect();
+
+        for (symbol, value) in symbols.into_iter().zip(assignment.iter_values()) {
+            let Some(symbol) = symbol else {
+                continue;
+            };
+            let Expression::Table(table) = value else {
+                continue;
+            };
+
+            let facts = self.table(symbol);
+            facts.constructor_seen = true;
+            for entry in table.iter_entries() {
+                match entry {
+                    TableEntry::Field(entry) => facts.add_field(entry.get_field().get_name()),
+                    TableEntry::Index(entry) => match static_string(entry.get_key()) {
+                        Some(field) => facts.add_field(field),
+                        None => facts.has_computed_key = true,
+                    },
+                    TableEntry::Value(_) => {}
+                }
+            }
+        }
+    }
+
+    fn process_field_expression(&mut self, field: &mut FieldExpression) {
+        self.record_field(field.get_prefix(), field.get_field().get_name());
+    }
+
+    fn process_index_expression(&mut self, index: &mut IndexExpression) {
+        let Some(field) = static_string(index.get_index()) else {
+            return;
+        };
+        self.record_field(index.get_prefix(), field);
+    }
+
+    fn process_function_statement(&mut self, function: &mut FunctionStatement) {
+        let Some((symbol, field)) = direct_function_field(self.model, function.get_name()) else {
+            return;
+        };
+        self.table(symbol).add_field(field);
+    }
+}
+
+fn direct_function_field<'a>(
+    model: &SemanticModel,
+    name: &'a FunctionName,
+) -> Option<(SymbolId, &'a str)> {
+    let symbol = model.resolve_identifier(name.get_name())?;
+    let field = name
+        .get_field_names()
+        .first()
+        .or_else(|| name.get_method())?;
+    Some((symbol, field.get_name()))
+}
+
+fn prefix_table_symbol(model: &SemanticModel, prefix: &Prefix) -> Option<SymbolId> {
+    match prefix {
+        Prefix::Identifier(identifier) => model.resolve_identifier(identifier),
+        Prefix::Parenthese(parenthese) => {
+            expression_table_symbol(model, parenthese.inner_expression())
+        }
+        Prefix::TypeInstantiation(instantiation) => {
+            prefix_table_symbol(model, instantiation.get_prefix())
+        }
+        Prefix::Field(_) | Prefix::Index(_) | Prefix::Call(_) => None,
+    }
+}
+
+fn expression_table_symbol(model: &SemanticModel, expression: &Expression) -> Option<SymbolId> {
+    match expression {
+        Expression::Identifier(identifier) => model.resolve_identifier(identifier),
+        Expression::Parenthese(parenthese) => {
+            expression_table_symbol(model, parenthese.inner_expression())
+        }
+        _ => None,
+    }
+}
+
+fn static_string(expression: &Expression) -> Option<&str> {
+    match expression {
+        Expression::String(string) => string.get_string_value(),
+        _ => None,
+    }
+}
+
+fn apply_field_renames(block: &mut Block, model: &SemanticModel, renames: &FieldRenames) {
+    let mut renamer = FieldRenamer { model, renames };
+    DefaultVisitor::visit_block(block, &mut renamer);
+}
+
+struct FieldRenamer<'a> {
+    model: &'a SemanticModel,
+    renames: &'a FieldRenames,
+}
+
+impl FieldRenamer<'_> {
+    fn renamed_field(&self, symbol: SymbolId, field: &str) -> Option<String> {
+        self.renames.get(&symbol)?.get(field).cloned()
+    }
+
+    fn rename_constructor(&self, assignment: &mut VariableAssignment) {
+        let symbols: Vec<_> = assignment
+            .iter_variables()
+            .map(|variable| self.model.resolve_identifier(variable.get_identifier()))
+            .collect();
+
+        for (symbol, value) in symbols.into_iter().zip(assignment.iter_mut_values()) {
+            let Some(symbol) = symbol else {
+                continue;
+            };
+            let Some(fields) = self.renames.get(&symbol) else {
+                continue;
+            };
+            let Expression::Table(table) = value else {
+                continue;
+            };
+
+            for entry in table.iter_mut_entries() {
+                match entry {
+                    TableEntry::Field(entry) => {
+                        let Some(new_name) = fields.get(entry.get_field().get_name()).cloned() else {
+                            continue;
+                        };
+                        entry.mutate_field().set_name(new_name);
+                    }
+                    TableEntry::Index(entry) => {
+                        let Some(field) = static_string(entry.get_key()) else {
+                            continue;
+                        };
+                        let Some(new_name) = fields.get(field).cloned() else {
+                            continue;
+                        };
+                        if let Expression::String(string) = entry.mutate_key() {
+                            string.set_value(new_name);
+                        }
+                    }
+                    TableEntry::Value(_) => {}
+                }
+            }
+        }
+    }
+}
+
+impl NodeProcessor for FieldRenamer<'_> {
+    fn process_local_assign_statement(&mut self, assignment: &mut VariableAssignment) {
+        self.rename_constructor(assignment);
+    }
+
+    fn process_field_expression(&mut self, field: &mut FieldExpression) {
+        let Some(symbol) = prefix_table_symbol(self.model, field.get_prefix()) else {
+            return;
+        };
+        let Some(new_name) = self.renamed_field(symbol, field.get_field().get_name()) else {
+            return;
+        };
+        field.mutate_field().set_name(new_name);
+    }
+
+    fn process_index_expression(&mut self, index: &mut IndexExpression) {
+        let Some(symbol) = prefix_table_symbol(self.model, index.get_prefix()) else {
+            return;
+        };
+        let Some(field) = static_string(index.get_index()) else {
+            return;
+        };
+        let Some(new_name) = self.renamed_field(symbol, field) else {
+            return;
+        };
+        if let Expression::String(string) = index.mutate_index() {
+            string.set_value(new_name);
+        }
+    }
+
+    fn process_function_statement(&mut self, function: &mut FunctionStatement) {
+        let Some(symbol) = self.model.resolve_identifier(function.get_name().get_name()) else {
+            return;
+        };
+        let (field, is_field_name) = if let Some(field) =
+            function.get_name().get_field_names().first()
+        {
+            (field.get_name().clone(), true)
+        } else {
+            let Some(method) = function.get_name().get_method() else {
+                return;
+            };
+            (method.get_name().clone(), false)
+        };
+        let Some(new_name) = self.renamed_field(symbol, &field) else {
+            return;
+        };
+
+        let name = function.mutate_function_name();
+        if is_field_name {
+            name.mutate_field_names()[0].set_name(new_name);
+        } else if let Some(method) = name.mutate_method() {
+            method.set_name(new_name);
+        }
+    }
+}
+
+/// Verifies that every identifier the renamer can resolve is bound in the
+/// model, so a stale or foreign model is rejected before any mutation.
+fn validate_identifiers(
+    block: &mut Block,
+    model: &SemanticModel,
+) -> Result<(), RenameTableFieldsError> {
+    struct Validator<'a> {
+        model: &'a SemanticModel,
+        error: Option<RenameTableFieldsError>,
+    }
+
+    impl Validator<'_> {
+        fn check(&mut self, identifier: &Identifier) {
+            if self.error.is_some() {
+                return;
+            }
+            if self.model.resolve_identifier(identifier).is_none() {
+                self.error = Some(RenameTableFieldsError::UnresolvedIdentifier {
+                    name: identifier.get_name().clone(),
+                });
+            }
+        }
+
+        fn check_parameters<'a>(&mut self, parameters: impl Iterator<Item = &'a TypedIdentifier>) {
+            for parameter in parameters {
+                self.check(parameter);
+            }
+        }
+    }
+
+    impl NodeProcessor for Validator<'_> {
+        fn process_variable_expression(&mut self, identifier: &mut Identifier) {
+            self.check(identifier);
+        }
+
+        fn process_local_assign_statement(&mut self, assignment: &mut VariableAssignment) {
+            for variable in assignment.iter_variables() {
+                self.check(variable.get_identifier());
+            }
+        }
+
+        fn process_local_function_statement(&mut self, function: &mut FunctionAssignment) {
+            self.check(function.get_identifier());
+            self.check_parameters(function.iter_parameters());
+        }
+
+        fn process_function_statement(&mut self, function: &mut FunctionStatement) {
+            self.check_parameters(function.iter_parameters());
+        }
+
+        fn process_function_expression(&mut self, function: &mut FunctionExpression) {
+            self.check_parameters(function.iter_parameters());
+        }
+
+        fn process_numeric_for_statement(&mut self, statement: &mut NumericForStatement) {
+            self.check(statement.get_identifier().get_identifier());
+        }
+
+        fn process_generic_for_statement(&mut self, statement: &mut GenericForStatement) {
+            for identifier in statement.iter_identifiers() {
+                self.check(identifier.get_identifier());
+            }
+        }
+
+        fn process_type_function(&mut self, function: &mut TypeFunctionStatement) {
+            self.check_parameters(function.iter_parameters());
+        }
+
+        fn process_type_field(&mut self, type_field: &mut TypeField) {
+            self.check(type_field.get_namespace());
+        }
+    }
+
+    let mut validator = Validator { model, error: None };
+    DefaultVisitor::visit_block(block, &mut validator);
+
+    match validator.error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::rules::test_support::{analyze, analyze_with_tokens, generate};
+
+    fn table_symbol(model: &SemanticModel, name: &str) -> SymbolId {
+        model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == name && symbol.kind == SymbolKind::Local)
+            .expect("the local table must exist")
+            .id
+    }
+
+    #[test]
+    fn renames_confined_fields_with_tokens() {
+        let (mut block, model) =
+            analyze_with_tokens("local t = { health = 1, ['mana'] = 2 }\nreturn t.health + t['mana']");
+
+        let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
+
+        assert_eq!(renamed, 2);
+        let output = generate(&block);
+        assert!(!output.contains("health"), "unexpected: {output}");
+        assert!(!output.contains("mana"), "unexpected: {output}");
+    }
+
+    #[test]
+    fn rejects_a_stale_model_before_mutation() {
+        let (_, model) = analyze("local t = { health = 1 }\nreturn t.health");
+        let table = table_symbol(&model, "t");
+        let mut stale = crate::rules::test_support::parse("local t = { health = 1 }\nreturn t.health");
+        let original = stale.clone();
+
+        let error = rename_table_field(&mut stale, &model, table, "health", "vitality")
+            .expect_err("the model does not belong to the tree");
+        assert_eq!(error.code(), "rename-table-field/unresolved-identifier");
+        assert_eq!(stale, original);
+    }
+}

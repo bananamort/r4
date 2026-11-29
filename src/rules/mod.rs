@@ -20,6 +20,7 @@ pub mod canonicalize;
 pub mod desugar;
 pub mod formatting;
 pub mod inject;
+pub mod rename_table_fields;
 pub mod rename_variables;
 pub mod require;
 

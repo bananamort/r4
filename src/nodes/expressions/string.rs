@@ -142,6 +142,19 @@ impl StringExpression {
         self.token.as_mut().unwrap()
     }
 
+    /// Replaces the string value.
+    ///
+    /// When token data is attached, the token content is rebuilt as a valid Lua
+    /// string literal while its surrounding trivia (comments and whitespace) is
+    /// preserved.
+    pub fn set_value(&mut self, value: impl IntoLuaStringValue) {
+        self.value = value.into_lua_string_value();
+        let content = write_string(&self.value);
+        if let Some(token) = &mut self.token {
+            token.replace_with_content(content);
+        }
+    }
+
     /// Returns the string value.
     #[inline]
     pub fn get_value(&self) -> &[u8] {
