@@ -146,13 +146,7 @@ fn rename_would_conflict_with_bindings(
                 context.same_scope_conflict(model, symbol, target, symbol_order, order)
             }
         } else if scope_is_within(declaring, target_scope, model) {
-            context.inner_symbol_outer_target(
-                model,
-                closure_facts.as_ref(),
-                symbol,
-                target,
-                strict,
-            )
+            context.inner_symbol_outer_target(model, closure_facts.as_ref(), symbol, target, strict)
         } else if scope_is_within(target_scope, declaring, model) {
             context.outer_symbol_inner_target(
                 block,
@@ -226,16 +220,11 @@ fn rename_would_conflict_with_bindings(
     }
 
     for global in globals {
-        let conflict = match context.global_conflict(
-            model,
-            closure_facts.as_ref(),
-            symbol,
-            *global,
-            strict,
-        ) {
-            Some(conflict) => conflict,
-            None => return true,
-        };
+        let conflict =
+            match context.global_conflict(model, closure_facts.as_ref(), symbol, *global, strict) {
+                Some(conflict) => conflict,
+                None => return true,
+            };
         if conflict {
             return true;
         }
@@ -401,14 +390,7 @@ impl FunctionContext<'_> {
                 Some(false)
             };
         };
-        self.nested_function_uses_after(
-            model,
-            facts,
-            later_site,
-            later,
-            earlier,
-            true,
-        )
+        self.nested_function_uses_after(model, facts, later_site, later, earlier, true)
     }
 
     fn declaration_site(
@@ -585,15 +567,7 @@ impl FunctionContext<'_> {
 
         let target_function = model.function_scope_of(target_scope)?;
         if target_function != self.function_scope {
-            return self.outer_symbol_inner_target_cross(
-                block,
-                model,
-                symbol,
-                target,
-                target_function,
-                target_scope,
-                strict,
-            );
+            return self.outer_symbol_inner_target_cross(block, model, symbol, target, strict);
         }
 
         self.declaration_site(model, target, false)?;
@@ -624,10 +598,10 @@ impl FunctionContext<'_> {
         model: &SemanticModel,
         symbol: SymbolId,
         target: SymbolId,
-        target_function: ScopeId,
-        target_scope: ScopeId,
         strict: bool,
     ) -> Option<bool> {
+        let target_scope = model.symbol(target).declaring_scope;
+        let target_function = model.function_scope_of(target_scope)?;
         let target_body = find_function_block(block, model, target_function)?;
         let cfg = build_function(&target_body, model, target_function).ok()?;
         let liveness = Liveness::analyze(&cfg, model).ok()?;
@@ -657,14 +631,7 @@ impl FunctionContext<'_> {
                 Some(false)
             };
         };
-        context.nested_function_uses_after(
-            model,
-            &facts,
-            target_site,
-            target,
-            symbol,
-            strict,
-        )
+        context.nested_function_uses_after(model, &facts, target_site, target, symbol, strict)
     }
 
     fn inner_symbol_outer_target(
@@ -695,14 +662,7 @@ impl FunctionContext<'_> {
                 Some(false)
             };
         };
-        self.nested_function_uses_after(
-            model,
-            facts,
-            symbol_site,
-            symbol,
-            target,
-            strict,
-        )
+        self.nested_function_uses_after(model, facts, symbol_site, symbol, target, strict)
     }
 
     fn uses_after_in_scope(
