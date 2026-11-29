@@ -4,7 +4,7 @@
 //! lexical-only conflict check cannot see: host globals, lexical `_ENV`, Luau
 //! type-field namespaces, CFG-refined same-scope renames and captured closures.
 
-use r4::generator::{LuaGenerator, ReadableLuaGenerator};
+use r4::generator::{LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
 use r4::nodes::Block;
 use r4::rules::canonicalize::{remove_assertions, remove_dead_stores, remove_unused_variables};
 use r4::rules::desugar::remove_floor_division;
@@ -180,6 +180,75 @@ fn host_global_shadowing_respects_lexical_closure_creation() {
     let error = rename_symbol(&mut block, &model, a, "print")
         .expect_err("a local function is in scope inside its own body");
     assert_eq!(error.code(), "rename/conflict");
+}
+
+#[test]
+fn parameter_and_iteration_shadowing_respects_closure_creation() {
+    for code in [
+        "local function f(value) local nested = function() print(1) end return nested end return f",
+        "for i = 1, 2 do local nested = function() print(1) end end return 0",
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "value" || symbol.name == "i")
+            .expect("the parameter or iteration variable must exist")
+            .id;
+        let error = rename_symbol(&mut block, &model, symbol, "print")
+            .expect_err("the parameter or iteration binding is visible in the closure");
+        assert_eq!(error.code(), "rename/conflict", "`{code}`");
+    }
+}
+
+#[test]
+fn sibling_function_bindings_never_conflict() {
+    let code = "local function f() local obj = 1 return obj end\nlocal function g() local player = 2 return player end\nreturn f, g";
+    let (mut block, model) = analyze(code);
+    let obj = local_symbol(&model, "obj");
+
+    rename_symbol(&mut block, &model, obj, "player")
+        .expect("sibling function scopes cannot capture each other");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn cross_function_uses_before_the_inner_declaration_are_safe() {
+    let code = "local obj = 1\nlocal function f()\n    local read = function() return obj end\n    local player = 2\n    return read(), player\nend\nreturn obj, f";
+    let (mut block, model) = analyze(code);
+    let obj = local_symbol(&model, "obj");
+    rename_symbol(&mut block, &model, obj, "player")
+        .expect("the closure is created before the inner local is visible");
+    assert_renamed_code_reanalyzes(&block);
+
+    let (mut block, model) = analyze(code);
+    let player = local_symbol(&model, "player");
+    rename_symbol(&mut block, &model, player, "obj")
+        .expect("the outer local is captured before the inner local exists");
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn whole_file_rename_preserves_tokens_and_reuses_short_names() {
+    let code = "local first = 1 -- keep first\nprint(first)\nlocal second = 2 -- keep second\nprint(second)\nreturn 0";
+    let (mut block, model) = Parser::default()
+        .preserve_tokens()
+        .parse_analyzed(code)
+        .expect("the token-preserving program must analyze");
+
+    rename_variables(&mut block, &model).expect("whole-file renaming must succeed with tokens");
+
+    let mut generator = TokenBasedLuaGenerator::new(code);
+    generator.write_block(&block);
+    let output = generator.into_string();
+    assert!(output.contains("-- keep first"), "unexpected: {output}");
+    assert!(output.contains("-- keep second"), "unexpected: {output}");
+    assert_eq!(
+        output.matches("local a").count(),
+        2,
+        "sequential locals should reuse `a`: {output}"
+    );
+    analyze_block(&parse(&output));
 }
 
 #[test]
@@ -384,6 +453,32 @@ fn whole_file_rename_reuses_short_names_across_disjoint_lifetimes() {
         output.matches("local a").count(),
         4,
         "sequential and sibling locals should all reuse `a`: {output}"
+    );
+    assert_renamed_code_reanalyzes(&block);
+}
+
+#[test]
+fn whole_file_rename_reuses_short_names_in_sibling_functions() {
+    let code = r#"
+        local function first()
+            local value = 1
+            return value
+        end
+        local function second()
+            local other = 2
+            return other
+        end
+        return first, second
+    "#;
+    let (mut block, model) = analyze(code);
+
+    rename_variables(&mut block, &model).expect("whole-file renaming must succeed");
+
+    let output = generate(&block);
+    assert_eq!(
+        output.matches("local a").count(),
+        2,
+        "both sibling function locals should reuse `a`: {output}"
     );
     assert_renamed_code_reanalyzes(&block);
 }

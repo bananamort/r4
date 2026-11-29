@@ -219,7 +219,8 @@ fn numeric_keys_are_disjoint_and_do_not_block_field_renaming() {
 
 #[test]
 fn static_string_concatenation_keys_are_renamed_as_fields() {
-    let code = "local t = { [\"hea\" .. \"lth\"] = 1 }\nreturn t.health";
+    let code =
+        "local t = { [\"hea\" .. \"lth\"] = 1 }\nt[\"hea\" .. \"lth\"] = t[\"hea\" .. \"lth\"] + 1\nreturn t.health";
     let (mut block, model) = analyze(code);
 
     let renamed = rename_table_fields(&mut block, &model).expect("the table is confined");
