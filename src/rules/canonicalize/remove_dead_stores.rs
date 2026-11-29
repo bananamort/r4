@@ -4,9 +4,10 @@ use std::fmt;
 use bitvec::prelude::*;
 
 use crate::cfg::analysis::{Liveness, LivenessError};
-use crate::cfg::{build_chunk, CfgError, StatementOrigin};
+use crate::cfg::{CfgError, StatementOrigin};
 use crate::nodes::{Block, Statement, Variable};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
+use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
 use crate::semantic::{SemanticModel, SymbolKind};
 
 /// An error produced while removing dead stores.
@@ -60,39 +61,41 @@ pub fn remove_dead_stores(
     block: &mut Block,
     model: &SemanticModel,
 ) -> Result<usize, DeadStoreError> {
-    let cfg = build_chunk(block, model)?;
-    let liveness = Liveness::analyze(&cfg, model)?;
-
+    let graphs = build_runtime_cfgs(block, model)?;
     let evaluator = Evaluator::default();
     let mut dead_statements: HashSet<StatementOrigin> = HashSet::new();
 
-    for block_id in cfg.iter_block_ids() {
-        let index = block_id.index();
-        let statements = &cfg.blocks[index].statements;
+    for cfg in &graphs {
+        let liveness = Liveness::analyze(cfg, model)?;
 
-        let mut live = liveness.live_out[index].clone();
-        for bit in liveness.terminator_uses[index].iter_ones() {
-            live.set(bit, true);
-        }
+        for block_id in cfg.iter_block_ids() {
+            let index = block_id.index();
+            let statements = &cfg.blocks[index].statements;
 
-        for statement_index in (0..statements.len()).rev() {
-            let defs = &liveness.statement_defs[index][statement_index];
-            let uses = &liveness.statement_uses[index][statement_index];
-
-            if is_dead_store(&statements[statement_index], defs, &live, model, &evaluator) {
-                let origin = cfg.blocks[index]
-                    .statement_origin(statement_index)
-                    .expect("the CFG records an origin for every emitted statement");
-                dead_statements.insert(origin);
-            }
-
-            // Transfer: the statement's definitions no longer matter, its
-            // uses become live.
-            for bit in defs.iter_ones() {
-                live.set(bit, false);
-            }
-            for bit in uses.iter_ones() {
+            let mut live = liveness.live_out[index].clone();
+            for bit in liveness.terminator_uses[index].iter_ones() {
                 live.set(bit, true);
+            }
+
+            for statement_index in (0..statements.len()).rev() {
+                let defs = &liveness.statement_defs[index][statement_index];
+                let uses = &liveness.statement_uses[index][statement_index];
+
+                if is_dead_store(&statements[statement_index], defs, &live, model, &evaluator) {
+                    let origin = cfg.blocks[index]
+                        .statement_origin(statement_index)
+                        .expect("the CFG records an origin for every emitted statement");
+                    dead_statements.insert(origin);
+                }
+
+                // Transfer: the statement's definitions no longer matter, its
+                // uses become live.
+                for bit in defs.iter_ones() {
+                    live.set(bit, false);
+                }
+                for bit in uses.iter_ones() {
+                    live.set(bit, true);
+                }
             }
         }
     }
@@ -347,6 +350,58 @@ mod test {
             remove_dead_stores(&mut block, &model).expect("dead store removal must succeed");
 
         assert_eq!(removed, 0, "the closure can observe the function value");
+    }
+
+    #[test]
+    fn removes_dead_stores_inside_every_function_form() {
+        let cases = [
+            "local function f()\n    local x\n    x = 1\n    return 2\nend\nreturn f",
+            "local f\nfunction f()\n    local x\n    x = 1\n    return 2\nend\nreturn f",
+            "local f = function()\n    local x\n    x = 1\n    return 2\nend\nreturn f",
+            "local function f()\n    local x\n    x = 1\n    do return 2 end\n    x = 2\nend\nreturn f",
+            "local function f()\n    local x\n    x = 1\n    x = 2\n    while condition do\n        x = 3\n    end\n    return x\nend\nreturn f",
+        ];
+
+        for code in cases {
+            let (mut block, model) = analyze_with_tokens(code);
+            let removed = remove_dead_stores(&mut block, &model)
+                .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+            assert!(removed >= 1, "`{code}`: {}", generate(&block));
+            assert!(!generate(&block).contains("x = 1"), "`{code}`");
+            parse(&generate(&block));
+        }
+    }
+
+    #[test]
+    fn removes_dead_stores_before_a_goto_inside_a_function() {
+        let code = "local function f()\n    local x\n    x = 1\n    goto done\n    x = 2\n    ::done::\n    return 2\nend\nreturn f";
+        let mut block = crate::Parser::default()
+            .lua52()
+            .parse(code)
+            .expect("the Lua 5.2 function parses");
+        let model = crate::semantic::SemanticAnalyzer::new()
+            .with_dialect(crate::Dialect::Lua52)
+            .analyze(&block)
+            .expect("the Lua 5.2 function analyzes");
+
+        let removed = remove_dead_stores(&mut block, &model).expect("dead store removal");
+
+        assert!(removed >= 1);
+        let output = generate(&block);
+        assert!(!output.contains("x = 1"), "{output}");
+    }
+
+    #[test]
+    fn never_removes_stores_to_locals_captured_inside_a_function() {
+        let (mut block, model) = analyze_with_tokens(
+            "local function outer()\n    local x\n    local function inner() return x end\n    x = 1\n    return inner\nend\nreturn outer",
+        );
+
+        assert_eq!(
+            remove_dead_stores(&mut block, &model).expect("dead store removal"),
+            0,
+            "a nested closure can observe the store"
+        );
     }
 
     #[test]

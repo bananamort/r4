@@ -579,6 +579,8 @@ variant_registry!(RenameErrorTag, r4::rules::rename_variables::RenameError,
 
 variant_registry!(UnusedVariableErrorTag, r4::rules::canonicalize::UnusedVariableError,
     UnresolvedDeclaration => r4::rules::canonicalize::UnusedVariableError::UnresolvedDeclaration { .. },
+    Cfg => r4::rules::canonicalize::UnusedVariableError::Cfg(_),
+    Liveness => r4::rules::canonicalize::UnusedVariableError::Liveness(_),
 );
 
 variant_registry!(UnusedLabelErrorTag, r4::rules::canonicalize::UnusedLabelError,
@@ -678,9 +680,25 @@ fn rule_errors_are_all_triggered() {
         ))],
         None,
     );
-    let unused_error = canonicalize::remove_unused_variables(&mut unused_target, &model)
+    let unused_declaration = canonicalize::remove_unused_variables(&mut unused_target, &model)
         .expect_err("an unbound declaration is rejected");
-    let produced = BTreeSet::from([UnusedVariableErrorTag::of(&unused_error).name()]);
+
+    let mut unused_cfg_target = luau("break");
+    let unused_cfg_model = analyze(&unused_cfg_target);
+    let unused_cfg =
+        canonicalize::remove_unused_variables(&mut unused_cfg_target, &unused_cfg_model)
+            .expect_err("break outside a loop is rejected");
+
+    let (mut unused_liveness_target, unused_liveness_model) = unbound_local();
+    let unused_liveness =
+        canonicalize::remove_unused_variables(&mut unused_liveness_target, &unused_liveness_model)
+            .expect_err("an unbound read is rejected by liveness");
+
+    let unused_errors = [unused_declaration, unused_cfg, unused_liveness];
+    let produced: BTreeSet<&'static str> = unused_errors
+        .iter()
+        .map(|error| UnusedVariableErrorTag::of(error).name())
+        .collect();
     let absent = missing(
         UnusedVariableErrorTag::ALL.iter().map(|tag| tag.name()),
         &produced,
@@ -689,7 +707,9 @@ fn rule_errors_are_all_triggered() {
         absent.is_empty(),
         "unused-variable errors never triggered: {absent:?}"
     );
-    assert!(!unused_error.to_string().is_empty());
+    for error in &unused_errors {
+        assert!(!error.to_string().is_empty(), "{error:?} has no message");
+    }
 
     // The model records an unused label, but the tree's label no longer matches
     // it, so validation must fail instead of rewriting.

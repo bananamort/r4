@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::fmt;
 
 use crate::nodes::Block;
-use crate::parser::{Parser, ParserError};
+use crate::parser::{Dialect, Parser, ParserError};
 use crate::semantic::{SemanticAnalyzer, SemanticError, SemanticModel};
 use crate::{AnnotationError, NodeAddress, SyntaxAnnotation, SyntaxAnnotations};
 
@@ -51,34 +51,84 @@ impl<E> From<SemanticError> for SessionError<E> {
     }
 }
 
-/// Owns a block together with a lazily refreshed semantic model and its
-/// non-intrusive annotations.
+/// Owns a block together with the dialect it was parsed as, a lazily refreshed
+/// semantic model and its non-intrusive annotations.
 #[derive(Debug)]
 pub struct Session {
     block: Block,
     model: Option<SemanticModel>,
     annotations: SyntaxAnnotations,
+    dialect: Dialect,
 }
 
 impl Session {
-    /// Parses the source and analyzes it.
+    /// Parses the source and analyzes it with the default parser.
+    ///
+    /// The session records the configured dialect of a default [`Parser`], which
+    /// is [`Dialect::Default`] unless that changes: the parser still detects the
+    /// concrete grammar from the source, but the session treats the dialect as
+    /// undetermined for dialect-gated passes.
     ///
     /// The AST is parsed without token data: semantic passes resolve
     /// identifiers and statements through the structural bindings recorded by
     /// the analyzer, not through source positions.
     pub fn parse(code: &str) -> Result<Self, SessionError> {
-        let block = Parser::default().parse(code)?;
-        Self::from_block(block)
+        Self::parse_with(code, Parser::default())
     }
 
-    /// Analyzes an existing block.
+    /// Parses the source with `parser` and analyzes it, recording the parser's
+    /// configured dialect.
+    ///
+    /// The recorded dialect is [`Parser::get_dialect`], not the dialect the
+    /// parser may detect from the source. A parser configured with
+    /// [`Dialect::Default`] therefore leaves the session's dialect undetermined.
+    pub fn parse_with(code: &str, parser: Parser) -> Result<Self, SessionError> {
+        let dialect = parser.get_dialect();
+        let block = parser.parse(code)?;
+        Self::from_block_with_dialect(block, dialect)
+    }
+
+    /// Analyzes an existing block with the default semantic behavior.
+    ///
+    /// The session records [`Dialect::Default`], meaning the source dialect is
+    /// undetermined. Use [`Session::from_block_with_dialect`] to record a
+    /// known dialect instead.
     pub fn from_block(block: Block) -> Result<Self, SessionError> {
-        let model = SemanticAnalyzer::new().analyze(&block)?;
+        Self::from_block_with_dialect(block, Dialect::Default)
+    }
+
+    /// Analyzes an existing block with `dialect` recorded on the model.
+    pub fn from_block_with_dialect(block: Block, dialect: Dialect) -> Result<Self, SessionError> {
+        let model = SemanticAnalyzer::new()
+            .with_dialect(dialect)
+            .analyze(&block)?;
         Ok(Self {
             block,
             model: Some(model),
             annotations: SyntaxAnnotations::new(),
+            dialect,
         })
+    }
+
+    /// Returns the dialect recorded by this session.
+    #[inline]
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    /// Sets the dialect and invalidates the cached model so the next query or
+    /// semantic pass re-analyzes with it.
+    pub fn set_dialect(&mut self, dialect: Dialect) {
+        if self.dialect != dialect {
+            self.dialect = dialect;
+            self.model = None;
+        }
+    }
+
+    /// Sets the dialect, invalidating the cached model when it changes.
+    pub fn with_dialect(mut self, dialect: Dialect) -> Self {
+        self.set_dialect(dialect);
+        self
     }
 
     /// Returns the session's annotations.
@@ -204,7 +254,8 @@ impl Session {
 
     fn refresh(&mut self) -> Result<(), SemanticError> {
         if self.model.is_none() {
-            self.model = Some(SemanticAnalyzer::new().analyze(&self.block)?);
+            let analyzer = SemanticAnalyzer::new().with_dialect(self.dialect);
+            self.model = Some(analyzer.analyze(&self.block)?);
         }
         Ok(())
     }

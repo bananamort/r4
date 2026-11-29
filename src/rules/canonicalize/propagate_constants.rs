@@ -25,13 +25,13 @@ use std::fmt;
 
 use crate::cfg::analysis::{ConstantPropagation, ConstantPropagationError};
 use crate::cfg::{
-    build_chunk, validate_block_identities, CfgError, StatementOrigin, Terminator,
-    UnidentifiedBlock,
+    validate_block_identities, CfgError, StatementOrigin, Terminator, UnidentifiedBlock,
 };
 use crate::nodes::{Block, BlockIdentity, Expression, LastStatement, Statement};
 use crate::process::{
     DefaultPostVisitor, Evaluator, LuaValue, NodePostProcessor, NodePostVisitor, NodeProcessor,
 };
+use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
 use crate::rules::canonicalize::compute_expression::is_safe_literal;
 use crate::semantic::{SemanticModel, SymbolId};
 
@@ -87,31 +87,37 @@ pub fn propagate_constants(
     model: &SemanticModel,
 ) -> Result<usize, PropagateConstantsError> {
     validate_block_identities(block)?;
-    let cfg = build_chunk(block, model)?;
-    let analysis = ConstantPropagation::analyze(&cfg, model)?;
+    let graphs = build_runtime_cfgs(block, model)?;
 
     // The constants in effect before every lowered statement, and at the
     // `return` that ends a block.
     let mut statements: HashMap<StatementOrigin, HashMap<SymbolId, LuaValue>> = HashMap::new();
     let mut returns: HashMap<BlockIdentity, HashMap<SymbolId, LuaValue>> = HashMap::new();
 
-    for block_id in cfg.iter_block_ids() {
-        let basic = &cfg.blocks[block_id.index()];
-        for (index, origin) in basic.statement_origins.iter().enumerate() {
-            if let Some(constants) = analysis.constants_before_statement(block_id, index) {
-                statements
-                    .entry(*origin)
-                    .or_insert_with(|| constants.clone());
+    for cfg in &graphs {
+        let analysis = ConstantPropagation::analyze(cfg, model)?;
+
+        for block_id in cfg.iter_block_ids() {
+            let basic = &cfg.blocks[block_id.index()];
+            for (index, origin) in basic.statement_origins.iter().enumerate() {
+                if let Some(constants) = analysis.constants_before_statement(block_id, index) {
+                    statements
+                        .entry(*origin)
+                        .or_insert_with(|| constants.clone());
+                }
             }
-        }
-        if matches!(basic.terminator, Terminator::Return(_)) {
-            // A `return` is the last statement of its block, so the constants
-            // that hold at the terminator are the ones in effect for it.
-            if let Some(origin) = basic.statement_origins.last() {
-                returns.insert(
-                    origin.block,
-                    analysis.constants_before_terminator(block_id).clone(),
-                );
+            if matches!(basic.terminator, Terminator::Return(_)) {
+                // A return block can be empty (for example the sole body of a
+                // conditional branch). Key by the terminator's owning AST block
+                // rather than `statement_origins.last()`, which is absent in
+                // that case. This also handles function bodies with only a
+                // `return` statement.
+                if let Some(origin) = basic.terminator_origin {
+                    returns.insert(
+                        origin.block,
+                        analysis.constants_before_terminator(block_id).clone(),
+                    );
+                }
             }
         }
     }
@@ -288,6 +294,34 @@ mod test {
 
         assert_eq!(replaced, 0);
         assert!(generate(&block).contains("f == f"));
+    }
+
+    #[test]
+    fn propagates_into_returns_in_nested_function_forms() {
+        let cases = [
+            "local function f(flag)\n    local k = 1\n    if flag then\n        return k\n    end\n    return 2\nend\nreturn f",
+            "local f\nfunction f(flag)\n    local k = 1\n    if flag then\n        return k\n    end\n    return 2\nend\nreturn f",
+            "local f = function(flag)\n    local k = 1\n    if flag then\n        return k\n    end\n    return 2\nend\nreturn f",
+        ];
+
+        for code in cases {
+            let (mut block, model) = analyze(code);
+            let replaced = propagate_constants(&mut block, &model)
+                .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+            let output = generate(&block);
+            assert!(replaced >= 1, "`{code}`: {output}");
+            assert!(output.contains("return 1"), "`{code}`: {output}");
+            assert!(!output.contains("return k"), "`{code}`: {output}");
+        }
+    }
+
+    #[test]
+    fn propagates_a_return_in_a_branch_block_with_no_statements() {
+        let code = "local function f(flag)\n    local k = 1\n    if flag then\n        return k\n    end\n    return 2\nend\nreturn f";
+        let (mut block, model) = analyze(code);
+        propagate_constants(&mut block, &model).expect("propagation");
+        let output = generate(&block);
+        assert!(output.contains("return 1"), "{output}");
     }
 
     #[test]

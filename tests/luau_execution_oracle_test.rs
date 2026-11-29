@@ -812,6 +812,63 @@ return kept
 "#,
     ),
     (
+        "nested function optimizer forms",
+        r#"
+local function local_form(flag)
+    local discarded = 1
+    discarded = 2
+    local base = 3
+    while flag do
+        local copy = base
+        print(copy)
+        break
+    end
+    if flag then
+        return base
+    end
+    return 2
+end
+local holder = {}
+function holder.method(flag)
+    local discarded = 4
+    discarded = 5
+    local k = 6
+    if flag then
+        return k
+    end
+    return 0
+end
+local expression = function(flag)
+    local discarded = 7
+    discarded = 8
+    local k = 9
+    if flag then
+        return k
+    end
+    return 0
+end
+local function sum()
+    local total = 0
+    for i = 1, 3 do
+        local scale = 2
+        total = total + i * scale
+    end
+    return total
+end
+local make = function()
+    local count = 0
+    local function bump()
+        count = count + 1
+        return count
+    end
+    return bump
+end
+local bump = make()
+print(local_form(false), holder.method(true), expression(false), sum(), bump())
+return local_form(true), holder.method(false), expression(true), sum(), bump()
+"#,
+    ),
+    (
         "unreachable loop",
         r#"
 local total = 0

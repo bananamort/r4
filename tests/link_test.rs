@@ -1,9 +1,9 @@
 //! Tests for static linking of exported module values.
 
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
-use r4::nodes::Block;
-use r4::rules::require::{bundle_modules, MemoryModuleProvider};
-use r4::semantic::SemanticAnalyzer;
+use r4::nodes::{Block, Statement};
+use r4::rules::require::{bundle_modules, bundle_modules_with_config, MemoryModuleProvider};
+use r4::semantic::{SemanticAnalyzer, SemanticOptions};
 use r4::Parser;
 
 fn analyze(code: &str) -> (Block, r4::semantic::SemanticModel) {
@@ -300,4 +300,139 @@ fn links_exports_with_non_identifier_field_names() {
     );
     assert!(output.contains("__R4_VALUE_a_a_b"), "{output}");
     assert!(!output.contains("a['a-b']"), "{output}");
+}
+
+fn top_level_declarations(block: &Block) -> (Vec<String>, Vec<String>) {
+    let mut locals = Vec::new();
+    let mut types = Vec::new();
+    for statement in block.iter_statements() {
+        match statement {
+            Statement::LocalAssign(assignment) => {
+                for variable in assignment.iter_variables() {
+                    locals.push(variable.get_identifier().get_name().clone());
+                }
+            }
+            Statement::TypeDeclaration(declaration) => {
+                types.push(declaration.get_name().get_name().clone());
+            }
+            _ => {}
+        }
+    }
+    (locals, types)
+}
+
+fn assert_unique(names: &[String], namespace: &str) {
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        assert!(
+            seen.insert(name),
+            "duplicate top-level {namespace} `{name}`"
+        );
+    }
+}
+
+#[test]
+fn bundles_colliding_names_across_modules_without_collisions() {
+    let output = bundle(
+        "local a = require('./a')\nlocal b = require('./b')\nlocal shared = 'root'\nreturn a.add(1, 2), b.shared, shared",
+        &[
+            (
+                "a",
+                "local __R4_VALUE_a_add = 'a-local'\nlocal shared = 1\ntype Box = { value: number }\nexport type Exported = Box\nlocal function add(x, y) return x + y end\nreturn { add = add, collision = __R4_VALUE_a_add, shared = shared }",
+            ),
+            (
+                "b",
+                "local __R4_VALUE_a_add = 'b-local'\nlocal shared = 2\ntype Box = string\ntype __R4_TYPE_Box = boolean\nreturn { collision = __R4_VALUE_a_add, shared = shared }",
+            ),
+        ],
+    );
+
+    assert!(!output.contains("require("), "{output}");
+    assert!(
+        !output.contains("a.add"),
+        "the export read was not linked: {output}"
+    );
+    assert!(
+        !output.contains("b.shared"),
+        "the export read was not linked: {output}"
+    );
+    assert!(output.contains("__R4_VALUE_b_shared"), "{output}");
+    assert!(output.contains("['a']"), "{output}");
+    assert!(output.contains("['b']"), "{output}");
+
+    let reparsed = Parser::default()
+        .parse(&output)
+        .expect("the bundled output must reparse");
+    let (locals, types) = top_level_declarations(&reparsed);
+    assert_unique(&locals, "local");
+    assert_unique(&types, "type");
+
+    // `a` and `b` both declare a local with the linked name the bundler would
+    // mint, so the whole-program generator must pick a different root name.
+    let linked: Vec<&String> = locals
+        .iter()
+        .filter(|name| name.starts_with("__R4_VALUE_a_add"))
+        .collect();
+    assert_eq!(linked.len(), 1, "expected one linked local: {locals:?}");
+    assert_ne!(
+        linked[0].as_str(),
+        "__R4_VALUE_a_add",
+        "the linked local collides with a module-local symbol: {output}"
+    );
+
+    // Module `b` also declares a type named like the hoisted type prefix, so
+    // the hoisted `Box` alias must avoid it.
+    let hoisted_box: Vec<&String> = types
+        .iter()
+        .filter(|name| name.starts_with("__R4_TYPE_Box"))
+        .collect();
+    assert_eq!(hoisted_box.len(), 1, "expected one hoisted Box: {types:?}");
+    assert_ne!(
+        hoisted_box[0].as_str(),
+        "__R4_TYPE_Box",
+        "the hoisted type collides with a module-local type: {output}"
+    );
+
+    // The module-level occurrences still refer to their own locals, so the
+    // bundle keeps the module functions and their return tables intact.
+    assert!(output.contains("'a-local'"), "{output}");
+    assert!(output.contains("'b-local'"), "{output}");
+}
+
+#[test]
+fn bundler_reserves_goto_labels_from_bundled_modules() {
+    let parser = Parser::default().lua52();
+    let (mut block, model) = parser
+        .parse_analyzed("local a = require('./a')\nreturn a")
+        .expect("the Lua 5.2 root analyzes");
+    let mut provider = MemoryModuleProvider::new();
+    provider.insert("a", "::__R4_MODULES::\ngoto __R4_MODULES\nreturn 1");
+
+    let bundled = bundle_modules_with_config(
+        &mut block,
+        &model,
+        &provider,
+        Parser::default().lua52(),
+        SemanticOptions::default(),
+    )
+    .expect("the Lua 5.2 modules bundle");
+    assert_eq!(bundled, 1);
+
+    let output = generate(&block);
+    assert!(
+        output.contains("::__R4_MODULES::"),
+        "the colliding label must survive bundling: {output}"
+    );
+    assert!(
+        output.contains("__R4_MODULES1"),
+        "the loader name must avoid a label in a bundled module: {output}"
+    );
+
+    let reparsed = Parser::default()
+        .lua52()
+        .parse(&output)
+        .expect("the Lua 5.2 bundle reparses");
+    SemanticAnalyzer::new()
+        .analyze(&reparsed)
+        .expect("the Lua 5.2 bundle analyzes");
 }

@@ -503,6 +503,47 @@ fn prepare_dialect(code: &str, dialect: Dialect) -> (Block, SemanticModel) {
 }
 
 #[test]
+fn canonicalize_passes_optimize_nested_runtime_functions() {
+    let (mut block, model) = prepare_dialect(
+        "local function f()\n    local x\n    x = 1\n    x = 2\n    return x\nend\nreturn f",
+        Dialect::Default,
+    );
+    let removed = canonicalize::remove_dead_stores(&mut block, &model)
+        .expect("nested dead-store removal must succeed");
+    assert!(
+        removed > 0,
+        "dead store inside a local function was skipped"
+    );
+
+    let (mut block, model) = prepare_dialect(
+        "local function f()\n    do return 1 end\n    dead()\nend\nreturn f",
+        Dialect::Default,
+    );
+    let removed = canonicalize::remove_unreachable_code(&mut block, &model)
+        .expect("nested unreachable-code removal must succeed");
+    assert!(
+        removed > 0,
+        "unreachable code inside a function was skipped"
+    );
+
+    let (mut block, model) = prepare_dialect(
+        "local function f(flag)\n    local k = 1\n    if flag then\n        return k\n    end\n    return 0\nend\nreturn f",
+        Dialect::Default,
+    );
+    let replaced = canonicalize::propagate_constants(&mut block, &model)
+        .expect("nested constant propagation must succeed");
+    assert!(replaced > 0, "a nested branch return was not propagated");
+
+    let (mut block, model) = prepare_dialect(
+        "local function f(base)\n    while condition do\n        local x = base\n        use(x)\n    end\nend\nreturn f",
+        Dialect::Default,
+    );
+    let hoisted = canonicalize::hoist_loop_invariants(&mut block, &model)
+        .expect("nested loop-invariant hoisting must succeed");
+    assert!(hoisted > 0, "a loop inside a function was skipped");
+}
+
+#[test]
 fn canonicalize_passes_make_observed_progress() {
     for dialect in ALL_DIALECTS {
         let (mut block, model) = prepare_dialect(

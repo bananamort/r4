@@ -5,11 +5,12 @@ use crate::cfg::analysis::{
     fold_constant_branches_with, ConstantPropagation, ConstantPropagationError, Reachability,
 };
 use crate::cfg::{
-    build_chunk, validate_block_identities, CfgError, ConditionKind, ConditionOrigin,
-    StatementOrigin, Terminator, UnidentifiedBlock,
+    validate_block_identities, CfgError, ConditionKind, ConditionOrigin, StatementOrigin,
+    Terminator, UnidentifiedBlock,
 };
 use crate::nodes::{Block, DoStatement, Identifier, IfStatement, Statement};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
+use crate::rules::canonicalize::cfg_utils::build_runtime_cfgs;
 use crate::semantic::SemanticModel;
 
 /// An error produced while removing unreachable code.
@@ -72,54 +73,55 @@ pub fn remove_unreachable_code(
 ) -> Result<usize, UnreachableCodeError> {
     validate_block_identities(block)?;
 
-    let mut cfg = build_chunk(block, model)?;
-    let analysis = ConstantPropagation::analyze(&cfg, model)?;
+    let mut graphs = build_runtime_cfgs(block, model)?;
     let evaluator = Evaluator::for_dialect(model.dialect());
-    let reachability_before_folding = Reachability::analyze(&cfg);
-
-    let mut block_decisions: Vec<Option<bool>> = vec![None; cfg.block_count()];
     let mut condition_decisions: HashMap<ConditionOrigin, bool> = HashMap::new();
-
-    for block_id in cfg.iter_block_ids() {
-        if !reachability_before_folding.is_reachable(block_id) {
-            continue;
-        }
-
-        if let Terminator::Branch { condition, .. } = cfg.terminator(block_id) {
-            let constants = analysis.block_exit_constants(block_id);
-            let value = evaluator
-                .evaluate_with(condition, &|identifier: &Identifier| {
-                    model
-                        .resolve_identifier(identifier)
-                        .and_then(|symbol| constants.get(&symbol).cloned())
-                })
-                .and_then(|value| value.is_truthy());
-
-            if let Some(truthy) = value {
-                block_decisions[block_id.index()] = Some(truthy);
-                let origin = cfg.blocks[block_id.index()]
-                    .branch_origin
-                    .expect("the CFG records a condition origin for every emitted branch");
-                condition_decisions.insert(origin, truthy);
-            }
-        }
-    }
-
-    fold_constant_branches_with(&mut cfg, |block_id, _| block_decisions[block_id.index()]);
-
-    let reachability = Reachability::analyze(&cfg);
     let mut unreachable_statements: HashSet<StatementOrigin> = HashSet::new();
 
-    for block_id in cfg.iter_block_ids() {
-        if reachability.is_reachable(block_id) {
-            continue;
+    for cfg in &mut graphs {
+        let analysis = ConstantPropagation::analyze(cfg, model)?;
+        let reachability_before_folding = Reachability::analyze(cfg);
+        let mut block_decisions: Vec<Option<bool>> = vec![None; cfg.block_count()];
+
+        for block_id in cfg.iter_block_ids() {
+            if !reachability_before_folding.is_reachable(block_id) {
+                continue;
+            }
+
+            if let Terminator::Branch { condition, .. } = cfg.terminator(block_id) {
+                let constants = analysis.block_exit_constants(block_id);
+                let value = evaluator
+                    .evaluate_with(condition, &|identifier: &Identifier| {
+                        model
+                            .resolve_identifier(identifier)
+                            .and_then(|symbol| constants.get(&symbol).cloned())
+                    })
+                    .and_then(|value| value.is_truthy());
+
+                if let Some(truthy) = value {
+                    block_decisions[block_id.index()] = Some(truthy);
+                    let origin = cfg.blocks[block_id.index()]
+                        .branch_origin
+                        .expect("the CFG records a condition origin for every emitted branch");
+                    condition_decisions.insert(origin, truthy);
+                }
+            }
         }
-        let index = block_id.index();
-        for statement_index in 0..cfg.blocks[index].statements.len() {
-            let origin = cfg.blocks[index]
-                .statement_origin(statement_index)
-                .expect("the CFG records an origin for every emitted statement");
-            unreachable_statements.insert(origin);
+
+        fold_constant_branches_with(cfg, |block_id, _| block_decisions[block_id.index()]);
+
+        let reachability = Reachability::analyze(cfg);
+        for block_id in cfg.iter_block_ids() {
+            if reachability.is_reachable(block_id) {
+                continue;
+            }
+            let index = block_id.index();
+            for statement_index in 0..cfg.blocks[index].statements.len() {
+                let origin = cfg.blocks[index]
+                    .statement_origin(statement_index)
+                    .expect("the CFG records an origin for every emitted statement");
+                unreachable_statements.insert(origin);
+            }
         }
     }
 
@@ -375,6 +377,58 @@ mod test {
         assert!(output.contains("a()"), "unexpected: {output}");
         assert!(output.contains("b()"), "unexpected: {output}");
         assert!(output.contains("c()"), "unexpected: {output}");
+    }
+
+    #[test]
+    fn removes_unreachable_code_inside_every_function_form() {
+        let cases = [
+            "local function f()\n    do return 1 end\n    dead()\nend\nreturn f",
+            "local f\nfunction f()\n    do return 1 end\n    dead()\nend\nreturn f",
+            "local f = function()\n    do return 1 end\n    dead()\nend\nreturn f",
+            "local function outer()\n    local function inner()\n        do return 1 end\n        dead()\n    end\n    return inner\nend\nreturn outer",
+            "local function f()\n    while true do\n        do break end\n        dead()\n    end\n    return 1\nend\nreturn f",
+            "do\n    return 1\nend\nlocal function f()\n    dead()\nend\nreturn f",
+        ];
+
+        for code in cases {
+            let (mut block, model) = analyze_with_tokens(code);
+            let removed = remove_unreachable_code(&mut block, &model)
+                .unwrap_or_else(|error| panic!("`{code}`: {error}"));
+            assert!(removed >= 1, "`{code}` was not optimized");
+            let output = generate(&block);
+            assert!(!output.contains("dead()"), "`{code}`: {output}");
+            parse(&output);
+        }
+    }
+
+    #[test]
+    fn removes_unreachable_code_after_a_goto_inside_a_function() {
+        let code = "local function f()\n    goto done\n    dead()\n    ::done::\n    return 1\nend\nreturn f";
+        let mut block = crate::Parser::default()
+            .lua52()
+            .parse(code)
+            .expect("the Lua 5.2 function parses");
+        let model = crate::semantic::SemanticAnalyzer::new()
+            .with_dialect(crate::Dialect::Lua52)
+            .analyze(&block)
+            .expect("the Lua 5.2 function analyzes");
+
+        let removed = remove_unreachable_code(&mut block, &model).expect("unreachable removal");
+
+        assert!(removed >= 1);
+        let output = generate(&block);
+        assert!(!output.contains("dead()"), "{output}");
+    }
+
+    #[test]
+    fn does_not_optimize_type_function_bodies_as_runtime_code() {
+        let (mut block, model) = analyze_with_tokens("type function f() return 1 end\nreturn 1");
+
+        let removed = remove_unreachable_code(&mut block, &model)
+            .expect("the type function body is not a runtime CFG");
+
+        assert_eq!(removed, 0);
+        assert!(generate(&block).contains("type function"));
     }
 
     #[test]
