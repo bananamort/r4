@@ -13,9 +13,9 @@
 //! table to another function), no field is observed, and evaluating the value is
 //! unobservable.
 
-use crate::nodes::{Block, Expression, Prefix, Statement, Variable};
+use crate::nodes::{Block, Prefix, Statement, Variable};
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
-use crate::semantic::{EscapeAnalysis, SemanticModel};
+use crate::semantic::{classify_table_key, EscapeAnalysis, SemanticModel, TableKeyKind};
 
 /// Removes assignments to never-read fields of confined local tables.
 ///
@@ -31,7 +31,7 @@ use crate::semantic::{EscapeAnalysis, SemanticModel};
 /// ```
 pub fn remove_dead_table_stores(block: &mut Block, model: &SemanticModel) -> usize {
     let analysis = EscapeAnalysis::analyze(block, model);
-    let evaluator = Evaluator::default();
+    let evaluator = Evaluator::for_dialect(model.dialect());
 
     let mut remover = DeadTableStoreRemover {
         model,
@@ -87,7 +87,9 @@ impl DeadTableStoreRemover<'_> {
                         let Some(symbol) = self.model.resolve_identifier(identifier) else {
                             return false;
                         };
-                        let Some(name) = string_literal(index.get_index()) else {
+                        let TableKeyKind::String(name) =
+                            classify_table_key(&self.evaluator, index.get_index())
+                        else {
                             return false;
                         };
                         self.field_is_dead(symbol, &name)
@@ -130,15 +132,6 @@ impl NodeProcessor for DeadTableStoreRemover<'_> {
             }
         });
         block.set_statements(statements);
-    }
-}
-
-fn string_literal(expression: &Expression) -> Option<String> {
-    match expression {
-        Expression::String(string) => std::str::from_utf8(string.get_value())
-            .ok()
-            .map(str::to_owned),
-        _ => None,
     }
 }
 
