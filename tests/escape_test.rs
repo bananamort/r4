@@ -171,6 +171,27 @@ fn foldable_static_keys_respect_numeric_and_dynamic_neighbours() {
 }
 
 #[test]
+fn disjoint_and_dynamic_index_stores_are_untouched() {
+    for code in [
+        "local t = {}\nt[1] = 1\nreturn 0",
+        "local t = {}\nt[1 + 1] = 1\nreturn 0",
+        "local t = {}\nt[true] = 1\nreturn 0",
+        "local t = {}\nt[k] = 1\nreturn 0",
+        "local t = {}\nt[nil] = 1\nreturn 0",
+        "local t = {}\nt[f()] = 1\nreturn 0",
+    ] {
+        let (mut block, model) = analyze(code);
+        let before = generate(&block);
+        assert_eq!(
+            remove_dead_table_stores(&mut block, &model),
+            0,
+            "`{code}` must not be treated as a dead string store"
+        );
+        assert_eq!(generate(&block), before, "`{code}` was mutated");
+    }
+}
+
+#[test]
 fn dead_store_rhs_uses_the_model_dialect() {
     let (mut block, model) = Parser::default()
         .lua54()
