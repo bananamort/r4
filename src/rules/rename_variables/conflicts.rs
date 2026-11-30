@@ -170,22 +170,10 @@ impl<'a> RenamePlanCache<'a> {
                         order,
                     )
                 } else {
-                    context.same_scope_conflict(
-                        self.model,
-                        symbol,
-                        target,
-                        symbol_order,
-                        order,
-                    )
+                    context.same_scope_conflict(self.model, symbol, target, symbol_order, order)
                 }
             } else if scope_is_within(declaring, target_scope, self.model) {
-                context.inner_symbol_outer_target(
-                    self.model,
-                    closure_facts,
-                    symbol,
-                    target,
-                    strict,
-                )
+                context.inner_symbol_outer_target(self.model, closure_facts, symbol, target, strict)
             } else if scope_is_within(target_scope, declaring, self.model) {
                 context.outer_symbol_inner_target(
                     self,
@@ -254,16 +242,11 @@ impl<'a> RenamePlanCache<'a> {
         }
 
         for &global in globals {
-            let conflict = match context.global_conflict(
-                self.model,
-                closure_facts,
-                symbol,
-                global,
-                strict,
-            ) {
-                Some(conflict) => conflict,
-                None => return true,
-            };
+            let conflict =
+                match context.global_conflict(self.model, closure_facts, symbol, global, strict) {
+                    Some(conflict) => conflict,
+                    None => return true,
+                };
             if conflict {
                 return true;
             }
