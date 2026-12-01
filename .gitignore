@@ -4,6 +4,10 @@
 # References (external benchmark & upstream source trees)
 references/
 
+# Local planning & research artifacts
+research/
+TODO
+
 # OS and Editor metadata
 .DS_Store
 Thumbs.db
