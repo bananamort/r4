@@ -17,13 +17,15 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crate::nodes::{
-    Arguments, Block, Expression, FunctionCall, Prefix, Statement, StringExpression,
+    Arguments, Block, Expression, FunctionCall, Identifier, Prefix, Statement, StringExpression,
 };
 use crate::parser::ParserError;
-use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+use crate::process::{
+    DefaultVisitor, ImmutableProcessor, ImmutableVisitor, NodeProcessor, NodeVisitor, Walk,
+};
 use crate::semantic::{
     ModuleError, ModuleId, MultiModuleModel, SemanticAnalyzer, SemanticError, SemanticModel,
-    SemanticOptions,
+    SemanticOptions, SymbolId, SymbolKind,
 };
 use crate::Parser;
 
@@ -35,6 +37,18 @@ const SCRIPT_GLOBAL: &str = "script";
 
 /// The Roblox global naming the data-model root.
 const GAME_GLOBAL: &str = "game";
+
+/// Roblox globals that can begin an instance path in a naming-usable `require`.
+const NAMING_ROOTS: [&str; 8] = [
+    SCRIPT_GLOBAL,
+    GAME_GLOBAL,
+    "ReplicatedStorage",
+    "ReplicatedFirst",
+    "ServerStorage",
+    "ServerScriptService",
+    "StarterPlayer",
+    "workspace",
+];
 
 /// An error produced while loading module source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -558,6 +572,181 @@ pub enum RequireCall {
     NonLiteral,
 }
 
+/// A naming-usable path resolved from a `require(...)` argument.
+///
+/// Each element is one path component in root-to-leaf order. String literals
+/// are split on `/`, preserving `"."`, `".."`, and `"@self"` components. An
+/// instance path starts with the global root name and is followed by every
+/// resolved field, static string index, or lookup-method name. For example,
+/// `require(script.Parent.InventoryManager)` yields
+/// `["script", "Parent", "InventoryManager"]`, while
+/// `require("./utils/init")` yields `[".", "utils", "init"]`.
+pub type RequireNamingPath = Vec<String>;
+
+/// Immutable local aliases that can root a [`require_naming_path`] instance
+/// path.
+///
+/// Keys are the local symbols introduced by assignments such as
+/// `local packages = ReplicatedStorage.Packages`; values are the resolved path
+/// of their initializer. Build this map with [`require_naming_aliases`].
+pub type RequireNamingAliases = HashMap<SymbolId, RequireNamingPath>;
+
+/// Resolves the naming-usable path of a `require(...)` argument.
+///
+/// Returns `Some` only when `call` calls the global `require` (directly or
+/// through an immutable alias) with exactly one argument that is either a
+/// valid UTF-8 string literal or a supported instance path. A shadowed
+/// `require`, a method call such as `obj:require(...)`, a dynamic expression,
+/// or a call with zero or multiple arguments returns `None`.
+///
+/// String literals are split on `/`. Instance paths support `script`, `game`
+/// services, the common Roblox roots, field and static string-index segments,
+/// parenthesized prefixes, and `FindFirstChild`, `WaitForChild`, and
+/// `FindFirstAncestor` lookups. Local aliases are not consulted here; use
+/// [`require_naming_path_with_aliases`] or [`require_naming_path_in_block`]
+/// when the argument can start at a local alias.
+pub fn require_naming_path(
+    call: &FunctionCall,
+    model: &SemanticModel,
+) -> Option<RequireNamingPath> {
+    require_naming_path_inner(call, model, None)
+}
+
+/// Like [`require_naming_path`], resolving local alias roots through `aliases`.
+///
+/// Build `aliases` with [`require_naming_aliases`] so every alias is checked
+/// against `model` once and in source order. A path is used only when its
+/// symbol is immutable, so reassigning an alias disables the resolution.
+pub fn require_naming_path_with_aliases(
+    call: &FunctionCall,
+    model: &SemanticModel,
+    aliases: &RequireNamingAliases,
+) -> Option<RequireNamingPath> {
+    require_naming_path_inner(call, model, Some(aliases))
+}
+
+/// Collects immutable local aliases that can root an instance `require` path.
+///
+/// Walks `block` in source order and records locals initialized from a
+/// supported instance path, including chains through earlier aliases. The
+/// returned map can be passed to [`require_naming_path_with_aliases`]; use
+/// [`require_naming_path_in_block`] for a one-shot convenience wrapper.
+pub fn require_naming_aliases(block: &Block, model: &SemanticModel) -> RequireNamingAliases {
+    struct Collector<'a> {
+        model: &'a SemanticModel,
+        aliases: RequireNamingAliases,
+    }
+
+    impl ImmutableProcessor for Collector<'_> {
+        fn process_statement(&mut self, statement: &Statement) {
+            let Statement::LocalAssign(assignment) = statement else {
+                return;
+            };
+            for (variable, value) in assignment.iter_variables().zip(assignment.iter_values()) {
+                let Some(symbol) = self.model.resolve_identifier(variable.get_identifier()) else {
+                    continue;
+                };
+                if self.model.try_is_immutable(symbol) != Some(true) {
+                    continue;
+                }
+                let Some(path) = naming_path_of_expression(value, self.model, &self.aliases) else {
+                    continue;
+                };
+                self.aliases.insert(symbol, path);
+            }
+        }
+    }
+
+    let mut collector = Collector {
+        model,
+        aliases: HashMap::new(),
+    };
+    Walk::visit_block(block, &mut collector);
+    collector.aliases
+}
+
+/// Resolves a `require` naming path with aliases collected from `block`.
+///
+/// This is a convenience wrapper around [`require_naming_aliases`] and
+/// [`require_naming_path_with_aliases`]. When resolving many calls in one
+/// block, collect the aliases once and reuse them with
+/// [`require_naming_path_with_aliases`].
+pub fn require_naming_path_in_block(
+    call: &FunctionCall,
+    block: &Block,
+    model: &SemanticModel,
+) -> Option<RequireNamingPath> {
+    let aliases = require_naming_aliases(block, model);
+    require_naming_path_with_aliases(call, model, &aliases)
+}
+
+/// The single argument of a `require` call after its shape is checked.
+enum RequireArgument<'a> {
+    /// A string expression, including `require "..."` syntax.
+    String(&'a StringExpression),
+    /// Any other single expression.
+    Value(&'a Expression),
+}
+
+fn single_require_argument(call: &FunctionCall) -> Option<RequireArgument<'_>> {
+    match call.get_arguments() {
+        Arguments::String(string) => Some(RequireArgument::String(string)),
+        Arguments::Tuple(tuple) => {
+            let mut values = tuple.iter_values();
+            match (values.next(), values.next()) {
+                (Some(Expression::String(string)), None) => Some(RequireArgument::String(string)),
+                (Some(expression), None) => Some(RequireArgument::Value(expression)),
+                _ => None,
+            }
+        }
+        Arguments::Table(_) => None,
+    }
+}
+
+fn require_naming_path_inner(
+    call: &FunctionCall,
+    model: &SemanticModel,
+    aliases: Option<&RequireNamingAliases>,
+) -> Option<RequireNamingPath> {
+    if call.get_method().is_some() {
+        return None;
+    }
+
+    let Prefix::Identifier(identifier) = call.get_prefix() else {
+        return None;
+    };
+
+    if !resolves_to_require(model, identifier) {
+        return None;
+    }
+
+    match single_require_argument(call)? {
+        RequireArgument::String(string) => {
+            path_of_string(string).map(|path| path.split('/').map(str::to_owned).collect())
+        }
+        RequireArgument::Value(expression) => {
+            let steps = InstancePathResolver::naming(model, aliases).expression(expression)?;
+            Some(naming_path_from_steps(steps))
+        }
+    }
+}
+
+fn naming_path_of_expression(
+    expression: &Expression,
+    model: &SemanticModel,
+    aliases: &RequireNamingAliases,
+) -> Option<RequireNamingPath> {
+    let steps = InstancePathResolver::naming(model, Some(aliases)).expression(expression)?;
+    Some(naming_path_from_steps(steps))
+}
+
+fn naming_path_from_steps(steps: Vec<InstancePathStep>) -> RequireNamingPath {
+    steps
+        .into_iter()
+        .map(InstancePathStep::into_naming_segment)
+        .collect()
+}
+
 /// Classifies `call`, resolving the `require` prefix through `model`.
 pub fn classify_require_call(call: &FunctionCall, model: &SemanticModel) -> RequireCall {
     if call.get_method().is_some() {
@@ -572,30 +761,240 @@ pub fn classify_require_call(call: &FunctionCall, model: &SemanticModel) -> Requ
         return RequireCall::NotRequire;
     }
 
-    match call.get_arguments() {
-        Arguments::String(string) => match path_of_string(string) {
+    match single_require_argument(call) {
+        Some(RequireArgument::String(string)) => match path_of_string(string) {
             Some(path) => RequireCall::Path { path },
             None => RequireCall::NonLiteral,
         },
-        Arguments::Tuple(tuple) => {
-            let mut values = tuple.iter_values();
-            match (values.next(), values.next()) {
-                (Some(Expression::String(string)), None) => match path_of_string(string) {
-                    Some(path) => RequireCall::Path { path },
-                    None => RequireCall::NonLiteral,
-                },
-                (Some(expression), None) => match instance_segments(expression, model) {
-                    Some(segments) => RequireCall::Instance { segments },
-                    None => RequireCall::NonLiteral,
-                },
-                _ => RequireCall::NonLiteral,
-            }
-        }
-        Arguments::Table(_) => RequireCall::NonLiteral,
+        Some(RequireArgument::Value(expression)) => match instance_segments(expression, model) {
+            Some(segments) => RequireCall::Instance { segments },
+            None => RequireCall::NonLiteral,
+        },
+        None => RequireCall::NonLiteral,
     }
 }
 
-/// Extracts the instance path of a Roblox/Luau `require` argument.
+/// One resolved step in an instance path.
+enum InstancePathStep {
+    /// The global root of the path, kept only for naming paths.
+    Root(&'static str),
+    /// `.Parent`.
+    Parent,
+    /// A field, static index, or lookup method selecting a child.
+    Child(String),
+    /// A service selected from `game`.
+    Service(String),
+}
+
+impl InstancePathStep {
+    fn into_instance_segment(self) -> Option<InstanceSegment> {
+        match self {
+            Self::Parent => Some(InstanceSegment::Parent),
+            Self::Child(name) => Some(InstanceSegment::Child(name)),
+            Self::Service(name) => Some(InstanceSegment::Service(name)),
+            Self::Root(_) => None,
+        }
+    }
+
+    fn into_naming_segment(self) -> String {
+        match self {
+            Self::Root(root) => root.to_owned(),
+            Self::Parent => "Parent".to_owned(),
+            Self::Child(name) | Self::Service(name) => name,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstancePathMode {
+    /// The strict bundler/filesystem path: only `script` roots are accepted.
+    Strict,
+    /// The naming path: data-model roots, aliases, and extra lookup arguments
+    /// are accepted.
+    Naming,
+}
+
+struct InstancePathResolver<'a> {
+    model: &'a SemanticModel,
+    aliases: Option<&'a RequireNamingAliases>,
+    mode: InstancePathMode,
+}
+
+impl<'a> InstancePathResolver<'a> {
+    fn strict(model: &'a SemanticModel) -> Self {
+        Self {
+            model,
+            aliases: None,
+            mode: InstancePathMode::Strict,
+        }
+    }
+
+    fn naming(model: &'a SemanticModel, aliases: Option<&'a RequireNamingAliases>) -> Self {
+        Self {
+            model,
+            aliases,
+            mode: InstancePathMode::Naming,
+        }
+    }
+
+    fn expression(&self, expression: &Expression) -> Option<Vec<InstancePathStep>> {
+        match expression {
+            Expression::Identifier(identifier) => self.identifier(identifier),
+            Expression::Field(field) => {
+                self.field(field.get_prefix(), field.get_field().get_name())
+            }
+            Expression::Index(index) => self.index(index.get_prefix(), index.get_index()),
+            Expression::Call(call) => self.call(call),
+            Expression::Parenthese(parenthese) => self.expression(parenthese.inner_expression()),
+            _ => None,
+        }
+    }
+
+    fn prefix(&self, prefix: &Prefix) -> Option<Vec<InstancePathStep>> {
+        match prefix {
+            Prefix::Identifier(identifier) => self.identifier(identifier),
+            Prefix::Field(field) => self.field(field.get_prefix(), field.get_field().get_name()),
+            Prefix::Index(index) => self.index(index.get_prefix(), index.get_index()),
+            Prefix::Call(call) => self.call(call),
+            Prefix::Parenthese(parenthese) => self.expression(parenthese.inner_expression()),
+            Prefix::TypeInstantiation(_) => None,
+        }
+    }
+
+    fn identifier(&self, identifier: &Identifier) -> Option<Vec<InstancePathStep>> {
+        if self.mode == InstancePathMode::Strict {
+            if self
+                .model
+                .identifier_resolves_to_global(identifier, SCRIPT_GLOBAL)
+            {
+                return Some(Vec::new());
+            }
+            return None;
+        }
+
+        for root in NAMING_ROOTS {
+            if self.model.identifier_resolves_to_global(identifier, root) {
+                return Some(vec![InstancePathStep::Root(root)]);
+            }
+        }
+
+        let symbol = self.model.resolve_identifier(identifier)?;
+        let aliases = self.aliases?;
+        let info = self.model.try_symbol(symbol)?;
+        if info.kind == SymbolKind::Global || !self.model.try_is_immutable(symbol)? {
+            return None;
+        }
+        aliases.get(&symbol).and_then(|path| alias_steps(path))
+    }
+
+    fn field(&self, prefix: &Prefix, name: &str) -> Option<Vec<InstancePathStep>> {
+        let mut steps = self.prefix(prefix)?;
+        if self.mode == InstancePathMode::Strict {
+            steps.push(if name == "Parent" {
+                InstancePathStep::Parent
+            } else {
+                InstancePathStep::Child(name.to_owned())
+            });
+            return Some(steps);
+        }
+
+        if is_game_root(&steps) {
+            steps.push(InstancePathStep::Service(name.to_owned()));
+        } else if name == "Parent" {
+            steps.push(InstancePathStep::Parent);
+        } else {
+            steps.push(InstancePathStep::Child(name.to_owned()));
+        }
+        Some(steps)
+    }
+
+    fn index(&self, prefix: &Prefix, index: &Expression) -> Option<Vec<InstancePathStep>> {
+        let Expression::String(string) = index else {
+            return None;
+        };
+        let name = path_of_string(string)?;
+        let mut steps = self.prefix(prefix)?;
+        if self.mode == InstancePathMode::Naming && is_game_root(&steps) {
+            steps.push(InstancePathStep::Service(name));
+        } else {
+            steps.push(InstancePathStep::Child(name));
+        }
+        Some(steps)
+    }
+
+    fn call(&self, call: &FunctionCall) -> Option<Vec<InstancePathStep>> {
+        let method = call.get_method()?;
+        match self.mode {
+            InstancePathMode::Strict => self.strict_call(call, method.get_name()),
+            InstancePathMode::Naming => self.naming_call(call, method.get_name()),
+        }
+    }
+
+    fn strict_call(&self, call: &FunctionCall, method: &str) -> Option<Vec<InstancePathStep>> {
+        match method {
+            "FindFirstChild" | "WaitForChild" => {
+                let name = single_string_argument(call)?;
+                let mut steps = self.prefix(call.get_prefix())?;
+                steps.push(InstancePathStep::Child(name));
+                Some(steps)
+            }
+            "GetService" => {
+                let Prefix::Identifier(identifier) = call.get_prefix() else {
+                    return None;
+                };
+                if !self
+                    .model
+                    .identifier_resolves_to_global(identifier, GAME_GLOBAL)
+                {
+                    return None;
+                }
+                Some(vec![InstancePathStep::Service(single_string_argument(
+                    call,
+                )?)])
+            }
+            _ => None,
+        }
+    }
+
+    fn naming_call(&self, call: &FunctionCall, method: &str) -> Option<Vec<InstancePathStep>> {
+        match method {
+            "GetService" | "FindService" => {
+                let name = single_string_argument(call)?;
+                let mut steps = self.prefix(call.get_prefix())?;
+                if !is_game_root(&steps) {
+                    return None;
+                }
+                steps.push(InstancePathStep::Service(name));
+                Some(steps)
+            }
+            "FindFirstChild" | "WaitForChild" | "FindFirstAncestor" => {
+                let name = first_string_argument(call)?;
+                let mut steps = self.prefix(call.get_prefix())?;
+                steps.push(InstancePathStep::Child(name));
+                Some(steps)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn is_game_root(steps: &[InstancePathStep]) -> bool {
+    matches!(steps, [InstancePathStep::Root(root)] if *root == GAME_GLOBAL)
+}
+
+fn alias_steps(path: &[String]) -> Option<Vec<InstancePathStep>> {
+    let root_name = path.first()?;
+    let root = NAMING_ROOTS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == root_name.as_str())?;
+    let mut steps = Vec::with_capacity(path.len());
+    steps.push(InstancePathStep::Root(root));
+    steps.extend(path.iter().skip(1).cloned().map(InstancePathStep::Child));
+    Some(steps)
+}
+
+/// Extracts the strict instance path of a Roblox/Luau `require` argument.
 ///
 /// Only paths rooted at the global `script` are recognized; `game:GetService`
 /// and any other data-model root depend on a project mapping and are reported
@@ -606,97 +1005,11 @@ fn instance_segments(
     expression: &Expression,
     model: &SemanticModel,
 ) -> Option<Vec<InstanceSegment>> {
-    match expression {
-        Expression::Identifier(identifier)
-            if model.identifier_resolves_to_global(identifier, SCRIPT_GLOBAL) =>
-        {
-            Some(Vec::new())
-        }
-        Expression::Field(field) => {
-            let mut segments = prefix_instance_segments(field.get_prefix(), model)?;
-            segments.push(instance_field_segment(field.get_field().get_name()));
-            Some(segments)
-        }
-        Expression::Call(call) => instance_call_segments(call, model),
-        Expression::Parenthese(parenthese) => {
-            instance_segments(parenthese.inner_expression(), model)
-        }
-        Expression::Index(index) => {
-            let name = match index.get_index() {
-                Expression::String(string) => path_of_string(string)?,
-                _ => return None,
-            };
-            let mut segments = prefix_instance_segments(index.get_prefix(), model)?;
-            segments.push(InstanceSegment::Child(name));
-            Some(segments)
-        }
-        _ => None,
-    }
-}
-
-fn prefix_instance_segments(
-    prefix: &Prefix,
-    model: &SemanticModel,
-) -> Option<Vec<InstanceSegment>> {
-    match prefix {
-        Prefix::Identifier(identifier)
-            if model.identifier_resolves_to_global(identifier, SCRIPT_GLOBAL) =>
-        {
-            Some(Vec::new())
-        }
-        Prefix::Field(field) => {
-            let mut segments = prefix_instance_segments(field.get_prefix(), model)?;
-            segments.push(instance_field_segment(field.get_field().get_name()));
-            Some(segments)
-        }
-        Prefix::Call(call) => instance_call_segments(call, model),
-        Prefix::Index(index) => {
-            let name = match index.get_index() {
-                Expression::String(string) => path_of_string(string)?,
-                _ => return None,
-            };
-            let mut segments = prefix_instance_segments(index.get_prefix(), model)?;
-            segments.push(InstanceSegment::Child(name));
-            Some(segments)
-        }
-        Prefix::Parenthese(parenthese) => instance_segments(parenthese.inner_expression(), model),
-        _ => None,
-    }
-}
-
-fn instance_call_segments(
-    call: &FunctionCall,
-    model: &SemanticModel,
-) -> Option<Vec<InstanceSegment>> {
-    match call.get_method() {
-        Some(method)
-            if method.get_name() == "FindFirstChild" || method.get_name() == "WaitForChild" =>
-        {
-            let name = single_string_argument(call)?;
-            let mut segments = prefix_instance_segments(call.get_prefix(), model)?;
-            segments.push(InstanceSegment::Child(name));
-            Some(segments)
-        }
-        Some(method) if method.get_name() == "GetService" => {
-            let name = single_string_argument(call)?;
-            let Prefix::Identifier(identifier) = call.get_prefix() else {
-                return None;
-            };
-            if !model.identifier_resolves_to_global(identifier, GAME_GLOBAL) {
-                return None;
-            }
-            Some(vec![InstanceSegment::Service(name)])
-        }
-        _ => None,
-    }
-}
-
-fn instance_field_segment(name: &str) -> InstanceSegment {
-    if name == "Parent" {
-        InstanceSegment::Parent
-    } else {
-        InstanceSegment::Child(name.to_owned())
-    }
+    InstancePathResolver::strict(model)
+        .expression(expression)?
+        .into_iter()
+        .map(InstancePathStep::into_instance_segment)
+        .collect()
 }
 
 fn single_string_argument(call: &FunctionCall) -> Option<String> {
@@ -707,6 +1020,17 @@ fn single_string_argument(call: &FunctionCall) -> Option<String> {
     match (values.next(), values.next()) {
         (Some(Expression::String(string)), None) => path_of_string(string),
         _ => None,
+    }
+}
+
+fn first_string_argument(call: &FunctionCall) -> Option<String> {
+    match call.get_arguments() {
+        Arguments::String(string) => path_of_string(string),
+        Arguments::Tuple(tuple) => match tuple.iter_values().next() {
+            Some(Expression::String(string)) => path_of_string(string),
+            _ => None,
+        },
+        Arguments::Table(_) => None,
     }
 }
 
@@ -1368,6 +1692,335 @@ mod test {
         assert!(
             provider.path_for("escape-dir/module").is_none(),
             "a symlinked directory outside the root must be rejected"
+        );
+    }
+
+    fn require_call_and_model(code: &str) -> (Block, FunctionCall, SemanticModel) {
+        struct Finder {
+            call: Option<FunctionCall>,
+        }
+
+        impl ImmutableProcessor for Finder {
+            fn process_function_call(&mut self, call: &FunctionCall) {
+                if self.call.is_some() {
+                    return;
+                }
+                let prefix_is_require = matches!(
+                    call.get_prefix(),
+                    Prefix::Identifier(identifier) if identifier.get_name() == REQUIRE_NAME
+                );
+                let method_is_require = call
+                    .get_method()
+                    .is_some_and(|method| method.get_name() == REQUIRE_NAME);
+                if prefix_is_require || method_is_require {
+                    self.call = Some(call.clone());
+                }
+            }
+        }
+
+        let (block, model) = Parser::default()
+            .parse_analyzed(code)
+            .unwrap_or_else(|error| panic!("failed to analyze `{code}`: {error}"));
+        let mut finder = Finder { call: None };
+        Walk::visit_block(&block, &mut finder);
+        let call = finder
+            .call
+            .unwrap_or_else(|| panic!("no require call in `{code}`"));
+        (block, call, model)
+    }
+
+    fn naming_path(parts: &[&str]) -> RequireNamingPath {
+        parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    #[test]
+    fn naming_paths_cover_string_requires() {
+        for (code, expected) in [
+            ("local x = require(\"a.b\")", naming_path(&["a.b"])),
+            (
+                "local x = require \"./utils/math_helpers\"",
+                naming_path(&[".", "utils", "math_helpers"]),
+            ),
+            (
+                "local x = require(\"@self/Modules/Registry\")",
+                naming_path(&["@self", "Modules", "Registry"]),
+            ),
+            ("local x = require(\"\")", naming_path(&[""])),
+            ("local x = require(\"a//b\")", naming_path(&["a", "", "b"])),
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(
+                require_naming_path(&call, &model),
+                Some(expected),
+                "`{code}`"
+            );
+        }
+
+        for code in [
+            "local x = require '\\255'",
+            "local x = require(variable)",
+            "local x = require({})",
+            "local x = require(\"a\", \"b\")",
+            "local x = require()",
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(require_naming_path(&call, &model), None, "`{code}`");
+        }
+    }
+
+    #[test]
+    fn naming_paths_cover_instance_roots_and_segments() {
+        for (code, expected) in [
+            (
+                "local x = require(script.Parent.InventoryManager)",
+                naming_path(&["script", "Parent", "InventoryManager"]),
+            ),
+            (
+                "local x = require((script).Parent[\"Child\"]:FindFirstChild(\"Leaf\", 5))",
+                naming_path(&["script", "Parent", "Child", "Leaf"]),
+            ),
+            (
+                "local x = require(game:GetService(\"ReplicatedStorage\").Shared.Config)",
+                naming_path(&["game", "ReplicatedStorage", "Shared", "Config"]),
+            ),
+            (
+                "local x = require(game:FindService(\"Players\").LocalPlayer)",
+                naming_path(&["game", "Players", "LocalPlayer"]),
+            ),
+            (
+                "local x = require(game.ReplicatedStorage[\"Shared\"])",
+                naming_path(&["game", "ReplicatedStorage", "Shared"]),
+            ),
+            (
+                "local x = require(script:WaitForChild(\"Util\", 5))",
+                naming_path(&["script", "Util"]),
+            ),
+            (
+                "local x = require(script:FindFirstAncestor(\"Modules\", true))",
+                naming_path(&["script", "Modules"]),
+            ),
+            (
+                "local x = require(script:FindFirstChild \"Leaf\")",
+                naming_path(&["script", "Leaf"]),
+            ),
+            (
+                "local x = require(script.Parent.Parent)",
+                naming_path(&["script", "Parent", "Parent"]),
+            ),
+            ("local x = require(script)", naming_path(&["script"])),
+            (
+                "local x = require(game[\"Workspace\"].Child)",
+                naming_path(&["game", "Workspace", "Child"]),
+            ),
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(
+                require_naming_path(&call, &model),
+                Some(expected),
+                "`{code}`"
+            );
+        }
+
+        for root in [
+            "script",
+            "ReplicatedStorage",
+            "ReplicatedFirst",
+            "ServerStorage",
+            "ServerScriptService",
+            "StarterPlayer",
+            "workspace",
+        ] {
+            let code = format!("local x = require({root}.Child)");
+            let (_, call, model) = require_call_and_model(&code);
+            assert_eq!(
+                require_naming_path(&call, &model),
+                Some(naming_path(&[root, "Child"])),
+                "`{code}`"
+            );
+        }
+    }
+
+    #[test]
+    fn naming_paths_reject_dynamic_and_shadowed_shapes() {
+        for code in [
+            "local require = function(path) return path end\nlocal x = require(script.Parent.Util)",
+            "local function f(require) return require(\"x\") end",
+            "local obj = {}\nlocal x = obj:require(\"x\")",
+            "local script = {}\nlocal x = require(script.Parent.Util)",
+            "local game = {}\nlocal x = require(game:GetService(\"Players\"))",
+            "local ReplicatedStorage = {}\nlocal x = require(ReplicatedStorage.Shared)",
+            "local x = require(script[child])",
+            "local x = require(script.Parent[1])",
+            "local x = require(script:FindFirstChild(1))",
+            "local x = require(script:FindFirstChild())",
+            "local x = require(script:FindFirstChild('\\255'))",
+            "local x = require(script:Unknown(\"X\"))",
+            "local x = require(game:GetService(variable))",
+            "local x = require(game:GetService(\"X\", 5))",
+            "local x = require(script:GetService(\"X\"))",
+            "local x = require(script.Parent:GetService(\"X\"))",
+            "local x = require(not_script.Child)",
+            "local x = require(function() end)",
+            "local x = require(script:FindFirstAncestor(1))",
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(require_naming_path(&call, &model), None, "`{code}`");
+        }
+    }
+
+    #[test]
+    fn naming_paths_resolve_immutable_local_aliases() {
+        for (code, expected) in [
+            (
+                "local pkg = ReplicatedStorage.Packages\nlocal x = require(pkg.Foo)",
+                naming_path(&["ReplicatedStorage", "Packages", "Foo"]),
+            ),
+            (
+                "local rs = ReplicatedStorage\nlocal shared = rs.Shared\nlocal x = require(shared.Module)",
+                naming_path(&["ReplicatedStorage", "Shared", "Module"]),
+            ),
+            (
+                "local g = game\nlocal x = require(g:GetService(\"Players\").LocalPlayer)",
+                naming_path(&["game", "Players", "LocalPlayer"]),
+            ),
+            (
+                "local s = script.Parent\nlocal x = require(s.Utility)",
+                naming_path(&["script", "Parent", "Utility"]),
+            ),
+            (
+                "local root, other = ReplicatedStorage, script\nlocal x = require(root.Foo)",
+                naming_path(&["ReplicatedStorage", "Foo"]),
+            ),
+            (
+                "local pkg = (ReplicatedStorage)[\"Packages\"]\nlocal x = require(pkg.Foo)",
+                naming_path(&["ReplicatedStorage", "Packages", "Foo"]),
+            ),
+        ] {
+            let (block, call, model) = require_call_and_model(code);
+            let aliases = require_naming_aliases(&block, &model);
+            assert_eq!(
+                require_naming_path_with_aliases(&call, &model, &aliases),
+                Some(expected.clone()),
+                "`{code}`"
+            );
+            assert_eq!(
+                require_naming_path_in_block(&call, &block, &model),
+                Some(expected),
+                "`{code}`"
+            );
+        }
+
+        for (code, expected) in [
+            (
+                "local rs = ReplicatedStorage\nlocal x = require(rs.Shared)",
+                naming_path(&["ReplicatedStorage", "Shared"]),
+            ),
+            (
+                "local g = game\nlocal x = require(g:GetService(\"Players\").LocalPlayer)",
+                naming_path(&["game", "Players", "LocalPlayer"]),
+            ),
+            (
+                "local s = script\nlocal x = require(s.Parent.Util)",
+                naming_path(&["script", "Parent", "Util"]),
+            ),
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(
+                require_naming_path(&call, &model),
+                Some(expected),
+                "`{code}` must resolve direct immutable global aliases"
+            );
+        }
+
+        for code in [
+            "local pkg = ReplicatedStorage.Packages\nlocal x = require(pkg.Foo)",
+            "local s = script.Parent\nlocal x = require(s.Utility)",
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(
+                require_naming_path(&call, &model),
+                None,
+                "`{code}` requires path aliases"
+            );
+        }
+
+        let code = "local pkg = ReplicatedStorage\npkg = other\nlocal x = require(pkg.Foo)";
+        let (block, call, model) = require_call_and_model(code);
+        let aliases = require_naming_aliases(&block, &model);
+        assert!(aliases.is_empty(), "a written alias is not immutable");
+        assert_eq!(
+            require_naming_path_with_aliases(&call, &model, &aliases),
+            None
+        );
+
+        let code = "local pkg = other\nlocal x = require(pkg.Foo)";
+        let (block, call, model) = require_call_and_model(code);
+        assert!(require_naming_aliases(&block, &model).is_empty());
+        assert_eq!(require_naming_path_in_block(&call, &block, &model), None);
+    }
+
+    #[test]
+    fn naming_support_does_not_change_strict_classification() {
+        for (code, expected) in [
+            (
+                "local x = require(\"a.b\")",
+                RequireCall::Path {
+                    path: "a.b".to_owned(),
+                },
+            ),
+            (
+                "local x = require(script.Parent.Util)",
+                RequireCall::Instance {
+                    segments: vec![
+                        InstanceSegment::Parent,
+                        InstanceSegment::Child("Util".to_owned()),
+                    ],
+                },
+            ),
+            (
+                "local x = require(game:GetService(\"Players\"))",
+                RequireCall::Instance {
+                    segments: vec![InstanceSegment::Service("Players".to_owned())],
+                },
+            ),
+            (
+                "local x = require(ReplicatedStorage.Shared)",
+                RequireCall::NonLiteral,
+            ),
+            (
+                "local x = require(game.ReplicatedStorage)",
+                RequireCall::NonLiteral,
+            ),
+            (
+                "local x = require(game:FindService(\"Players\"))",
+                RequireCall::NonLiteral,
+            ),
+            (
+                "local x = require(script:FindFirstAncestor(\"Util\"))",
+                RequireCall::NonLiteral,
+            ),
+            (
+                "local x = require(script:FindFirstChild(\"Util\", 5))",
+                RequireCall::NonLiteral,
+            ),
+            (
+                "local x = require(script:WaitForChild(\"Util\", 5))",
+                RequireCall::NonLiteral,
+            ),
+            ("local x = require(script[child])", RequireCall::NonLiteral),
+            ("local x = require(variable)", RequireCall::NonLiteral),
+            ("local x = require(\"a\", \"b\")", RequireCall::NonLiteral),
+            ("local x = require({})", RequireCall::NonLiteral),
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(classify_require_call(&call, &model), expected, "`{code}`");
+        }
+
+        let (_, call, model) =
+            require_call_and_model("local x = require(ReplicatedStorage.Shared)");
+        assert_eq!(
+            require_naming_path(&call, &model),
+            Some(naming_path(&["ReplicatedStorage", "Shared"]))
         );
     }
 }
