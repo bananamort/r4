@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::navigation::{NavigationError, NodeKind, SyntaxIndex};
-use r4::rules::rename_variables::rename_symbol;
+use r4::rules::rename::variables::rename_symbol;
 use r4::semantic::{SemanticAnalyzer, SemanticModel, SymbolId, SymbolKind};
 use r4::Parser;
 

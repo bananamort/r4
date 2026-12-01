@@ -6,10 +6,9 @@ use crate::nodes::{
 use crate::process::{DefaultVisitor, Evaluator, NodeProcessor, NodeVisitor};
 use crate::rules::{
     expressions_as_expression, expressions_as_statement, preserve_arguments_side_effects,
+    NameGenerator,
 };
 use crate::semantic::SemanticModel;
-
-use crate::rules::name_generator::NameGenerator;
 
 /// Decides which calls a [`remove_call_matches`] pass removes and what replaces
 /// them.

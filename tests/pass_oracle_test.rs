@@ -15,7 +15,8 @@ use r4::cfg::build_chunk;
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::nodes::{Block, Expression, FunctionCall, Prefix};
 use r4::rules::canonicalize::{self, CallMatcher, InlineError, PropagateConstantsError};
-use r4::rules::{desugar, formatting, inject, rename_variables};
+use r4::rules::rename::variables;
+use r4::rules::{desugar, formatting, inject};
 use r4::semantic::{SemanticAnalyzer, SemanticModel};
 use r4::{Dialect, Equivalent, Parser};
 
@@ -742,7 +743,7 @@ fn desugar_passes_produce_valid_output() {
             |block: &mut Block, model| desugar::convert_local_function_to_assignment(block, model)
         );
         check_structural_pass!("rename_variables", code, |block: &mut Block, model| {
-            rename_variables::rename_variables(block, model)
+            variables::rename_variables(block, model)
         });
         check_structural_pass!("inject_global_values", code, |block: &mut Block, model| {
             inject::inject_global_values(block, model, &HashMap::new())
@@ -854,7 +855,7 @@ fn rename_preserves_the_symbol_graph() {
 
         let mut renamed = block.clone();
         ensure_ok(
-            rename_variables::rename_variables(&mut renamed, &model),
+            variables::rename_variables(&mut renamed, &model),
             "rename_variables",
             code,
         );

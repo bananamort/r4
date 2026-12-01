@@ -3,7 +3,8 @@
 
 use r4::cfg::build_chunk;
 use r4::nodes::Block;
-use r4::rules::{canonicalize, desugar, rename_variables};
+use r4::rules::rename::variables;
+use r4::rules::{canonicalize, desugar};
 use r4::semantic::SemanticAnalyzer;
 use r4::Parser;
 
@@ -159,7 +160,7 @@ fn every_pass_survives_adversarial_input() {
             exercise!(code, lua52, desugar::convert_function_to_assignment);
             exercise!(code, lua52, desugar::convert_local_function_to_assignment);
 
-            exercise!(code, lua52, rename_variables::rename_variables);
+            exercise!(code, lua52, variables::rename_variables);
         }
     }
 }
@@ -173,13 +174,13 @@ fn renaming_is_idempotent_and_survives_reanalysis() {
         let Ok(model) = SemanticAnalyzer::new().analyze(&block) else {
             continue;
         };
-        rename_variables::rename_variables(&mut block, &model)
+        variables::rename_variables(&mut block, &model)
             .unwrap_or_else(|error| panic!("renaming valid `{code}` must succeed: {error}"));
         let refreshed = SemanticAnalyzer::new()
             .analyze(&block)
             .unwrap_or_else(|error| panic!("renamed `{code}` must re-analyze: {error}"));
         // A second rename over the already-renamed tree must succeed too.
-        rename_variables::rename_variables(&mut block, &refreshed)
+        variables::rename_variables(&mut block, &refreshed)
             .unwrap_or_else(|error| panic!("re-renaming valid `{code}` must succeed: {error}"));
     }
 }
@@ -235,7 +236,7 @@ fn transformed_trees_reanalyze_with_consistent_invariants() {
             .apply_semantic_result(canonicalize::hoist_loop_invariants)
             .expect("loop-invariant hoisting must succeed on a valid program");
         session
-            .apply_semantic_result(rename_variables::rename_variables)
+            .apply_semantic_result(variables::rename_variables)
             .expect("renaming must succeed on a valid program");
         session
             .apply_semantic_result(desugar::convert_local_function_to_assignment)
