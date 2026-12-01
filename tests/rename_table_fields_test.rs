@@ -2,12 +2,12 @@
 
 use r4::generator::{LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
 use r4::nodes::Block;
-use r4::rules::rename_table_fields::{
+use r4::rules::rename::table_fields::{
     rename_table_field, rename_table_field_with_options, rename_table_fields,
     rename_table_fields_with_options, RenameTableFieldError, RenameTableFieldsError,
     TableFieldRenameOptions,
 };
-use r4::rules::rename_variables::rename_variables;
+use r4::rules::rename::variables::rename_variables;
 use r4::rules::Session;
 use r4::semantic::{SemanticAnalyzer, SemanticModel, SymbolId, SymbolKind};
 use r4::Parser;

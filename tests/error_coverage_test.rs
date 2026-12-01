@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use r4::cfg::{build_chunk, CfgError, CfgErrorKind};
 use r4::nodes::{Block, BlockIdentity, GotoStatement, Identifier, Statement, TypedIdentifier};
-use r4::rules::rename_variables::{rename_symbol, RenameSymbolError};
+use r4::rules::rename::variables::{rename_symbol, RenameSymbolError};
 use r4::semantic::{
     ScopeId, ScopeKind, SemanticAnalyzer, SemanticErrorKind, SemanticModel, SemanticQueryError,
     SymbolId, SymbolKind,
@@ -573,8 +573,8 @@ fn api_errors_are_all_triggered() {
     assert!(!trivia_error.to_string().is_empty());
 }
 
-variant_registry!(RenameErrorTag, r4::rules::rename_variables::RenameError,
-    UnresolvedIdentifier => r4::rules::rename_variables::RenameError::UnresolvedIdentifier { .. },
+variant_registry!(RenameErrorTag, r4::rules::rename::variables::RenameError,
+    UnresolvedIdentifier => r4::rules::rename::variables::RenameError::UnresolvedIdentifier { .. },
 );
 
 variant_registry!(UnusedVariableErrorTag, r4::rules::canonicalize::UnusedVariableError,
@@ -651,7 +651,7 @@ fn convert_luau_number_errors_are_all_triggered() {
 #[test]
 fn rule_errors_are_all_triggered() {
     use r4::nodes::{Expression, FunctionAssignment, FunctionCall, VariableAssignment};
-    use r4::rules::rename_variables::rename_variables;
+    use r4::rules::rename::variables::rename_variables;
     use r4::rules::{canonicalize, desugar};
 
     // The model is analyzed, but the target blocks were never analyzed against

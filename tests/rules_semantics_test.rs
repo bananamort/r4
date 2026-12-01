@@ -8,7 +8,7 @@
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::nodes::Block;
 use r4::rules::canonicalize;
-use r4::rules::rename_variables;
+use r4::rules::rename::variables;
 use r4::semantic::{AccessKind, SemanticAnalyzer, SemanticModel, SymbolKind};
 use r4::Parser;
 
@@ -75,7 +75,7 @@ fn renaming_preserves_access_structure() {
     );
 
     let before = access_counts(&model);
-    rename_variables::rename_variables(&mut block, &model)
+    variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
 
     let output = generate(&block);
@@ -121,7 +121,7 @@ fn renaming_preserves_capture_relationships() {
         "#,
     );
 
-    rename_variables::rename_variables(&mut block, &model)
+    variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
 
     let output = generate(&block);
@@ -155,7 +155,7 @@ fn renaming_preserves_capture_relationships() {
 fn generated_identifiers_avoid_referenced_globals_and_environment() {
     let (mut block, model) = analyze_with_tokens("local value = print\nreturn value");
 
-    rename_variables::rename_variables(&mut block, &model)
+    variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
 
     let output = generate(&block);
@@ -229,7 +229,7 @@ fn renamed_program_has_no_undeclared_symbols_in_strict_mode() {
         "#,
     );
 
-    rename_variables::rename_variables(&mut block, &model)
+    variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
 
     let output = generate(&block);
@@ -255,7 +255,7 @@ fn pipeline_preserves_strict_semantics_of_a_shadowing_program() {
         "#,
     );
 
-    rename_variables::rename_variables(&mut block, &model)
+    variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
 
     let output = generate(&block);
@@ -315,7 +315,7 @@ fn renaming_survives_names_that_are_not_bindings() {
         ),
     ] {
         let (mut block, model) = analyze_with_tokens(code);
-        rename_variables::rename_variables(&mut block, &model)
+        variables::rename_variables(&mut block, &model)
             .unwrap_or_else(|error| panic!("renaming `{code}` must succeed: {error}"));
 
         let output = generate(&block);
@@ -351,7 +351,7 @@ fn colon_method_receiver_is_not_renamed() {
     assert_eq!(receiver.kind, SymbolKind::Parameter);
 
     // Only `t` and the explicit parameter `value` are renamable.
-    let renamed = rename_variables::rename_variables(&mut block, &model)
+    let renamed = variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
     assert_eq!(renamed, 2);
 
@@ -410,7 +410,7 @@ fn colon_method_explicit_self_parameter_is_renamed() {
         "exactly one of the two `self` symbols is the implicit receiver"
     );
 
-    let renamed = rename_variables::rename_variables(&mut block, &model)
+    let renamed = variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
     assert_eq!(renamed, 2, "`t` and the explicit `self` are renamable");
 
@@ -456,7 +456,7 @@ fn dot_method_explicit_self_parameter_is_renamed() {
     assert_eq!(self_symbols.len(), 1);
     assert!(!self_symbols[0].is_implicit());
 
-    let renamed = rename_variables::rename_variables(&mut block, &model)
+    let renamed = variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
     assert_eq!(renamed, 2);
 
@@ -480,7 +480,7 @@ fn local_named_self_is_renamed() {
     assert_eq!(local.kind, SymbolKind::Local);
     assert!(!local.is_implicit());
 
-    let renamed = rename_variables::rename_variables(&mut block, &model)
+    let renamed = variables::rename_variables(&mut block, &model)
         .expect("renaming must succeed with tokens");
     assert_eq!(renamed, 1);
 
@@ -494,7 +494,7 @@ fn local_named_self_is_renamed() {
 
 #[test]
 fn targeted_rename_rejects_an_implicit_receiver() {
-    use r4::rules::rename_variables::{rename_symbol, RenameSymbolError};
+    use r4::rules::rename::variables::{rename_symbol, RenameSymbolError};
 
     let (mut block, model) =
         analyze_with_tokens("local t = {}\nfunction t:m() return self end\nreturn t");

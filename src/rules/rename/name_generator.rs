@@ -7,7 +7,7 @@ use crate::nodes::is_valid_identifier;
 use crate::semantic::{MultiModuleModel, SemanticModel};
 use crate::utils::Permutator;
 
-use super::rename_variables::globals::ENVIRONMENT_NAME;
+use super::globals::ENVIRONMENT_NAME;
 
 type CharPermutator = Permutator<std::str::Chars<'static>>;
 

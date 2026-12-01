@@ -339,7 +339,7 @@ fn parity_rename_variables() {
         "local pcall = pcall\nreturn pcall",
     ] {
         assert_parity(code, &RenameVariables::default(), |block, model| {
-            r4::rules::rename_variables::rename_variables(block, model)
+            r4::rules::rename::variables::rename_variables(block, model)
                 .expect("r4 renaming must succeed");
         });
     }

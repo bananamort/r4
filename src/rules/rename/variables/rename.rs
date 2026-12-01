@@ -10,8 +10,8 @@ use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 use crate::utils::Permutator;
 
-use super::conflicts::{rename_would_conflict, RenamePlanCache};
-use super::globals::ENVIRONMENT_NAME;
+use crate::rules::rename::conflicts::{rename_would_conflict, RenamePlanCache};
+use crate::rules::rename::globals::ENVIRONMENT_NAME;
 
 type CharPermutator = Permutator<std::str::Chars<'static>>;
 

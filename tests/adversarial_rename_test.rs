@@ -32,9 +32,10 @@ use r4::nodes::{
     Block, Expression, FunctionCall, Prefix, Statement, TableEntry, TableExpression, TypeName,
 };
 use r4::process::{ImmutableProcessor, ImmutableVisitor, Walk};
-use r4::rules::rename_variables::{
-    rename_variables, rename_variables_with_options, RenameOptions, ROBLOX_GLOBALS,
+use r4::rules::rename::variables::{
+    rename_variables, rename_variables_with_options, RenameOptions,
 };
+use r4::rules::rename::ROBLOX_GLOBALS;
 use r4::rules::{canonicalize, desugar, Session};
 use r4::semantic::{AccessKind, SemanticAnalyzer, SemanticModel, SymbolKind};
 use r4::Parser;
@@ -573,7 +574,7 @@ fn the_multi_pass_pipeline_preserves_invariants() {
         .expect("make_assignment_local");
 
     let renamed = session
-        .apply_semantic_result(r4::rules::rename_variables::rename_variables)
+        .apply_semantic_result(r4::rules::rename::variables::rename_variables)
         .expect("rename_variables");
     assert!(renamed > 0, "the pipeline must rename symbols");
 

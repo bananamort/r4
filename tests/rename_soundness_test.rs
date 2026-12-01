@@ -8,7 +8,7 @@ use r4::generator::{LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
 use r4::nodes::Block;
 use r4::rules::canonicalize::{remove_assertions, remove_dead_stores, remove_unused_variables};
 use r4::rules::desugar::remove_floor_division;
-use r4::rules::rename_variables::{
+use r4::rules::rename::variables::{
     rename_symbol, rename_symbol_with_options, rename_variables, rename_variables_with_options,
     RenameOptions, RenameSymbolError,
 };

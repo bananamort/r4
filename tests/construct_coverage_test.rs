@@ -930,7 +930,8 @@ fn the_corpus_is_run_through_every_rule() {
     use r4::rules::require::{
         apply_path_aliases, bundle_modules, convert_require, RequirePathConverter,
     };
-    use r4::rules::{canonicalize, desugar, inject, rename_variables};
+    use r4::rules::rename::variables;
+    use r4::rules::{canonicalize, desugar, inject};
 
     struct Echo;
 
@@ -1083,7 +1084,7 @@ fn the_corpus_is_run_through_every_rule() {
             lua52,
             block,
             &model,
-            rename_variables::rename_variables
+            variables::rename_variables
         );
         rule!(code, lua52, block, &model, |b, m| {
             inject::inject_global_values(b, m, &empty_values)

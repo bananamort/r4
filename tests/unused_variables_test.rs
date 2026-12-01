@@ -136,7 +136,7 @@ fn reachable_type_function_body_keeps_namespace_reads() {
     let reparsed_model = SemanticAnalyzer::new()
         .analyze(&reparsed)
         .expect("the cleaned type function must analyze");
-    r4::rules::rename_variables::rename_variables(&mut reparsed, &reparsed_model)
+    r4::rules::rename::variables::rename_variables(&mut reparsed, &reparsed_model)
         .expect("renaming the cleaned type function must succeed");
 }
 

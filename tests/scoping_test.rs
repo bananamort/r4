@@ -266,7 +266,7 @@ end",
 #[test]
 fn rename_symbol_renames_a_single_shadowed_local() {
     use r4::generator::{LuaGenerator, ReadableLuaGenerator};
-    use r4::rules::rename_variables::{rename_symbol, RenameSymbolError};
+    use r4::rules::rename::variables::{rename_symbol, RenameSymbolError};
 
     fn symbol_named(model: &SemanticModel, scope: ScopeId, name: &str) -> SymbolId {
         model
@@ -329,7 +329,7 @@ fn rename_symbol_renames_a_single_shadowed_local() {
 
 #[test]
 fn rename_symbol_rejects_a_name_declared_in_an_enclosing_scope() {
-    use r4::rules::rename_variables::{rename_symbol, RenameSymbolError};
+    use r4::rules::rename::variables::{rename_symbol, RenameSymbolError};
 
     // `outer` is declared in the chunk scope and is visible inside the `do`
     // block where `inner` is declared, so renaming `inner` to `outer` would

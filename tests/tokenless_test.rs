@@ -6,7 +6,7 @@
 
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::nodes::{Block, Statement};
-use r4::rules::rename_variables::rename_variables;
+use r4::rules::rename::variables::rename_variables;
 use r4::rules::{canonicalize, Session};
 use r4::semantic::{SemanticAnalyzer, SemanticModel, SymbolKind};
 use r4::Parser;

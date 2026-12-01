@@ -8,7 +8,8 @@
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::nodes::{Block, LastStatement};
 use r4::process::{Evaluator, LuaValue};
-use r4::rules::{canonicalize, desugar, rename_variables, Session};
+use r4::rules::rename::variables;
+use r4::rules::{canonicalize, desugar, Session};
 use r4::semantic::{SemanticAnalyzer, SemanticModel, SymbolKind};
 use r4::{AnalyzedParseError, Parser};
 
@@ -354,7 +355,7 @@ fn session_composes_semantic_and_model_less_passes() {
     );
 
     let renamed = session
-        .apply_semantic_result(rename_variables::rename_variables)
+        .apply_semantic_result(variables::rename_variables)
         .expect("renaming must succeed");
     assert!(renamed >= 1);
 
@@ -406,7 +407,7 @@ fn session_refreshes_model_after_semantic_pass() {
     // Renaming changes identifier names, so the cached model must not be
     // reused by the next semantic pass.
     session
-        .apply_semantic_result(rename_variables::rename_variables)
+        .apply_semantic_result(variables::rename_variables)
         .expect("renaming must succeed");
 
     let removed = session
