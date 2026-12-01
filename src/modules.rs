@@ -884,7 +884,7 @@ impl<'a> InstancePathResolver<'a> {
         if info.kind == SymbolKind::Global || !self.model.try_is_immutable(symbol)? {
             return None;
         }
-        aliases.get(&symbol).cloned()
+        aliases.get(&symbol).and_then(|path| alias_steps(path))
     }
 
     fn field(&self, prefix: &Prefix, name: &str) -> Option<Vec<InstancePathStep>> {
@@ -980,6 +980,18 @@ impl<'a> InstancePathResolver<'a> {
 
 fn is_game_root(steps: &[InstancePathStep]) -> bool {
     matches!(steps, [InstancePathStep::Root(root)] if *root == GAME_GLOBAL)
+}
+
+fn alias_steps(path: &[String]) -> Option<Vec<InstancePathStep>> {
+    let root_name = path.first()?;
+    let root = NAMING_ROOTS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == root_name.as_str())?;
+    let mut steps = Vec::with_capacity(path.len());
+    steps.push(InstancePathStep::Root(root));
+    steps.extend(path.iter().skip(1).cloned().map(InstancePathStep::Child));
+    Some(steps)
 }
 
 /// Extracts the strict instance path of a Roblox/Luau `require` argument.
