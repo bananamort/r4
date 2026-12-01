@@ -1908,10 +1908,39 @@ mod test {
                 Some(expected),
                 "`{code}`"
             );
+        }
+
+        for (code, expected) in [
+            (
+                "local rs = ReplicatedStorage\nlocal x = require(rs.Shared)",
+                naming_path(&["ReplicatedStorage", "Shared"]),
+            ),
+            (
+                "local g = game\nlocal x = require(g:GetService(\"Players\").LocalPlayer)",
+                naming_path(&["game", "Players", "LocalPlayer"]),
+            ),
+            (
+                "local s = script\nlocal x = require(s.Parent.Util)",
+                naming_path(&["script", "Parent", "Util"]),
+            ),
+        ] {
+            let (_, call, model) = require_call_and_model(code);
+            assert_eq!(
+                require_naming_path(&call, &model),
+                Some(expected),
+                "`{code}` must resolve direct immutable global aliases"
+            );
+        }
+
+        for code in [
+            "local pkg = ReplicatedStorage.Packages\nlocal x = require(pkg.Foo)",
+            "local s = script.Parent\nlocal x = require(s.Utility)",
+        ] {
+            let (_, call, model) = require_call_and_model(code);
             assert_eq!(
                 require_naming_path(&call, &model),
                 None,
-                "`{code}` without aliases"
+                "`{code}` requires path aliases"
             );
         }
 
