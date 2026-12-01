@@ -1654,3 +1654,116 @@ fn require_naming_aliases_and_strictness_are_preserved() {
         );
     }
 }
+
+#[test]
+fn require_naming_path_discards_empty_string_segments() {
+    use r4::modules::require_naming_path;
+
+    for (code, expected) in [
+        ("local x = require(\"a//b/\")", naming_path(&["a", "b"])),
+        (
+            "local x = require(\"//utils//math_helpers//\")",
+            naming_path(&["utils", "math_helpers"]),
+        ),
+        (
+            "local x = require(\"./utils/math_helpers\")",
+            naming_path(&[".", "utils", "math_helpers"]),
+        ),
+    ] {
+        let (_, call, model) = analyzed_require_call(code);
+        assert_eq!(
+            require_naming_path(&call, &model),
+            Some(expected),
+            "`{code}`"
+        );
+    }
+
+    for code in [
+        "local x = require(\"\")",
+        "local x = require(\"/\")",
+        "local x = require(\"///\")",
+    ] {
+        let (_, call, model) = analyzed_require_call(code);
+        assert_eq!(require_naming_path(&call, &model), None, "`{code}`");
+    }
+}
+
+#[test]
+fn require_naming_path_accepts_service_string_calls_only_in_naming_mode() {
+    use r4::modules::{classify_require_call, require_naming_path, RequireCall};
+
+    for (code, expected) in [
+        (
+            "local x = require(game:GetService \"Players\")",
+            naming_path(&["game", "Players"]),
+        ),
+        (
+            "local x = require(game:FindService \"Players\")",
+            naming_path(&["game", "Players"]),
+        ),
+        (
+            "local g = game\nlocal x = require(g:GetService \"Players\")",
+            naming_path(&["game", "Players"]),
+        ),
+    ] {
+        let (_, call, model) = analyzed_require_call(code);
+        assert_eq!(
+            require_naming_path(&call, &model),
+            Some(expected),
+            "`{code}`"
+        );
+    }
+
+    for code in [
+        "local x = require(game:GetService(\"Players\", 5))",
+        "local x = require(game:FindService(\"Players\", 5))",
+        "local x = require(game:GetService(variable))",
+    ] {
+        let (_, call, model) = analyzed_require_call(code);
+        assert_eq!(require_naming_path(&call, &model), None, "`{code}`");
+    }
+
+    let (_, call, model) = analyzed_require_call("local x = require(game:GetService \"Players\")");
+    assert_eq!(
+        classify_require_call(&call, &model),
+        RequireCall::NonLiteral,
+        "strict classification must keep rejecting service string-call syntax"
+    );
+}
+
+#[test]
+fn require_naming_aliases_preserve_parent_and_service_steps() {
+    use r4::modules::{
+        require_naming_aliases, require_naming_path_with_aliases, RequireNamingAliases,
+    };
+
+    let empty = RequireNamingAliases::default();
+    assert!(empty.is_empty());
+    assert_eq!(empty.len(), 0);
+
+    for (code, expected) in [
+        (
+            "local s = script.Parent\nlocal child = s\nlocal x = require(child.Util)",
+            naming_path(&["script", "Parent", "Util"]),
+        ),
+        (
+            "local svc = game:GetService(\"Players\")\nlocal players = svc\nlocal x = require(players.LocalPlayer)",
+            naming_path(&["game", "Players", "LocalPlayer"]),
+        ),
+    ] {
+        let (block, call, model) = analyzed_require_call(code);
+        let aliases = require_naming_aliases(&block, &model);
+        assert_eq!(aliases.len(), 2);
+        assert!(!aliases.is_empty());
+
+        let cloned = aliases.clone();
+        assert_eq!(cloned.len(), aliases.len());
+        assert!(!format!("{aliases:?}").is_empty());
+
+        assert_eq!(
+            require_naming_path_with_aliases(&call, &model, &aliases),
+            Some(expected),
+            "`{code}`"
+        );
+    }
+}
