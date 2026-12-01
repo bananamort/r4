@@ -28,8 +28,8 @@ pub use formatting::{
     remove_spaces, replace_referenced_tokens, shift_token_line, AppendLocation,
 };
 pub use inject::{inject_global_values, InjectGlobalValueError};
-pub use rename::{NameGenerator, NameGeneratorError};
 pub(crate) use preserve_arguments_side_effects::preserve_arguments_side_effects;
+pub use rename::{NameGenerator, NameGeneratorError};
 pub use session::{Session, SessionError};
 
 use crate::nodes::Block;

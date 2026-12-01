@@ -75,8 +75,7 @@ fn renaming_preserves_access_structure() {
     );
 
     let before = access_counts(&model);
-    variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
 
     let output = generate(&block);
     let after_model = analyze_output(&output);
@@ -121,8 +120,7 @@ fn renaming_preserves_capture_relationships() {
         "#,
     );
 
-    variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
 
     let output = generate(&block);
     let after_model = analyze_output(&output);
@@ -155,8 +153,7 @@ fn renaming_preserves_capture_relationships() {
 fn generated_identifiers_avoid_referenced_globals_and_environment() {
     let (mut block, model) = analyze_with_tokens("local value = print\nreturn value");
 
-    variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
 
     let output = generate(&block);
     let after_model = analyze_output(&output);
@@ -229,8 +226,7 @@ fn renamed_program_has_no_undeclared_symbols_in_strict_mode() {
         "#,
     );
 
-    variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
 
     let output = generate(&block);
     let reparsed = parse(&output);
@@ -255,8 +251,7 @@ fn pipeline_preserves_strict_semantics_of_a_shadowing_program() {
         "#,
     );
 
-    variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
 
     let output = generate(&block);
     let after_model = analyze_output(&output);
@@ -351,8 +346,8 @@ fn colon_method_receiver_is_not_renamed() {
     assert_eq!(receiver.kind, SymbolKind::Parameter);
 
     // Only `t` and the explicit parameter `value` are renamable.
-    let renamed = variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    let renamed =
+        variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
     assert_eq!(renamed, 2);
 
     let output = generate(&block);
@@ -410,8 +405,8 @@ fn colon_method_explicit_self_parameter_is_renamed() {
         "exactly one of the two `self` symbols is the implicit receiver"
     );
 
-    let renamed = variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    let renamed =
+        variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
     assert_eq!(renamed, 2, "`t` and the explicit `self` are renamable");
 
     let output = generate(&block);
@@ -456,8 +451,8 @@ fn dot_method_explicit_self_parameter_is_renamed() {
     assert_eq!(self_symbols.len(), 1);
     assert!(!self_symbols[0].is_implicit());
 
-    let renamed = variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    let renamed =
+        variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
     assert_eq!(renamed, 2);
 
     let output = generate(&block);
@@ -480,8 +475,8 @@ fn local_named_self_is_renamed() {
     assert_eq!(local.kind, SymbolKind::Local);
     assert!(!local.is_implicit());
 
-    let renamed = variables::rename_variables(&mut block, &model)
-        .expect("renaming must succeed with tokens");
+    let renamed =
+        variables::rename_variables(&mut block, &model).expect("renaming must succeed with tokens");
     assert_eq!(renamed, 1);
 
     let output = generate(&block);
