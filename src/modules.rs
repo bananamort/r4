@@ -574,10 +574,11 @@ pub enum RequireCall {
 
 /// A naming-usable path resolved from a `require(...)` argument.
 ///
-/// Each element is one path component in root-to-leaf order. String literals
-/// are split on `/`, preserving `"."`, `".."`, and `"@self"` components. An
-/// instance path starts with the global root name and is followed by every
-/// resolved field, static string index, or lookup-method name. For example,
+/// Each element is one non-empty path component in root-to-leaf order. String
+/// literals are split on `/` with empty components discarded; a literal with no
+/// non-empty component has no naming path. An instance path starts with the
+/// global root name and is followed by every resolved field, static string
+/// index, or lookup-method name. For example,
 /// `require(script.Parent.InventoryManager)` yields
 /// `["script", "Parent", "InventoryManager"]`, while
 /// `require("./utils/init")` yields `[".", "utils", "init"]`.
@@ -586,10 +587,36 @@ pub type RequireNamingPath = Vec<String>;
 /// Immutable local aliases that can root a [`require_naming_path`] instance
 /// path.
 ///
-/// Keys are the local symbols introduced by assignments such as
-/// `local packages = ReplicatedStorage.Packages`; values are the resolved path
-/// of their initializer. Build this map with [`require_naming_aliases`].
-pub type RequireNamingAliases = HashMap<SymbolId, RequireNamingPath>;
+/// Build this with [`require_naming_aliases`] and pass it to
+/// [`require_naming_path_with_aliases`]. The map stores the exact resolver
+/// steps for each local symbol, so parent and service steps survive alias
+/// chains instead of being reconstructed from display strings.
+#[derive(Clone, Debug, Default)]
+pub struct RequireNamingAliases {
+    aliases: HashMap<SymbolId, Vec<InstancePathStep>>,
+}
+
+impl RequireNamingAliases {
+    /// Returns the number of local aliases collected.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.aliases.len()
+    }
+
+    /// Returns whether no local aliases were collected.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.aliases.is_empty()
+    }
+
+    fn get(&self, symbol: SymbolId) -> Option<&Vec<InstancePathStep>> {
+        self.aliases.get(&symbol)
+    }
+
+    fn insert(&mut self, symbol: SymbolId, steps: Vec<InstancePathStep>) {
+        self.aliases.insert(symbol, steps);
+    }
+}
 
 /// Resolves the naming-usable path of a `require(...)` argument.
 ///
@@ -599,8 +626,10 @@ pub type RequireNamingAliases = HashMap<SymbolId, RequireNamingPath>;
 /// `require`, a method call such as `obj:require(...)`, a dynamic expression,
 /// or a call with zero or multiple arguments returns `None`.
 ///
-/// String literals are split on `/`. Instance paths support `script`, `game`
-/// services, the common Roblox roots, field and static string-index segments,
+/// String literals are split on `/` with empty components discarded; a literal
+/// with no non-empty component returns `None`. Instance paths support `script`,
+/// `game` services (including `:GetService "Name"` and `:FindService "Name"`),
+/// the common Roblox roots, field and static string-index segments,
 /// parenthesized prefixes, and `FindFirstChild`, `WaitForChild`, and
 /// `FindFirstAncestor` lookups. Local aliases are not consulted here; use
 /// [`require_naming_path_with_aliases`] or [`require_naming_path_in_block`]
@@ -649,17 +678,18 @@ pub fn require_naming_aliases(block: &Block, model: &SemanticModel) -> RequireNa
                 if self.model.try_is_immutable(symbol) != Some(true) {
                     continue;
                 }
-                let Some(path) = naming_path_of_expression(value, self.model, &self.aliases) else {
+                let Some(steps) = naming_steps_of_expression(value, self.model, &self.aliases)
+                else {
                     continue;
                 };
-                self.aliases.insert(symbol, path);
+                self.aliases.insert(symbol, steps);
             }
         }
     }
 
     let mut collector = Collector {
         model,
-        aliases: HashMap::new(),
+        aliases: RequireNamingAliases::default(),
     };
     Walk::visit_block(block, &mut collector);
     collector.aliases
@@ -722,7 +752,13 @@ fn require_naming_path_inner(
 
     match single_require_argument(call)? {
         RequireArgument::String(string) => {
-            path_of_string(string).map(|path| path.split('/').map(str::to_owned).collect())
+            let path = path_of_string(string)?;
+            let segments: RequireNamingPath = path
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_owned)
+                .collect();
+            (!segments.is_empty()).then_some(segments)
         }
         RequireArgument::Value(expression) => {
             let steps = InstancePathResolver::naming(model, aliases).expression(expression)?;
@@ -731,13 +767,12 @@ fn require_naming_path_inner(
     }
 }
 
-fn naming_path_of_expression(
+fn naming_steps_of_expression(
     expression: &Expression,
     model: &SemanticModel,
     aliases: &RequireNamingAliases,
-) -> Option<RequireNamingPath> {
-    let steps = InstancePathResolver::naming(model, Some(aliases)).expression(expression)?;
-    Some(naming_path_from_steps(steps))
+) -> Option<Vec<InstancePathStep>> {
+    InstancePathResolver::naming(model, Some(aliases)).expression(expression)
 }
 
 fn naming_path_from_steps(steps: Vec<InstancePathStep>) -> RequireNamingPath {
@@ -775,6 +810,7 @@ pub fn classify_require_call(call: &FunctionCall, model: &SemanticModel) -> Requ
 }
 
 /// One resolved step in an instance path.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum InstancePathStep {
     /// The global root of the path, kept only for naming paths.
     Root(&'static str),
@@ -884,7 +920,7 @@ impl<'a> InstancePathResolver<'a> {
         if info.kind == SymbolKind::Global || !self.model.try_is_immutable(symbol)? {
             return None;
         }
-        aliases.get(&symbol).and_then(|path| alias_steps(path))
+        aliases.get(symbol).cloned()
     }
 
     fn field(&self, prefix: &Prefix, name: &str) -> Option<Vec<InstancePathStep>> {
@@ -933,7 +969,7 @@ impl<'a> InstancePathResolver<'a> {
     fn strict_call(&self, call: &FunctionCall, method: &str) -> Option<Vec<InstancePathStep>> {
         match method {
             "FindFirstChild" | "WaitForChild" => {
-                let name = single_string_argument(call)?;
+                let name = single_string_argument(call, InstancePathMode::Strict)?;
                 let mut steps = self.prefix(call.get_prefix())?;
                 steps.push(InstancePathStep::Child(name));
                 Some(steps)
@@ -950,6 +986,7 @@ impl<'a> InstancePathResolver<'a> {
                 }
                 Some(vec![InstancePathStep::Service(single_string_argument(
                     call,
+                    InstancePathMode::Strict,
                 )?)])
             }
             _ => None,
@@ -959,7 +996,7 @@ impl<'a> InstancePathResolver<'a> {
     fn naming_call(&self, call: &FunctionCall, method: &str) -> Option<Vec<InstancePathStep>> {
         match method {
             "GetService" | "FindService" => {
-                let name = single_string_argument(call)?;
+                let name = single_string_argument(call, InstancePathMode::Naming)?;
                 let mut steps = self.prefix(call.get_prefix())?;
                 if !is_game_root(&steps) {
                     return None;
@@ -982,18 +1019,6 @@ fn is_game_root(steps: &[InstancePathStep]) -> bool {
     matches!(steps, [InstancePathStep::Root(root)] if *root == GAME_GLOBAL)
 }
 
-fn alias_steps(path: &[String]) -> Option<Vec<InstancePathStep>> {
-    let root_name = path.first()?;
-    let root = NAMING_ROOTS
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == root_name.as_str())?;
-    let mut steps = Vec::with_capacity(path.len());
-    steps.push(InstancePathStep::Root(root));
-    steps.extend(path.iter().skip(1).cloned().map(InstancePathStep::Child));
-    Some(steps)
-}
-
 /// Extracts the strict instance path of a Roblox/Luau `require` argument.
 ///
 /// Only paths rooted at the global `script` are recognized; `game:GetService`
@@ -1012,13 +1037,16 @@ fn instance_segments(
         .collect()
 }
 
-fn single_string_argument(call: &FunctionCall) -> Option<String> {
-    let Arguments::Tuple(tuple) = call.get_arguments() else {
-        return None;
-    };
-    let mut values = tuple.iter_values();
-    match (values.next(), values.next()) {
-        (Some(Expression::String(string)), None) => path_of_string(string),
+fn single_string_argument(call: &FunctionCall, mode: InstancePathMode) -> Option<String> {
+    match call.get_arguments() {
+        Arguments::String(string) if mode == InstancePathMode::Naming => path_of_string(string),
+        Arguments::Tuple(tuple) => {
+            let mut values = tuple.iter_values();
+            match (values.next(), values.next()) {
+                (Some(Expression::String(string)), None) => path_of_string(string),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -1745,8 +1773,8 @@ mod test {
                 "local x = require(\"@self/Modules/Registry\")",
                 naming_path(&["@self", "Modules", "Registry"]),
             ),
-            ("local x = require(\"\")", naming_path(&[""])),
-            ("local x = require(\"a//b\")", naming_path(&["a", "", "b"])),
+            ("local x = require(\"a//b/\")", naming_path(&["a", "b"])),
+            ("local x = require(\"//a///b//\")", naming_path(&["a", "b"])),
         ] {
             let (_, call, model) = require_call_and_model(code);
             assert_eq!(
@@ -1758,6 +1786,9 @@ mod test {
 
         for code in [
             "local x = require '\\255'",
+            "local x = require(\"\")",
+            "local x = require(\"/\")",
+            "local x = require(\"///\")",
             "local x = require(variable)",
             "local x = require({})",
             "local x = require(\"a\", \"b\")",
@@ -1786,6 +1817,14 @@ mod test {
             (
                 "local x = require(game:FindService(\"Players\").LocalPlayer)",
                 naming_path(&["game", "Players", "LocalPlayer"]),
+            ),
+            (
+                "local x = require(game:GetService \"Players\")",
+                naming_path(&["game", "Players"]),
+            ),
+            (
+                "local x = require(game:FindService \"Players\")",
+                naming_path(&["game", "Players"]),
             ),
             (
                 "local x = require(game.ReplicatedStorage[\"Shared\"])",
@@ -1857,6 +1896,7 @@ mod test {
             "local x = require(script:Unknown(\"X\"))",
             "local x = require(game:GetService(variable))",
             "local x = require(game:GetService(\"X\", 5))",
+            "local x = require(game:FindService(\"X\", 5))",
             "local x = require(script:GetService(\"X\"))",
             "local x = require(script.Parent:GetService(\"X\"))",
             "local x = require(not_script.Child)",
@@ -1886,6 +1926,14 @@ mod test {
             (
                 "local s = script.Parent\nlocal x = require(s.Utility)",
                 naming_path(&["script", "Parent", "Utility"]),
+            ),
+            (
+                "local s = script.Parent\nlocal child = s\nlocal x = require(child.Util)",
+                naming_path(&["script", "Parent", "Util"]),
+            ),
+            (
+                "local svc = game:GetService(\"Players\")\nlocal players = svc\nlocal x = require(players.LocalPlayer)",
+                naming_path(&["game", "Players", "LocalPlayer"]),
             ),
             (
                 "local root, other = ReplicatedStorage, script\nlocal x = require(root.Foo)",
@@ -1918,6 +1966,10 @@ mod test {
             (
                 "local g = game\nlocal x = require(g:GetService(\"Players\").LocalPlayer)",
                 naming_path(&["game", "Players", "LocalPlayer"]),
+            ),
+            (
+                "local g = game\nlocal x = require(g:GetService \"Players\")",
+                naming_path(&["game", "Players"]),
             ),
             (
                 "local s = script\nlocal x = require(s.Parent.Util)",
@@ -1960,6 +2012,49 @@ mod test {
     }
 
     #[test]
+    fn naming_aliases_preserve_exact_parent_and_service_steps() {
+        let code = "local s = script.Parent\nlocal svc = game:GetService(\"Players\")\nlocal child = s\nlocal players = svc\nlocal x = require(child.Util)";
+        let (block, _, model) = require_call_and_model(code);
+        let aliases = require_naming_aliases(&block, &model);
+        assert_eq!(aliases.len(), 4);
+        assert!(!aliases.is_empty());
+
+        let s = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "s")
+            .expect("the `s` alias must exist")
+            .id;
+        assert_eq!(
+            aliases.get(s).map(Vec::as_slice),
+            Some(
+                [
+                    InstancePathStep::Root(SCRIPT_GLOBAL),
+                    InstancePathStep::Parent,
+                ]
+                .as_slice()
+            )
+        );
+
+        let svc = model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "svc")
+            .expect("the `svc` alias must exist")
+            .id;
+        assert_eq!(
+            aliases.get(svc).map(Vec::as_slice),
+            Some(
+                [
+                    InstancePathStep::Root(GAME_GLOBAL),
+                    InstancePathStep::Service("Players".to_owned()),
+                ]
+                .as_slice()
+            )
+        );
+    }
+
+    #[test]
     fn naming_support_does_not_change_strict_classification() {
         for (code, expected) in [
             (
@@ -1982,6 +2077,10 @@ mod test {
                 RequireCall::Instance {
                     segments: vec![InstanceSegment::Service("Players".to_owned())],
                 },
+            ),
+            (
+                "local x = require(game:GetService \"Players\")",
+                RequireCall::NonLiteral,
             ),
             (
                 "local x = require(ReplicatedStorage.Shared)",
