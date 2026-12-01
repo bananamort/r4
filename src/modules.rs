@@ -591,7 +591,7 @@ pub type RequireNamingPath = Vec<String>;
 /// [`require_naming_path_with_aliases`]. The map stores the exact resolver
 /// steps for each local symbol, so parent and service steps survive alias
 /// chains instead of being reconstructed from display strings.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequireNamingAliases {
     aliases: HashMap<SymbolId, Vec<InstancePathStep>>,
 }
