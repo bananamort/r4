@@ -1,3 +1,5 @@
+//! Variable, parameter, iteration and explicit-symbol renaming.
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
