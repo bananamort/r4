@@ -1740,6 +1740,7 @@ fn require_naming_aliases_preserve_parent_and_service_steps() {
     let empty = RequireNamingAliases::default();
     assert!(empty.is_empty());
     assert_eq!(empty.len(), 0);
+    let mut previous: Option<RequireNamingAliases> = None;
 
     for (code, expected) in [
         (
@@ -1758,6 +1759,11 @@ fn require_naming_aliases_preserve_parent_and_service_steps() {
 
         let cloned = aliases.clone();
         assert_eq!(cloned.len(), aliases.len());
+        assert_eq!(cloned, aliases);
+        assert_ne!(aliases, empty);
+        if let Some(previous) = previous.as_ref() {
+            assert_ne!(&aliases, previous);
+        }
         assert!(!format!("{aliases:?}").is_empty());
 
         assert_eq!(
@@ -1765,5 +1771,6 @@ fn require_naming_aliases_preserve_parent_and_service_steps() {
             Some(expected),
             "`{code}`"
         );
+        previous = Some(cloned);
     }
 }
