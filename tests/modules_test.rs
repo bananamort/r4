@@ -3,7 +3,8 @@
 
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::modules::{MemoryModuleProvider, ModuleResolver, ResolveError};
-use r4::nodes::Block;
+use r4::nodes::{Block, FunctionCall, Prefix};
+use r4::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use r4::rules::require::{bundle_modules, BundleError};
 use r4::semantic::{
     extract_interface, ModuleError, ModuleInterface, MultiModuleModel, SemanticAnalyzer,
@@ -15,6 +16,42 @@ fn analyze(code: &str) -> (Block, SemanticModel) {
     Parser::default()
         .parse_analyzed(code)
         .unwrap_or_else(|error| panic!("failed to analyze `{code}`: {error}"))
+}
+
+fn analyzed_require_call(code: &str) -> (Block, FunctionCall, SemanticModel) {
+    struct Finder {
+        call: Option<FunctionCall>,
+    }
+
+    impl ImmutableProcessor for Finder {
+        fn process_function_call(&mut self, call: &FunctionCall) {
+            if self.call.is_some() {
+                return;
+            }
+            let prefix_is_require = matches!(
+                call.get_prefix(),
+                Prefix::Identifier(identifier) if identifier.get_name() == r4::modules::REQUIRE_NAME
+            );
+            let method_is_require = call
+                .get_method()
+                .is_some_and(|method| method.get_name() == r4::modules::REQUIRE_NAME);
+            if prefix_is_require || method_is_require {
+                self.call = Some(call.clone());
+            }
+        }
+    }
+
+    let (block, model) = analyze(code);
+    let mut finder = Finder { call: None };
+    Walk::visit_block(&block, &mut finder);
+    let call = finder
+        .call
+        .unwrap_or_else(|| panic!("no require call in `{code}`"));
+    (block, call, model)
+}
+
+fn naming_path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
 }
 
 fn interface_of(code: &str) -> ModuleInterface {
@@ -1442,4 +1479,178 @@ fn filesystem_case_probe_walks_parent_components_for_extensionless_files() {
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn require_naming_path_covers_public_shapes() {
+    use r4::modules::require_naming_path;
+
+    for (code, expected) in [
+        ("local x = require(\"a.b\")", naming_path(&["a.b"])),
+        (
+            "local x = require \"./utils/math_helpers\"",
+            naming_path(&[".", "utils", "math_helpers"]),
+        ),
+        (
+            "local x = require(\"@self/Modules/Registry\")",
+            naming_path(&["@self", "Modules", "Registry"]),
+        ),
+        (
+            "local x = require(script.Parent.InventoryManager)",
+            naming_path(&["script", "Parent", "InventoryManager"]),
+        ),
+        (
+            "local x = require((script).Parent[\"Child\"]:FindFirstChild(\"Leaf\", 5))",
+            naming_path(&["script", "Parent", "Child", "Leaf"]),
+        ),
+        (
+            "local x = require(game:GetService(\"ReplicatedStorage\").Shared.Config)",
+            naming_path(&["game", "ReplicatedStorage", "Shared", "Config"]),
+        ),
+        (
+            "local x = require(game:FindService(\"Players\").LocalPlayer)",
+            naming_path(&["game", "Players", "LocalPlayer"]),
+        ),
+        (
+            "local x = require(game.ReplicatedStorage[\"Shared\"])",
+            naming_path(&["game", "ReplicatedStorage", "Shared"]),
+        ),
+        (
+            "local x = require(game[\"Workspace\"].Child)",
+            naming_path(&["game", "Workspace", "Child"]),
+        ),
+        (
+            "local x = require(script:WaitForChild(\"Util\", 5))",
+            naming_path(&["script", "Util"]),
+        ),
+        (
+            "local x = require(script:FindFirstAncestor(\"Modules\", true))",
+            naming_path(&["script", "Modules"]),
+        ),
+        (
+            "local x = require(script:FindFirstChild \"Leaf\")",
+            naming_path(&["script", "Leaf"]),
+        ),
+        (
+            "local x = require(script.Parent.Parent)",
+            naming_path(&["script", "Parent", "Parent"]),
+        ),
+    ] {
+        let (_, call, model) = analyzed_require_call(code);
+        assert_eq!(
+            require_naming_path(&call, &model),
+            Some(expected),
+            "`{code}`"
+        );
+    }
+
+    for root in [
+        "script",
+        "ReplicatedStorage",
+        "ReplicatedFirst",
+        "ServerStorage",
+        "ServerScriptService",
+        "StarterPlayer",
+        "workspace",
+    ] {
+        let code = format!("local x = require({root}.Child)");
+        let (_, call, model) = analyzed_require_call(&code);
+        assert_eq!(
+            require_naming_path(&call, &model),
+            Some(naming_path(&[root, "Child"])),
+            "`{code}`"
+        );
+    }
+
+    for code in [
+        "local require = function(path) return path end\nlocal x = require(script.Parent.Util)",
+        "local obj = {}\nlocal x = obj:require(\"x\")",
+        "local script = {}\nlocal x = require(script.Parent.Util)",
+        "local game = {}\nlocal x = require(game:GetService(\"Players\"))",
+        "local ReplicatedStorage = {}\nlocal x = require(ReplicatedStorage.Shared)",
+        "local x = require(script[child])",
+        "local x = require(script.Parent[1])",
+        "local x = require(script:FindFirstChild(1))",
+        "local x = require(script:FindFirstChild())",
+        "local x = require(script:FindFirstChild('\\255'))",
+        "local x = require(script:Unknown(\"X\"))",
+        "local x = require(game:GetService(variable))",
+        "local x = require(game:GetService(\"X\", 5))",
+        "local x = require(script:GetService(\"X\"))",
+        "local x = require(script.Parent:GetService(\"X\"))",
+        "local x = require(not_script.Child)",
+        "local x = require(function() end)",
+        "local x = require(script:FindFirstAncestor(1))",
+        "local x = require '\\255'",
+        "local x = require(\"a\", \"b\")",
+        "local x = require({})",
+    ] {
+        let (_, call, model) = analyzed_require_call(code);
+        assert_eq!(require_naming_path(&call, &model), None, "`{code}`");
+    }
+}
+
+#[test]
+fn require_naming_aliases_and_strictness_are_preserved() {
+    use r4::modules::{
+        classify_require_call, require_naming_aliases, require_naming_path,
+        require_naming_path_in_block, require_naming_path_with_aliases, RequireCall,
+    };
+
+    let code = "local packages = ReplicatedStorage.Packages\nlocal modules = packages.Modules\nlocal x = require(modules.Registry)";
+    let (block, call, model) = analyzed_require_call(code);
+    let aliases = require_naming_aliases(&block, &model);
+    let expected = naming_path(&["ReplicatedStorage", "Packages", "Modules", "Registry"]);
+    assert_eq!(
+        require_naming_path_with_aliases(&call, &model, &aliases),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        require_naming_path_in_block(&call, &block, &model),
+        Some(expected)
+    );
+    assert_eq!(require_naming_path(&call, &model), None);
+
+    let code =
+        "local game_root = game\nlocal x = require(game_root:GetService(\"Players\").LocalPlayer)";
+    let (block, call, model) = analyzed_require_call(code);
+    let aliases = require_naming_aliases(&block, &model);
+    assert_eq!(
+        require_naming_path_with_aliases(&call, &model, &aliases),
+        Some(naming_path(&["game", "Players", "LocalPlayer"]))
+    );
+
+    let code = "local pkg = ReplicatedStorage\npkg = other\nlocal x = require(pkg.Foo)";
+    let (block, call, model) = analyzed_require_call(code);
+    let aliases = require_naming_aliases(&block, &model);
+    assert!(aliases.is_empty(), "a written alias is not immutable");
+    assert_eq!(
+        require_naming_path_with_aliases(&call, &model, &aliases),
+        None
+    );
+
+    let (_, call, model) = analyzed_require_call("local x = require(ReplicatedStorage.Shared)");
+    assert_eq!(
+        classify_require_call(&call, &model),
+        RequireCall::NonLiteral,
+        "classify_require_call must stay strict"
+    );
+    assert_eq!(
+        require_naming_path(&call, &model),
+        Some(naming_path(&["ReplicatedStorage", "Shared"]))
+    );
+
+    for code in [
+        "local x = require(game:FindService(\"Players\"))",
+        "local x = require(game.ReplicatedStorage)",
+        "local x = require(script:FindFirstAncestor(\"Util\"))",
+        "local x = require(script:FindFirstChild(\"Util\", 5))",
+    ] {
+        let (_, call, model) = analyzed_require_call(code);
+        assert_eq!(
+            classify_require_call(&call, &model),
+            RequireCall::NonLiteral,
+            "`{code}` must not change strict classification"
+        );
+    }
 }
