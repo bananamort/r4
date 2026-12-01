@@ -7,6 +7,7 @@ references/
 # Local planning & research artifacts
 research/
 TODO
+PROMPT_TEMPLATE
 
 # OS and Editor metadata
 .DS_Store
