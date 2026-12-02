@@ -190,10 +190,14 @@ pub(crate) enum NameKind {
     Service,
 }
 
+pub(crate) enum CandidateMatch {
+    Plain(String),
+    Property(properties::PropertyMatch),
+}
+
 pub(crate) struct MatchContext<'a, 'm> {
     pub(crate) model: &'m SemanticModel,
     pub(crate) tracker: &'a Tracker<'m>,
-    pub(crate) stems: &'a HashMap<SymbolId, String>,
     pub(crate) options: &'a HeuristicRenameOptions,
     pub(crate) require_aliases: &'a RequireNamingAliases,
 }
@@ -218,38 +222,35 @@ impl MatchContext<'_, '_> {
         names::format_text(text, style)
     }
 
-    pub(crate) fn compound_name(&self, receiver: &str, property: &str) -> Option<String> {
-        let style = match self.options.naming_style {
-            NamingStyle::Conventional => NamingStyle::CamelCase,
-            style => style,
-        };
-        names::format_compound(receiver, property, style)
-    }
-
-    pub(crate) fn receiver_stem(&self, identifier: &crate::nodes::Identifier) -> Option<String> {
-        let symbol = self.model.resolve_identifier(identifier)?;
-        Some(
-            self.stems
-                .get(&symbol)
-                .cloned()
-                .unwrap_or_else(|| self.model.symbol(symbol).name.clone()),
-        )
-    }
-
-    pub(crate) fn match_expression(&self, expression: &Expression) -> Option<String> {
-        self.match_core(expression)
-            .or_else(|| chains::match_expression(self, expression))
-    }
-
-    pub(crate) fn match_core(&self, expression: &Expression) -> Option<String> {
+    pub(crate) fn match_candidate(&self, expression: &Expression) -> Option<CandidateMatch> {
         let expression = support::unwrap_expression(expression);
+        self.match_plain_core(expression)
+            .map(CandidateMatch::Plain)
+            .or_else(|| {
+                properties::match_expression(self, expression).map(CandidateMatch::Property)
+            })
+            .or_else(|| chains::match_expression(self, expression).map(CandidateMatch::Plain))
+    }
+
+    fn match_plain_core(&self, expression: &Expression) -> Option<String> {
         self.match_custom(expression)
             .or_else(|| services::match_expression(self, expression))
             .or_else(|| lookups::match_expression(self, expression))
             .or_else(|| requires::match_expression(self, expression))
             .or_else(|| getters::match_expression(self, expression))
             .or_else(|| stdlib::match_expression(self, expression))
-            .or_else(|| properties::match_expression(self, expression))
+    }
+
+    pub(crate) fn match_core(&self, expression: &Expression) -> Option<String> {
+        let expression = support::unwrap_expression(expression);
+        self.match_plain_core(expression).or_else(|| {
+            let property = properties::match_expression(self, expression)?;
+            let receiver = self.model.symbol(property.receiver).name.clone();
+            if !names::clean_receiver(&receiver) {
+                return None;
+            }
+            compound_name(self.options, &receiver, &property.property)
+        })
     }
 
     fn match_custom(&self, expression: &Expression) -> Option<String> {
@@ -296,10 +297,18 @@ impl CustomHeuristicRule {
     }
 }
 
+enum CandidateKind {
+    Name(String),
+    Property {
+        receiver: SymbolId,
+        property: String,
+    },
+}
+
 struct Candidate {
     symbol: SymbolId,
     old_name: String,
-    new_name: String,
+    kind: CandidateKind,
 }
 
 struct Collector<'a> {
@@ -307,7 +316,6 @@ struct Collector<'a> {
     options: &'a HeuristicRenameOptions,
     aliases: RequireNamingAliases,
     tracker: Tracker<'a>,
-    stems: HashMap<SymbolId, String>,
     seen: HashSet<SymbolId>,
     candidates: Vec<Candidate>,
 }
@@ -323,7 +331,6 @@ impl<'a> Collector<'a> {
             options,
             aliases,
             tracker: Tracker::new(model),
-            stems: HashMap::new(),
             seen: HashSet::new(),
             candidates: Vec::new(),
         }
@@ -333,7 +340,6 @@ impl<'a> Collector<'a> {
         MatchContext {
             model: self.model,
             tracker: &self.tracker,
-            stems: &self.stems,
             options: self.options,
             require_aliases: &self.aliases,
         }
@@ -352,14 +358,25 @@ impl<'a> Collector<'a> {
             return;
         }
         let old_name = self.model.symbol(symbol).name.clone();
-        self.stems.insert(symbol, new_name.clone());
         if new_name != old_name {
             self.candidates.push(Candidate {
                 symbol,
                 old_name,
-                new_name,
+                kind: CandidateKind::Name(new_name),
             });
         }
+    }
+
+    fn push_property_candidate(&mut self, symbol: SymbolId, receiver: SymbolId, property: String) {
+        if !self.seen.insert(symbol) {
+            return;
+        }
+        let old_name = self.model.symbol(symbol).name.clone();
+        self.candidates.push(Candidate {
+            symbol,
+            old_name,
+            kind: CandidateKind::Property { receiver, property },
+        });
     }
 
     fn collect_local(&mut self, assignment: &VariableAssignment) {
@@ -375,12 +392,16 @@ impl<'a> Collector<'a> {
                 .get_type()
                 .and_then(|r#type| self.tracker.infer_type(r#type));
             let inferred = annotation.or_else(|| self.tracker.infer_expression(value));
-            let candidate = {
+            let matched = {
                 let context = self.context();
-                context.match_expression(value)
+                context.match_candidate(value)
             };
-            if let Some(name) = candidate {
-                self.push_candidate(symbol, name);
+            match matched {
+                Some(CandidateMatch::Plain(name)) => self.push_candidate(symbol, name),
+                Some(CandidateMatch::Property(property)) => {
+                    self.push_property_candidate(symbol, property.receiver, property.property)
+                }
+                None => {}
             }
             if let Some(instance) = inferred {
                 self.tracker.track(symbol, instance);
@@ -393,12 +414,13 @@ impl<'a> Collector<'a> {
             return;
         };
         let identifiers: Vec<_> = statement.iter_identifiers().collect();
-        let index = match identifiers.as_slice() {
-            [identifier] if identifier.get_name() != "_" => 0,
-            [first, second] if first.get_name() == "_" && second.get_name() != "_" => 1,
-            _ => return,
+        let [first, second] = identifiers.as_slice() else {
+            return;
         };
-        let identifier = identifiers[index];
+        if first.get_name() != "_" || second.get_name() == "_" {
+            return;
+        }
+        let identifier = *second;
         let Some(symbol) = self.model.resolve_identifier(identifier) else {
             return;
         };
@@ -515,11 +537,54 @@ fn build_plan(
     let mut cache = RenamePlanCache::new(block, model);
 
     for candidate in candidates {
-        if let Some(name) = resolve_candidate_name(&mut cache, model, options, candidate, &plan) {
+        let Some(preferred) = candidate_preferred_name(candidate, &plan, model, options) else {
+            continue;
+        };
+        if preferred == candidate.old_name {
+            continue;
+        }
+        if let Some(name) =
+            resolve_candidate_name(&mut cache, model, options, candidate, &preferred, &plan)
+        {
             plan.insert(candidate.symbol, name);
         }
     }
     plan
+}
+
+fn compound_name(
+    options: &HeuristicRenameOptions,
+    receiver: &str,
+    property: &str,
+) -> Option<String> {
+    let style = match options.naming_style {
+        NamingStyle::Conventional => NamingStyle::CamelCase,
+        style => style,
+    };
+    names::format_compound(receiver, property, style)
+}
+
+/// Computes a candidate's final preferred name from the receiver's finalized
+/// name in `plan`, or its unchanged name when no rename was planned.
+fn candidate_preferred_name(
+    candidate: &Candidate,
+    plan: &HashMap<SymbolId, String>,
+    model: &SemanticModel,
+    options: &HeuristicRenameOptions,
+) -> Option<String> {
+    match &candidate.kind {
+        CandidateKind::Name(name) => Some(name.clone()),
+        CandidateKind::Property { receiver, property } => {
+            let receiver_name = plan
+                .get(receiver)
+                .cloned()
+                .unwrap_or_else(|| model.symbol(*receiver).name.clone());
+            if !names::clean_receiver(&receiver_name) {
+                return None;
+            }
+            compound_name(options, &receiver_name, property)
+        }
+    }
 }
 
 /// Resolves one candidate against `plan` and the symbols that stay fixed.
@@ -532,16 +597,17 @@ fn resolve_candidate_name(
     model: &SemanticModel,
     options: &HeuristicRenameOptions,
     candidate: &Candidate,
+    preferred_name: &str,
     plan: &HashMap<SymbolId, String>,
 ) -> Option<String> {
-    if candidate.new_name == ENVIRONMENT_NAME {
+    if preferred_name == ENVIRONMENT_NAME {
         return None;
     }
     for suffix in 1..=MAX_SUFFIX {
         let attempt = if suffix == 1 {
-            candidate.new_name.clone()
+            preferred_name.to_owned()
         } else {
-            format!("{}_{}", candidate.new_name, suffix)
+            format!("{}_{}", preferred_name, suffix)
         };
         if attempt == ENVIRONMENT_NAME
             || !is_valid_identifier(&attempt)
@@ -657,8 +723,7 @@ pub fn preview_symbol_by_heuristics_with_options(
     if model.symbols.get(symbol.index()).map(|info| info.id) != Some(symbol) {
         return Err(HeuristicRenameError::UnknownSymbol);
     }
-    let mut validated = block.clone();
-    validate_identifiers(&mut validated, model)?;
+    validate_identifiers(block, model)?;
 
     let candidates = collect(block, model, options);
     let Some(candidate) = candidates
@@ -667,6 +732,13 @@ pub fn preview_symbol_by_heuristics_with_options(
     else {
         return Ok(None);
     };
+    let Some(preferred) = candidate_preferred_name(candidate, &HashMap::new(), model, options)
+    else {
+        return Ok(None);
+    };
+    if preferred == candidate.old_name {
+        return Ok(None);
+    }
 
     let mut cache = RenamePlanCache::new(block, model);
     Ok(resolve_candidate_name(
@@ -674,6 +746,7 @@ pub fn preview_symbol_by_heuristics_with_options(
         model,
         options,
         candidate,
+        &preferred,
         &HashMap::new(),
     ))
 }

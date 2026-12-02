@@ -64,6 +64,14 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local TweenService = game:FindService",
         ),
         (
+            "local a = game:GetService(\"VRService\")",
+            "local VRService = game:GetService",
+        ),
+        (
+            "local a = game:GetService(\"IXPService\")",
+            "local IXPService = game:GetService",
+        ),
+        (
             "local a = game:GetService \"Players\"",
             "local Players = game:GetService",
         ),
@@ -194,6 +202,9 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ("local a = string.format", "local format = string.format"),
         ("local a = task.wait", "local wait = task.wait"),
         ("local a = bit32.band", "local band = bit32.band"),
+        ("local a = bit.band", "local band = bit.band"),
+        ("local a = io.open", "local open = io.open"),
+        ("local a = ffi.new", "local new = ffi.new"),
         ("local a = buffer.create", "local create = buffer.create"),
         ("local a = vector.zero", "local zero = vector.zero"),
         // Rule 8: typed compound properties.
@@ -241,6 +252,14 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         (
             "local humanoid: Humanoid = nil\nhumanoid.StateChanged:Connect(function(a, b) print(a, b) end)",
             "function(oldState, newState)",
+        ),
+        (
+            "local command = nil\ncommand.Triggered:Connect(function(a, b) print(a, b) end)",
+            "function(textSource, message)",
+        ),
+        (
+            "local prompt: ProximityPrompt = nil\nprompt.Triggered:Connect(function(a) print(a) end)",
+            "function(player)",
         ),
         (
             "local TextChatService = game:GetService(\"TextChatService\")\nTextChatService.MessageReceived:Connect(function(a) print(a) end)",
@@ -365,6 +384,10 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
             "local healthValue: IntValue = nil\nhealthValue.Changed:Connect(function(value) print(value) end)",
             "function(value)",
         ),
+        (
+            "local command = nil\ncommand.Triggered:Connect(function(a) print(a) end)",
+            "function(a)",
+        ),
         // 13. PromptProductPurchaseFinished has a numeric first argument.
         (
             "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.PromptProductPurchaseFinished:Connect(function(userId, productId, wasPurchased) print(userId, productId, wasPurchased) end)",
@@ -438,6 +461,72 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
             "`{code}` was unexpectedly renamed:\n{output}"
         );
     }
+}
+
+#[test]
+fn single_variable_iterator_keys_stay_untouched() {
+    for code in [
+        "local Players = game:GetService(\"Players\")\nfor k in Players:GetPlayers() do print(k) end",
+        "local Players = game:GetService(\"Players\")\nfor k, v in Players:GetPlayers() do print(k, v) end",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must not rename the key:\n{output}");
+        assert!(
+            output.contains("for k") && output.contains("Players:GetPlayers()"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn rule_eight_uses_finalized_receiver_names() {
+    let code = "local boss = 1\nlocal source = workspace:FindFirstChild(\"Boss\")\nlocal x = source.Health\nprint(boss, source, x)";
+
+    let (mut block, model) = analyze(code);
+    rename_by_heuristics(&mut block, &model).expect("auto-suffix rename");
+    let output = generate(&block);
+    assert!(
+        output.contains("local boss_2 = workspace:FindFirstChild"),
+        "{output}"
+    );
+    assert!(output.contains("local x = boss_2.Health"), "{output}");
+    assert!(!output.contains("bossHealth"), "{output}");
+
+    let options = HeuristicRenameOptions {
+        conflict_policy: ConflictPolicy::Skip,
+        ..HeuristicRenameOptions::default()
+    };
+    let (mut block, model) = analyze(code);
+    rename_by_heuristics_with_options(&mut block, &model, &options).expect("skip rename");
+    let output = generate(&block);
+    assert!(
+        output.contains("local source = workspace:FindFirstChild"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local sourceHealth = source.Health"),
+        "{output}"
+    );
+    assert!(!output.contains("bossHealth"), "{output}");
+
+    let (block, model) = analyze(code);
+    let x = local_symbol(&model, "x");
+    assert_eq!(
+        preview_symbol_by_heuristics(&block, &model, x).expect("finalized preview"),
+        Some("sourceHealth".to_owned())
+    );
+
+    let (mut block, model) = analyze(code);
+    let x = local_symbol(&model, "x");
+    rename_symbol_by_heuristics(&mut block, &model, x)
+        .expect("finalized single rename")
+        .expect("x is covered");
+    let output = generate(&block);
+    assert!(
+        output.contains("local sourceHealth = source.Health"),
+        "{output}"
+    );
+    assert!(!output.contains("bossHealth"), "{output}");
 }
 
 #[test]
