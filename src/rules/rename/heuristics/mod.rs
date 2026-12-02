@@ -130,6 +130,11 @@ impl HeuristicRenameReport {
         self.renames.len()
     }
 
+    /// Returns the number of applied renames.
+    pub fn count(&self) -> usize {
+        self.renames.len()
+    }
+
     /// Returns whether no rename was applied.
     pub fn is_empty(&self) -> bool {
         self.renames.is_empty()

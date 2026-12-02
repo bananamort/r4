@@ -581,6 +581,7 @@ fn whole_file_report_tracks_each_rename_and_skips_no_ops() {
     let (mut block, model) = analyze(code);
     let report = rename_by_heuristics(&mut block, &model).expect("whole file must rename");
     assert_eq!(report.len(), 5);
+    assert_eq!(report.count(), report.len());
     assert!(report.renames.iter().any(|rename| rename.old_name == "v1"));
     assert!(report.renames.iter().any(|rename| rename.old_name == "v5"));
     let output = generate(&block);
