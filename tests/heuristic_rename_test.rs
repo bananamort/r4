@@ -1,6 +1,6 @@
 //! Behavioral coverage for the heuristic naming pass.
 
-use r4::generator::ReadableLuaGenerator;
+use r4::generator::{LuaGenerator, ReadableLuaGenerator};
 use r4::nodes::Block;
 use r4::rules::rename::heuristics::{
     preview_symbol_by_heuristics, preview_symbol_by_heuristics_with_options, rename_by_heuristics,
