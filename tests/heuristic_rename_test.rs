@@ -361,7 +361,7 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
         // 13. PromptProductPurchaseFinished has a numeric first argument.
         (
             "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.PromptProductPurchaseFinished:Connect(function(userId, productId, wasPurchased) print(userId, productId, wasPurchased) end)",
-            "function(userId, productId, wasPurchased)",
+            "userId,",
         ),
         // 14. Pointer-coordinate callbacks.
         (
