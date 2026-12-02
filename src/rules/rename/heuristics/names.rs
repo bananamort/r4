@@ -187,9 +187,22 @@ fn camel_case(tokens: &[String]) -> String {
 fn pascal_case(tokens: &[String]) -> String {
     let mut name = String::new();
     for token in tokens {
-        push_capitalized(&mut name, token);
+        if is_uppercase_token(token) {
+            name.push_str(token);
+        } else {
+            push_capitalized(&mut name, token);
+        }
     }
     name
+}
+
+fn is_uppercase_token(token: &str) -> bool {
+    token
+        .chars()
+        .any(|character| character.is_ascii_alphabetic())
+        && token
+            .chars()
+            .all(|character| !character.is_ascii_lowercase())
 }
 
 fn push_capitalized(name: &mut String, token: &str) {
@@ -342,7 +355,19 @@ mod test {
         );
         assert_eq!(
             format_text("UIListLayout", NamingStyle::PascalCase).as_deref(),
-            Some("UiListLayout")
+            Some("UIListLayout")
+        );
+        assert_eq!(
+            format_text("VRService", NamingStyle::PascalCase).as_deref(),
+            Some("VRService")
+        );
+        assert_eq!(
+            format_text("IXPService", NamingStyle::PascalCase).as_deref(),
+            Some("IXPService")
+        );
+        assert_eq!(
+            format_text("ID", NamingStyle::PascalCase).as_deref(),
+            Some("ID")
         );
         assert_eq!(
             format_text("UIListLayout", NamingStyle::SnakeCase).as_deref(),

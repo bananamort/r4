@@ -4,11 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::nodes::{
-    is_valid_identifier, Block, FunctionAssignment, FunctionExpression, FunctionStatement,
-    GenericForStatement, Identifier, NumericForStatement, TypeField, TypeFunctionStatement,
-    TypedIdentifier, VariableAssignment,
+    is_valid_identifier, Block, Expression, FunctionAssignment, FunctionExpression,
+    FunctionStatement, GenericForStatement, Identifier, NumericForStatement, Prefix, Statement,
+    Type, TypeField, TypeFunctionStatement, TypedIdentifier, Variable, VariableAssignment,
 };
-use crate::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+use crate::process::{
+    DefaultVisitor, ImmutableProcessor, ImmutableVisitor, NodeProcessor, NodeVisitor, Walk,
+};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 use crate::utils::Permutator;
 
@@ -192,7 +194,7 @@ pub(super) fn apply_renames(
 /// This is shared with heuristic entry points so no-op, preview and uncovered
 /// calls fail fast instead of silently accepting a stale tree.
 pub(super) fn validate_identifiers(
-    block: &mut crate::nodes::Block,
+    block: &Block,
     model: &SemanticModel,
 ) -> Result<(), RenameError> {
     struct Validator<'a> {
@@ -214,56 +216,72 @@ pub(super) fn validate_identifiers(
 
         fn check_parameters<'a>(&mut self, parameters: impl Iterator<Item = &'a TypedIdentifier>) {
             for parameter in parameters {
-                self.check(parameter);
+                self.check(parameter.get_identifier());
             }
         }
     }
 
-    impl NodeProcessor for Validator<'_> {
-        fn process_variable_expression(&mut self, identifier: &mut Identifier) {
-            self.check(identifier);
-        }
-
-        fn process_local_assign_statement(&mut self, assignment: &mut VariableAssignment) {
-            for variable in assignment.iter_variables() {
-                self.check(variable.get_identifier());
+    impl ImmutableProcessor for Validator<'_> {
+        fn process_expression(&mut self, expression: &Expression) {
+            if let Expression::Identifier(identifier) = expression {
+                self.check(identifier);
             }
         }
 
-        fn process_local_function_statement(&mut self, function: &mut FunctionAssignment) {
-            self.check(function.get_identifier());
-            self.check_parameters(function.iter_parameters());
-        }
-
-        fn process_function_statement(&mut self, function: &mut FunctionStatement) {
-            self.check_parameters(function.iter_parameters());
-        }
-
-        fn process_function_expression(&mut self, function: &mut FunctionExpression) {
-            self.check_parameters(function.iter_parameters());
-        }
-
-        fn process_numeric_for_statement(&mut self, statement: &mut NumericForStatement) {
-            self.check(statement.get_identifier().get_identifier());
-        }
-
-        fn process_generic_for_statement(&mut self, statement: &mut GenericForStatement) {
-            for identifier in statement.iter_identifiers() {
-                self.check(identifier.get_identifier());
+        fn process_prefix(&mut self, prefix: &Prefix) {
+            if let Prefix::Identifier(identifier) = prefix {
+                self.check(identifier);
             }
         }
 
-        fn process_type_function(&mut self, function: &mut TypeFunctionStatement) {
-            self.check_parameters(function.iter_parameters());
+        fn process_variable(&mut self, variable: &Variable) {
+            if let Variable::Identifier(identifier) = variable {
+                self.check(identifier);
+            }
         }
 
-        fn process_type_field(&mut self, type_field: &mut TypeField) {
-            self.check(type_field.get_namespace());
+        fn process_typed_identifier(&mut self, identifier: &TypedIdentifier) {
+            self.check(identifier.get_identifier());
+        }
+
+        fn process_statement(&mut self, statement: &Statement) {
+            match statement {
+                Statement::LocalAssign(assignment) => {
+                    for variable in assignment.iter_variables() {
+                        self.check(variable.get_identifier());
+                    }
+                }
+                Statement::LocalFunction(function) => {
+                    self.check(function.get_identifier());
+                    self.check_parameters(function.iter_parameters());
+                }
+                Statement::Function(function) => {
+                    self.check_parameters(function.iter_parameters());
+                }
+                Statement::NumericFor(statement) => {
+                    self.check(statement.get_identifier().get_identifier());
+                }
+                Statement::GenericFor(statement) => {
+                    for identifier in statement.iter_identifiers() {
+                        self.check(identifier.get_identifier());
+                    }
+                }
+                Statement::TypeFunction(function) => {
+                    self.check_parameters(function.iter_parameters());
+                }
+                _ => {}
+            }
+        }
+
+        fn process_type(&mut self, r#type: &Type) {
+            if let Type::Field(field) = r#type {
+                self.check(field.get_namespace());
+            }
         }
     }
 
     let mut validator = Validator { model, error: None };
-    DefaultVisitor::visit_block(block, &mut validator);
+    Walk::visit_block(block, &mut validator);
 
     match validator.error {
         Some(error) => Err(error),

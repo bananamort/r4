@@ -284,7 +284,7 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         event: "Triggered",
         arity: Arity::Exact(2),
-        receiver: ReceiverRule::AnyInstance,
+        receiver: ReceiverRule::Any,
         names: &["textSource", "message"],
     },
     EventSpec {
