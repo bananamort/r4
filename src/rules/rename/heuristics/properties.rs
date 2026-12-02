@@ -52,7 +52,7 @@ pub(crate) fn match_expression(
         return None;
     }
 
-    context.compound_name(receiver_name, property)
+    context.compound_name(&receiver_name, property)
 }
 
 fn is_all_caps(name: &str) -> bool {
