@@ -271,16 +271,16 @@ mod test {
     fn tokenizes_case_and_separators() {
         assert_eq!(
             tokenize("UIListLayout"),
-            vec!["UI", "List", "Layout".to_owned()]
+            vec!["UI".to_owned(), "List".to_owned(), "Layout".to_owned()]
         );
-        assert_eq!(tokenize("CFrame"), vec!["C", "Frame".to_owned()]);
+        assert_eq!(tokenize("CFrame"), vec!["C".to_owned(), "Frame".to_owned()]);
         assert_eq!(
             tokenize("humanoid.WalkSpeed"),
-            vec!["humanoid", "Walk", "Speed".to_owned()]
+            vec!["humanoid".to_owned(), "Walk".to_owned(), "Speed".to_owned()]
         );
         assert_eq!(
             tokenize("A-Chassis Tune"),
-            vec!["A", "Chassis", "Tune".to_owned()]
+            vec!["A".to_owned(), "Chassis".to_owned(), "Tune".to_owned()]
         );
     }
 

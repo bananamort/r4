@@ -17,7 +17,7 @@ pub(crate) fn match_expression(
     }
 
     let mut branches = Vec::new();
-    flatten(binary, &mut branches);
+    flatten(expression, &mut branches);
     if branches.len() < 2 {
         return None;
     }

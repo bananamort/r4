@@ -26,7 +26,7 @@ use crate::nodes::{
     is_valid_identifier, Arguments, Block, Expression, FunctionCall, Prefix, Statement,
     VariableAssignment,
 };
-use crate::process::{ImmutableProcessor, Walk};
+use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::rules::rename::conflicts::RenamePlanCache;
 use crate::rules::rename::globals::ENVIRONMENT_NAME;
 use crate::rules::rename::variables::{apply_renames, RenameError};
