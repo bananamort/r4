@@ -252,13 +252,19 @@ pub(crate) fn format_compound(
     format_candidate(&candidate, style)
 }
 
+const PLACEHOLDER_RECEIVERS: &[&str] = &["obj", "inst", "data", "value", "self"];
+
 /// Returns whether a tracked receiver name is clean enough to seed a compound.
 ///
-/// Tracked receivers may be short generated names such as `v3` from an earlier
-/// line of the same pass. Punctuation, keywords, leading underscores and
-/// existing conflict suffixes are still rejected.
+/// Placeholder names, one-letter names, numbered/dirty names, leading
+/// underscores and existing conflict suffixes are rejected. A receiver that
+/// was itself named by an earlier heuristic line uses its semantic stem, so
+/// `v3.Health` is judged by the stem (`boss`, `humanoid`, ...), not by `v3`.
 pub(crate) fn clean_receiver(input: &str) -> bool {
-    is_valid_identifier(input) && !input.starts_with('_') && !has_conflict_suffix(input)
+    is_valid_identifier(input)
+        && inspect(input).is_some()
+        && !PLACEHOLDER_RECEIVERS.contains(&input)
+        && !has_conflict_suffix(input)
 }
 
 fn has_conflict_suffix(input: &str) -> bool {
@@ -359,9 +365,24 @@ mod test {
     #[test]
     fn conflict_suffix_and_edges_are_cleanly_distinguished() {
         assert!(clean_receiver("humanoid"));
-        assert!(clean_receiver("v12"));
-        assert!(!clean_receiver("boss_2"));
-        assert!(!clean_receiver("_hidden"));
-        assert!(!clean_receiver("not an identifier"));
+        assert!(clean_receiver("camera"));
+        assert!(clean_receiver("Players"));
+
+        for rejected in [
+            "obj",
+            "inst",
+            "data",
+            "value",
+            "self",
+            "a",
+            "v2",
+            "v12",
+            "L_16_forvar2",
+            "boss_2",
+            "_hidden",
+            "not an identifier",
+        ] {
+            assert!(!clean_receiver(rejected), "`{rejected}` must be rejected");
+        }
     }
 }

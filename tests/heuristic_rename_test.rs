@@ -18,6 +18,13 @@ fn analyze(code: &str) -> (Block, SemanticModel) {
         .unwrap_or_else(|error| panic!("failed to analyze `{code}`: {error}"))
 }
 
+fn parse_unanalyzed(code: &str) -> Block {
+    Parser::default()
+        .luau()
+        .parse(code)
+        .unwrap_or_else(|error| panic!("failed to parse `{code}`: {error}"))
+}
+
 fn generate(block: &Block) -> String {
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(block);
@@ -442,10 +449,10 @@ fn conflicting_names_follow_the_configured_policy() {
     let report = rename_by_heuristics(&mut block, &model).expect("auto suffix must succeed");
     assert_eq!(report.len(), 1);
     assert_eq!(report.renames[0].old_name, "source");
-    assert_eq!(report.renames[0].new_name, "Players2");
+    assert_eq!(report.renames[0].new_name, "Players_2");
     let output = generate(&block);
     assert!(
-        output.contains("local Players2 = game:GetService"),
+        output.contains("local Players_2 = game:GetService"),
         "{output}"
     );
 
@@ -470,7 +477,7 @@ fn conflicting_names_follow_the_configured_policy() {
         .expect("camel-case conflict must resolve");
     let output = generate(&block);
     assert!(
-        output.contains("local players2 = game:GetService"),
+        output.contains("local players_2 = game:GetService"),
         "{output}"
     );
 }
@@ -485,7 +492,7 @@ fn reserved_names_are_avoided_with_suffix_or_skipped() {
     let (mut block, model) = analyze(code);
     rename_by_heuristics_with_options(&mut block, &model, &options)
         .expect("reserved names may be suffixed");
-    assert!(generate(&block).contains("local Players2 = game:GetService"));
+    assert!(generate(&block).contains("local Players_2 = game:GetService"));
 
     let options = HeuristicRenameOptions {
         reserved_names: vec!["Players".to_owned()],
@@ -645,6 +652,115 @@ fn single_symbol_entry_points_preview_and_rename_only_the_target() {
     assert_eq!(
         preview_symbol_by_heuristics(&block, &model, SymbolId(9_999)).expect_err("unknown"),
         HeuristicRenameError::UnknownSymbol
+    );
+}
+
+#[test]
+fn single_symbol_renames_avoid_capture_and_spurious_suffixes() {
+    let capture = "local floor = math.abs\nlocal value = math.floor\nprint(floor, value)";
+    let (mut block, model) = analyze(capture);
+    let value = local_symbol(&model, "value");
+    assert_eq!(
+        preview_symbol_by_heuristics(&block, &model, value).expect("capture preview"),
+        Some("floor_2".to_owned())
+    );
+    let renamed = rename_symbol_by_heuristics(&mut block, &model, value)
+        .expect("capture rename")
+        .expect("value is covered");
+    assert_eq!(renamed, "floor_2");
+    let output = generate(&block);
+    assert!(output.contains("local floor = math.abs"), "{output}");
+    assert!(output.contains("local floor_2 = math.floor"), "{output}");
+    assert!(output.contains("print(floor, floor_2)"), "{output}");
+
+    let competing = "local first = math.floor\nlocal value = math.floor\nprint(first, value)";
+    let (mut block, model) = analyze(competing);
+    let value = local_symbol(&model, "value");
+    assert_eq!(
+        preview_symbol_by_heuristics(&block, &model, value).expect("competing preview"),
+        Some("floor".to_owned())
+    );
+    let renamed = rename_symbol_by_heuristics(&mut block, &model, value)
+        .expect("competing rename")
+        .expect("value is covered");
+    assert_eq!(renamed, "floor");
+    let output = generate(&block);
+    assert!(output.contains("local first = math.floor"), "{output}");
+    assert!(output.contains("local floor = math.floor"), "{output}");
+    assert!(!output.contains("floor_2"), "{output}");
+
+    let (mut block, model) = analyze(competing);
+    let report = rename_by_heuristics(&mut block, &model).expect("whole-file competing names");
+    assert!(report
+        .renames
+        .iter()
+        .any(|rename| rename.new_name == "floor_2"));
+}
+
+#[test]
+fn rule_eight_skips_placeholder_and_dirty_receivers() {
+    let cases = [
+        "local obj: Instance = nil\nlocal a = obj.Position",
+        "local inst: Instance = nil\nlocal a = inst.Size",
+        "local data: Instance = nil\nlocal a = data.Size",
+        "local value: Humanoid = nil\nlocal a = value.Health",
+        "local v12: Humanoid = nil\nlocal a = v12.Health",
+        "local boss_2: Humanoid = nil\nlocal a = boss_2.Health",
+        "local x: Humanoid = nil\nlocal a = x.Health",
+        "local L_16_forvar2: Humanoid = nil\nlocal a = L_16_forvar2.Health",
+    ];
+
+    for code in cases {
+        let (output, _) = rename(code);
+        assert!(
+            output.contains("local a ="),
+            "`{code}` should not rename the target:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn unbound_identifiers_fail_fast_on_noop_uncovered_and_preview_paths() {
+    let (_, model) = analyze("local x = 1");
+    let x = local_symbol(&model, "x");
+
+    let mut unbound = parse_unanalyzed("local x = 1");
+    let error = rename_by_heuristics(&mut unbound, &model).expect_err("uncovered whole-file call");
+    assert_eq!(
+        error,
+        HeuristicRenameError::UnresolvedIdentifier {
+            name: "x".to_owned()
+        }
+    );
+    assert_eq!(error.code(), "heuristic-renaming/unresolved-identifier");
+
+    let unbound = parse_unanalyzed("local x = 1");
+    let error = preview_symbol_by_heuristics(&unbound, &model, x).expect_err("uncovered preview");
+    assert_eq!(
+        error,
+        HeuristicRenameError::UnresolvedIdentifier {
+            name: "x".to_owned()
+        }
+    );
+
+    let mut unbound = parse_unanalyzed("local x = 1");
+    let error = rename_symbol_by_heuristics(&mut unbound, &model, x)
+        .expect_err("uncovered single-symbol rename");
+    assert_eq!(
+        error,
+        HeuristicRenameError::UnresolvedIdentifier {
+            name: "x".to_owned()
+        }
+    );
+
+    let (_, model) = analyze("local Players = game:GetService(\"Players\")");
+    let mut unbound = parse_unanalyzed("local Players = game:GetService(\"Players\")");
+    let error = rename_by_heuristics(&mut unbound, &model).expect_err("no-op whole-file call");
+    assert_eq!(
+        error,
+        HeuristicRenameError::UnresolvedIdentifier {
+            name: "Players".to_owned()
+        }
     );
 }
 
