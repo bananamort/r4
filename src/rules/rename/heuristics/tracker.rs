@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::nodes::{Expression, FieldExpression, FunctionCall, Prefix, Type};
+use crate::nodes::{Arguments, Expression, FieldExpression, FunctionCall, Prefix, Type};
 use crate::semantic::{SemanticModel, SymbolId};
 
 use super::support::{
@@ -240,9 +240,11 @@ impl<'a> Tracker<'a> {
                     .model
                     .identifier_resolves_to_global(identifier, identifier.get_name())
             {
-                let mut values = call.get_arguments().to_expressions().into_iter();
-                let expression = values.next()?;
-                return self.infer_expression(&expression);
+                let expression = match call.get_arguments() {
+                    Arguments::Tuple(tuple) => tuple.iter_values().next()?,
+                    Arguments::String(_) | Arguments::Table(_) => return None,
+                };
+                return self.infer_expression(expression);
             }
         }
 
