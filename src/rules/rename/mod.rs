@@ -5,6 +5,7 @@
 //! * [`variables`] renames local variables, parameters, iteration variables,
 //!   captured upvalues and explicitly targeted symbols.
 //! * [`table_fields`] renames the static fields of confined local tables.
+//! * [`heuristics`] names locals from covered Roblox/Lua syntax patterns.
 //! * [`globals`] lists the standard Lua and Roblox host globals.
 //! * [`NameGenerator`] allocates identifiers for these passes and for other
 //!   rewriting rules.
@@ -16,6 +17,7 @@ mod conflicts;
 mod name_generator;
 
 pub mod globals;
+pub mod heuristics;
 pub mod table_fields;
 pub mod variables;
 

@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use r4::generator::{LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
 use r4::rules::canonicalize;
 use r4::rules::desugar_to_lua51;
+use r4::rules::rename::heuristics::rename_by_heuristics;
 use r4::rules::rename::table_fields::rename_table_fields;
 use r4::rules::rename::variables::rename_variables;
 use r4::semantic::SemanticAnalyzer;
@@ -2424,6 +2425,38 @@ fn whole_file_renaming_keeps_behavior_in_lua_dialects() {
             dialect.name
         );
     }
+}
+
+#[test]
+fn heuristic_renaming_keeps_behavior_in_luau() {
+    let program = r#"
+        local f = math.floor
+        local fmt = string.format
+        local huge = math.huge
+        local total = 0
+        for _, value in ipairs({ 1.9, 2.1, 3.4 }) do
+            total = total + f(value)
+        end
+        print(fmt("%d", total), huge > 0)
+        return f(4.9), fmt("%s", "ok"), huge
+    "#;
+
+    let (mut block, model) = Parser::default()
+        .luau()
+        .parse_analyzed(program)
+        .expect("the heuristic oracle program must analyze as Luau");
+    let report = rename_by_heuristics(&mut block, &model)
+        .expect("heuristic renaming the oracle program must succeed");
+    assert!(report.len() >= 2, "expected stdlib aliases to be renamed");
+
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let output = generator.into_string();
+    assert_eq!(
+        observe(program),
+        observe(&output),
+        "heuristic renaming changed Luau behavior:\n{output}"
+    );
 }
 
 #[test]

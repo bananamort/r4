@@ -1,0 +1,284 @@
+//! Instance/shape tracking for heuristic naming.
+//!
+//! Tracking only decides whether a matcher may suggest a name. It never mutates
+//! or renames anything, and it fails closed whenever the model cannot prove an
+//! immutable root.
+
+use std::collections::HashMap;
+
+use crate::nodes::{Expression, FieldExpression, FunctionCall, Prefix, Type};
+use crate::semantic::{SemanticModel, SymbolId};
+
+use super::support::{
+    first_string_argument, method_call_parts, single_string_argument, ROBLOX_INSTANCE_TYPES,
+    ROBLOX_SERVICES,
+};
+
+/// What the heuristic pass knows about a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum KnownInstance {
+    /// A Roblox service selected from `game`.
+    Service(String),
+    /// A Roblox Instance of a known class.
+    Instance(String),
+}
+
+impl KnownInstance {
+    pub(crate) fn service(&self) -> Option<&str> {
+        match self {
+            Self::Service(name) => Some(name),
+            Self::Instance(_) => None,
+        }
+    }
+
+    pub(crate) fn class(&self) -> Option<&str> {
+        match self {
+            Self::Instance(name) | Self::Service(name) => Some(name),
+        }
+    }
+
+    pub(crate) fn is_service(&self, service: &str) -> bool {
+        self.service() == Some(service)
+    }
+
+    pub(crate) fn is_class(&self, class: &str) -> bool {
+        self.class() == Some(class)
+    }
+
+    pub(crate) fn is_data_model(&self) -> bool {
+        self.is_class("DataModel")
+    }
+
+    pub(crate) fn is_instance(&self) -> bool {
+        matches!(self, Self::Instance(_))
+    }
+
+    pub(crate) fn is_any_instance(&self) -> bool {
+        matches!(self, Self::Instance(_) | Self::Service(_))
+    }
+}
+
+/// Per-symbol instance tracker populated in source order.
+pub(crate) struct Tracker<'a> {
+    model: &'a SemanticModel,
+    known: HashMap<SymbolId, KnownInstance>,
+}
+
+impl<'a> Tracker<'a> {
+    pub(crate) fn new(model: &'a SemanticModel) -> Self {
+        Self {
+            model,
+            known: HashMap::new(),
+        }
+    }
+
+    /// Records a shape only while the symbol is provably immutable.
+    pub(crate) fn track(&mut self, symbol: SymbolId, instance: KnownInstance) {
+        if self.model.try_is_immutable(symbol) == Some(true) {
+            self.known.insert(symbol, instance);
+        }
+    }
+
+    pub(crate) fn infer_expression(&self, expression: &Expression) -> Option<KnownInstance> {
+        match expression {
+            Expression::Parenthese(parenthese) => {
+                self.infer_expression(parenthese.inner_expression())
+            }
+            Expression::TypeCast(cast) => self
+                .infer_type(cast.get_type())
+                .or_else(|| self.infer_expression(cast.get_expression())),
+            Expression::Identifier(identifier) => self.infer_identifier(identifier),
+            Expression::Field(field) => self.infer_field(field),
+            Expression::Call(call) => self.infer_call(call),
+            Expression::Binary(binary) if binary.operator() == crate::nodes::BinaryOperator::Or => {
+                let left = self.infer_expression(binary.left())?;
+                let right = self.infer_expression(binary.right())?;
+                (left == right).then_some(left)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn infer_prefix(&self, prefix: &Prefix) -> Option<KnownInstance> {
+        match prefix {
+            Prefix::Identifier(identifier) => self.infer_identifier(identifier),
+            Prefix::Field(field) => self.infer_field(field),
+            Prefix::Call(call) => self.infer_call(call),
+            Prefix::Parenthese(parenthese) => self.infer_expression(parenthese.inner_expression()),
+            Prefix::Index(_) | Prefix::TypeInstantiation(_) => None,
+        }
+    }
+
+    pub(crate) fn infer_identifier(
+        &self,
+        identifier: &crate::nodes::Identifier,
+    ) -> Option<KnownInstance> {
+        let symbol = self.model.resolve_identifier(identifier)?;
+        if let Some(instance) = self.known.get(&symbol) {
+            return Some(instance.clone());
+        }
+
+        let root = self.model.try_immutable_alias_root(symbol)?;
+        let root = self.model.symbol(root);
+        if root.kind != crate::semantic::SymbolKind::Global || root.write_count != 0 {
+            return None;
+        }
+
+        match root.name.as_str() {
+            "game" => Some(KnownInstance::Instance("DataModel".to_owned())),
+            "workspace" | "Workspace" => Some(KnownInstance::Instance("Workspace".to_owned())),
+            "script" => Some(KnownInstance::Instance("Script".to_owned())),
+            name if ROBLOX_SERVICES.contains(&name) => {
+                Some(KnownInstance::Service(name.to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn infer_type(&self, r#type: &Type) -> Option<KnownInstance> {
+        match r#type {
+            Type::Name(name) => known_class(name.get_type_name().get_name()),
+            Type::Field(field) => known_class(field.get_type_name().get_type_name().get_name()),
+            Type::Optional(optional) => self.infer_type(optional.get_inner_type()),
+            Type::Parenthese(parenthese) => self.infer_type(parenthese.get_inner_type()),
+            Type::Union(union) => unify(
+                union
+                    .iter_types()
+                    .filter_map(|r#type| self.infer_type(r#type)),
+            ),
+            Type::Intersection(intersection) => unify(
+                intersection
+                    .iter_types()
+                    .filter_map(|r#type| self.infer_type(r#type)),
+            ),
+            _ => None,
+        }
+    }
+
+    fn infer_field(&self, field: &FieldExpression) -> Option<KnownInstance> {
+        let receiver = self.infer_prefix(field.get_prefix())?;
+        let property = field.get_field().get_name().as_str();
+
+        match property {
+            "LocalPlayer" if receiver.is_service("Players") => {
+                Some(KnownInstance::Instance("Player".to_owned()))
+            }
+            "Character" if receiver.is_class("Player") => {
+                Some(KnownInstance::Instance("Model".to_owned()))
+            }
+            "Humanoid" if receiver.is_class("Model") => {
+                Some(KnownInstance::Instance("Humanoid".to_owned()))
+            }
+            "CurrentCamera" if receiver.is_any_instance() => {
+                Some(KnownInstance::Instance("Camera".to_owned()))
+            }
+            "Parent" if receiver.is_any_instance() => {
+                Some(KnownInstance::Instance("Instance".to_owned()))
+            }
+            "Workspace" if receiver.is_data_model() => {
+                Some(KnownInstance::Instance("Workspace".to_owned()))
+            }
+            service if receiver.is_data_model() && ROBLOX_SERVICES.contains(&service) => {
+                Some(KnownInstance::Service(service.to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn infer_call(&self, call: &FunctionCall) -> Option<KnownInstance> {
+        if let Some((method, prefix)) = method_call_parts(call) {
+            let receiver = self.infer_prefix(prefix);
+            let name = method.get_name().as_str();
+            return match name {
+                "GetService" | "FindService" => receiver
+                    .filter(KnownInstance::is_data_model)
+                    .and_then(|_| single_string_argument(call))
+                    .map(KnownInstance::Service),
+                "FindFirstChild"
+                | "WaitForChild"
+                | "FindFirstAncestor"
+                | "FindFirstChildOfClass"
+                | "FindFirstChildWhichIsA"
+                | "FindFirstAncestorOfClass"
+                | "FindFirstAncestorWhichIsA" => receiver
+                    .filter(KnownInstance::is_any_instance)
+                    .and_then(|_| first_string_argument(call))
+                    .map(KnownInstance::Instance),
+                "GetPlayerFromCharacter" | "GetPlayerByUserId" => receiver
+                    .filter(|receiver| receiver.is_service("Players"))
+                    .map(|_| KnownInstance::Instance("Player".to_owned())),
+                "GetMouse" => receiver
+                    .filter(|receiver| receiver.is_class("Player"))
+                    .map(|_| KnownInstance::Instance("Mouse".to_owned())),
+                "GetDataStore" | "GetOrderedDataStore" | "GetGlobalDataStore" => receiver
+                    .filter(|receiver| receiver.is_service("DataStoreService"))
+                    .map(|_| KnownInstance::Instance("DataStore".to_owned())),
+                "GetGroupInfoAsync" => receiver
+                    .filter(|receiver| receiver.is_service("GroupService"))
+                    .map(|_| KnownInstance::Instance("GroupInfo".to_owned())),
+                "GetProductInfo" => receiver
+                    .filter(|receiver| receiver.is_service("MarketplaceService"))
+                    .map(|_| KnownInstance::Instance("ProductInfo".to_owned())),
+                "Wait" => {
+                    let Prefix::Field(event) = prefix else {
+                        return None;
+                    };
+                    if event.get_field().get_name() != "CharacterAdded" {
+                        return None;
+                    }
+                    self.infer_prefix(event.get_prefix())
+                        .filter(|receiver| receiver.is_class("Player"))
+                        .map(|_| KnownInstance::Instance("Model".to_owned()))
+                }
+                _ => None,
+            };
+        }
+
+        if let Prefix::Identifier(identifier) = call.get_prefix() {
+            if matches!(identifier.get_name().as_str(), "pairs" | "ipairs")
+                && self
+                    .model
+                    .identifier_resolves_to_global(identifier, identifier.get_name())
+            {
+                let mut values = call.get_arguments().to_expressions().into_iter();
+                let expression = values.next()?;
+                return self.infer_expression(&expression);
+            }
+        }
+
+        if let Prefix::Field(field) = call.get_prefix() {
+            let Prefix::Identifier(namespace) = field.get_prefix() else {
+                return None;
+            };
+            if field.get_field().get_name() == "new"
+                && self
+                    .model
+                    .identifier_resolves_to_global(namespace, "Instance")
+            {
+                return single_string_argument(call).map(KnownInstance::Instance);
+            }
+        }
+
+        None
+    }
+}
+
+fn known_class(name: &str) -> Option<KnownInstance> {
+    if ROBLOX_INSTANCE_TYPES.contains(&name) {
+        Some(KnownInstance::Instance(name.to_owned()))
+    } else {
+        None
+    }
+}
+
+fn unify(instances: impl Iterator<Item = KnownInstance>) -> Option<KnownInstance> {
+    let mut result = None;
+    for instance in instances {
+        match &result {
+            Some(existing) if existing != &instance => return None,
+            Some(_) => {}
+            None => result = Some(instance),
+        }
+    }
+    result
+}
