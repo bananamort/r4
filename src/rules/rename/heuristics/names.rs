@@ -252,9 +252,13 @@ pub(crate) fn format_compound(
     format_candidate(&candidate, style)
 }
 
-/// Returns whether a receiver name is clean enough to seed a compound name.
+/// Returns whether a tracked receiver name is clean enough to seed a compound.
+///
+/// Tracked receivers may be short generated names such as `v3` from an earlier
+/// line of the same pass. Punctuation, keywords, leading underscores and
+/// existing conflict suffixes are still rejected.
 pub(crate) fn clean_receiver(input: &str) -> bool {
-    inspect(input).is_some() && !has_conflict_suffix(input)
+    is_valid_identifier(input) && !input.starts_with('_') && !has_conflict_suffix(input)
 }
 
 fn has_conflict_suffix(input: &str) -> bool {
@@ -355,8 +359,9 @@ mod test {
     #[test]
     fn conflict_suffix_and_edges_are_cleanly_distinguished() {
         assert!(clean_receiver("humanoid"));
+        assert!(clean_receiver("v12"));
         assert!(!clean_receiver("boss_2"));
-        assert!(!clean_receiver("v12"));
         assert!(!clean_receiver("_hidden"));
+        assert!(!clean_receiver("not an identifier"));
     }
 }

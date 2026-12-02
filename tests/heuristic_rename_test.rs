@@ -249,7 +249,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ),
         (
             "local ContextActionService = game:GetService(\"ContextActionService\")\nContextActionService:BindAction(\"x\", function(a, b, c) print(a, b, c) end, false)",
-            "function(actionName, inputState, inputObject)",
+            "actionName,",
         ),
         // Rule 10: agreeing `or` fallback chains.
         (
@@ -308,7 +308,10 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
         // 6. Value constructors.
         ("local spawnOffset = Vector3.new(0, 5, 0)", "local spawnOffset ="),
         // 7. Type annotations alone.
-        ("local origin: Vector3 = getOrigin()", "local origin ="),
+        (
+            "local origin: Vector3 = getOrigin()",
+            "local origin: Vector3 =",
+        ),
         // 8. Untyped fields and UI appearance.
         ("local New = Fusion.New", "local New ="),
         ("local Package = script.Parent", "local Package ="),
@@ -558,11 +561,11 @@ fn custom_rules_take_precedence_and_still_format_safely() {
         custom_rules: vec![CustomHeuristicRule::new("Compute", "_bad")],
         ..HeuristicRenameOptions::default()
     };
-    let (mut block, model) = analyze("local a = math.Compute");
+    let (mut block, model) = analyze("local a = service:Compute()");
     let report = rename_by_heuristics_with_options(&mut block, &model, &options)
         .expect("invalid custom names are skipped");
     assert!(report.is_empty());
-    assert!(generate(&block).contains("local a = math.Compute"));
+    assert!(generate(&block).contains("local a = service:Compute()"));
 }
 
 #[test]

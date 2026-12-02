@@ -33,8 +33,8 @@ pub(crate) fn match_expression(
         return None;
     };
     let identifier = direct_identifier(field.get_prefix())?;
-    let receiver_name = identifier.get_name();
-    if !clean_receiver(receiver_name) {
+    let receiver_name = context.receiver_stem(identifier)?;
+    if !clean_receiver(&receiver_name) {
         return None;
     }
 

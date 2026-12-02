@@ -188,6 +188,7 @@ pub(crate) enum NameKind {
 pub(crate) struct MatchContext<'a, 'm> {
     pub(crate) model: &'m SemanticModel,
     pub(crate) tracker: &'a Tracker<'m>,
+    pub(crate) stems: &'a HashMap<SymbolId, String>,
     pub(crate) options: &'a HeuristicRenameOptions,
     pub(crate) require_aliases: &'a RequireNamingAliases,
 }
@@ -218,6 +219,16 @@ impl MatchContext<'_, '_> {
             style => style,
         };
         names::format_compound(receiver, property, style)
+    }
+
+    pub(crate) fn receiver_stem(&self, identifier: &crate::nodes::Identifier) -> Option<String> {
+        let symbol = self.model.resolve_identifier(identifier)?;
+        Some(
+            self.stems
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_else(|| self.model.symbol(symbol).name.clone()),
+        )
     }
 
     pub(crate) fn match_expression(&self, expression: &Expression) -> Option<String> {
@@ -291,6 +302,7 @@ struct Collector<'a> {
     options: &'a HeuristicRenameOptions,
     aliases: RequireNamingAliases,
     tracker: Tracker<'a>,
+    stems: HashMap<SymbolId, String>,
     seen: HashSet<SymbolId>,
     candidates: Vec<Candidate>,
 }
@@ -306,6 +318,7 @@ impl<'a> Collector<'a> {
             options,
             aliases,
             tracker: Tracker::new(model),
+            stems: HashMap::new(),
             seen: HashSet::new(),
             candidates: Vec::new(),
         }
@@ -315,6 +328,7 @@ impl<'a> Collector<'a> {
         MatchContext {
             model: self.model,
             tracker: &self.tracker,
+            stems: &self.stems,
             options: self.options,
             require_aliases: &self.aliases,
         }
@@ -333,6 +347,7 @@ impl<'a> Collector<'a> {
             return;
         }
         let old_name = self.model.symbol(symbol).name.clone();
+        self.stems.insert(symbol, new_name.clone());
         if new_name != old_name {
             self.candidates.push(Candidate {
                 symbol,
