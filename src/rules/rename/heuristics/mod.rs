@@ -29,7 +29,7 @@ use crate::nodes::{
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::rules::rename::conflicts::RenamePlanCache;
 use crate::rules::rename::globals::ENVIRONMENT_NAME;
-use crate::rules::rename::variables::{apply_renames, RenameError};
+use crate::rules::rename::variables::{apply_renames, validate_identifiers, RenameError};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
 use self::tracker::{KnownInstance, Tracker};
@@ -515,45 +515,58 @@ fn build_plan(
     let mut cache = RenamePlanCache::new(block, model);
 
     for candidate in candidates {
-        if candidate.new_name == ENVIRONMENT_NAME {
-            continue;
-        }
-        let mut resolved = None;
-        for suffix in 1..=MAX_SUFFIX {
-            let attempt = if suffix == 1 {
-                candidate.new_name.clone()
-            } else {
-                format!("{}{}", candidate.new_name, suffix)
-            };
-            if attempt == ENVIRONMENT_NAME
-                || !is_valid_identifier(&attempt)
-                || attempt == candidate.old_name
-            {
-                break;
-            }
-            if options
-                .reserved_names
-                .iter()
-                .any(|reserved| reserved == &attempt)
-            {
-                if options.conflict_policy == ConflictPolicy::Skip {
-                    break;
-                }
-                continue;
-            }
-            if !conflicts(&mut cache, model, candidate.symbol, &attempt, &plan) {
-                resolved = Some(attempt);
-                break;
-            }
-            if options.conflict_policy == ConflictPolicy::Skip {
-                break;
-            }
-        }
-        if let Some(name) = resolved {
+        if let Some(name) = resolve_candidate_name(&mut cache, model, options, candidate, &plan) {
             plan.insert(candidate.symbol, name);
         }
     }
     plan
+}
+
+/// Resolves one candidate against `plan` and the symbols that stay fixed.
+///
+/// `plan` is empty for a single-symbol operation, so only other symbols' actual
+/// unchanged names participate. A whole-file plan passes the names already
+/// assigned to earlier candidates.
+fn resolve_candidate_name(
+    cache: &mut RenamePlanCache<'_>,
+    model: &SemanticModel,
+    options: &HeuristicRenameOptions,
+    candidate: &Candidate,
+    plan: &HashMap<SymbolId, String>,
+) -> Option<String> {
+    if candidate.new_name == ENVIRONMENT_NAME {
+        return None;
+    }
+    for suffix in 1..=MAX_SUFFIX {
+        let attempt = if suffix == 1 {
+            candidate.new_name.clone()
+        } else {
+            format!("{}_{}", candidate.new_name, suffix)
+        };
+        if attempt == ENVIRONMENT_NAME
+            || !is_valid_identifier(&attempt)
+            || attempt == candidate.old_name
+        {
+            break;
+        }
+        if options
+            .reserved_names
+            .iter()
+            .any(|reserved| reserved == &attempt)
+        {
+            if options.conflict_policy == ConflictPolicy::Skip {
+                break;
+            }
+            continue;
+        }
+        if !conflicts(cache, model, candidate.symbol, &attempt, plan) {
+            return Some(attempt);
+        }
+        if options.conflict_policy == ConflictPolicy::Skip {
+            break;
+        }
+    }
+    None
 }
 
 fn conflicts(
@@ -599,6 +612,7 @@ pub fn rename_by_heuristics_with_options(
     model: &SemanticModel,
     options: &HeuristicRenameOptions,
 ) -> Result<HeuristicRenameReport, HeuristicRenameError> {
+    validate_identifiers(block, model)?;
     let candidates = collect(block, model, options);
     let plan = build_plan(block, model, options, &candidates);
     if plan.is_empty() {
@@ -643,15 +657,25 @@ pub fn preview_symbol_by_heuristics_with_options(
     if model.symbols.get(symbol.index()).map(|info| info.id) != Some(symbol) {
         return Err(HeuristicRenameError::UnknownSymbol);
     }
+    let mut validated = block.clone();
+    validate_identifiers(&mut validated, model)?;
+
     let candidates = collect(block, model, options);
-    if !candidates
+    let Some(candidate) = candidates
         .iter()
-        .any(|candidate| candidate.symbol == symbol)
-    {
+        .find(|candidate| candidate.symbol == symbol)
+    else {
         return Ok(None);
-    }
-    let plan = build_plan(block, model, options, &candidates);
-    Ok(plan.get(&symbol).cloned())
+    };
+
+    let mut cache = RenamePlanCache::new(block, model);
+    Ok(resolve_candidate_name(
+        &mut cache,
+        model,
+        options,
+        candidate,
+        &HashMap::new(),
+    ))
 }
 
 /// Renames one symbol when a heuristic covers it.

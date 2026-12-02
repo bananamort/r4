@@ -188,7 +188,10 @@ pub(super) fn apply_renames(
 
 /// Verifies that every identifier the renamer can rewrite is bound in the
 /// model, so a stale or foreign model is rejected before any mutation.
-fn validate_identifiers(
+///
+/// This is shared with heuristic entry points so no-op, preview and uncovered
+/// calls fail fast instead of silently accepting a stale tree.
+pub(super) fn validate_identifiers(
     block: &mut crate::nodes::Block,
     model: &SemanticModel,
 ) -> Result<(), RenameError> {
