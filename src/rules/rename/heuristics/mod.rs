@@ -1,0 +1,686 @@
+//! Heuristic naming from syntax and semantic bindings.
+//!
+//! The pass is deterministic and never judges the current left-hand-side name.
+//! It matches the pattern catalog in `research/heuristic_renaming_plan.md`,
+//! extracts a candidate, then delegates every safety decision to the existing
+//! [`variables`](super::variables) and [`conflicts`](super::conflicts) proofs.
+//! The full quality scorer is intentionally out of scope for this step.
+
+mod callbacks;
+mod chains;
+mod getters;
+mod lookups;
+mod names;
+mod properties;
+mod requires;
+mod services;
+mod stdlib;
+mod support;
+mod tracker;
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use crate::modules::{require_naming_aliases, RequireNamingAliases};
+use crate::nodes::{
+    is_valid_identifier, Arguments, Block, Expression, FunctionCall, Prefix, Statement,
+    VariableAssignment,
+};
+use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
+use crate::rules::rename::conflicts::RenamePlanCache;
+use crate::rules::rename::globals::ENVIRONMENT_NAME;
+use crate::rules::rename::variables::{apply_renames, RenameError};
+use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
+
+use self::tracker::{KnownInstance, Tracker};
+
+pub use names::NamingStyle;
+
+/// What to do when a suggested identifier is already visible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConflictPolicy {
+    /// Append the first free numeric suffix.
+    #[default]
+    AutoSuffix,
+    /// Leave the symbol unchanged.
+    Skip,
+}
+
+/// A caller-defined pattern that takes precedence over the built-in rules.
+///
+/// A rule matches a call method (`receiver:member(...)`) or a field read
+/// (`receiver.member`). When `receiver` is set, it must name the immutable root
+/// global (for example `"game"` or `"math"`). The extracted `name` is still
+/// tokenized, formatted and conflict-checked exactly like a built-in candidate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomHeuristicRule {
+    /// Optional immutable global root name the receiver must resolve to.
+    pub receiver: Option<String>,
+    /// The field or method name to match.
+    pub member: String,
+    /// The source text used to build the candidate identifier.
+    pub name: String,
+}
+
+impl CustomHeuristicRule {
+    /// Creates a rule that matches `member` on any receiver.
+    pub fn new(member: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            receiver: None,
+            member: member.into(),
+            name: name.into(),
+        }
+    }
+
+    /// Restricts this rule to an immutable global receiver such as `"game"`.
+    pub fn with_receiver(mut self, receiver: impl Into<String>) -> Self {
+        self.receiver = Some(receiver.into());
+        self
+    }
+}
+
+/// Options controlling heuristic naming.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeuristicRenameOptions {
+    /// Style for services, properties, getters and callback parameters.
+    pub naming_style: NamingStyle,
+    /// Style for `require(...)` module stems.
+    pub module_style: NamingStyle,
+    /// Behaviour when the preferred name conflicts.
+    pub conflict_policy: ConflictPolicy,
+    /// Additional names that generated candidates must avoid.
+    pub reserved_names: Vec<String>,
+    /// Caller-defined patterns checked before the built-in catalog.
+    pub custom_rules: Vec<CustomHeuristicRule>,
+}
+
+impl Default for HeuristicRenameOptions {
+    fn default() -> Self {
+        Self {
+            naming_style: NamingStyle::Conventional,
+            module_style: NamingStyle::Preserve,
+            conflict_policy: ConflictPolicy::AutoSuffix,
+            reserved_names: Vec::new(),
+            custom_rules: Vec::new(),
+        }
+    }
+}
+
+/// One applied heuristic rename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeuristicRename {
+    /// The renamed binding.
+    pub symbol: SymbolId,
+    /// The source name.
+    pub old_name: String,
+    /// The new name.
+    pub new_name: String,
+}
+
+/// The renames applied by a whole-file heuristic pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeuristicRenameReport {
+    /// Applied renames in source order.
+    pub renames: Vec<HeuristicRename>,
+}
+
+impl HeuristicRenameReport {
+    /// Returns the number of applied renames.
+    pub fn len(&self) -> usize {
+        self.renames.len()
+    }
+
+    /// Returns the number of applied renames.
+    pub fn count(&self) -> usize {
+        self.renames.len()
+    }
+
+    /// Returns whether no rename was applied.
+    pub fn is_empty(&self) -> bool {
+        self.renames.is_empty()
+    }
+}
+
+/// An error produced by heuristic renaming.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeuristicRenameError {
+    /// The tree does not match the model: an identifier is unbound.
+    UnresolvedIdentifier {
+        /// The unbound identifier.
+        name: String,
+    },
+    /// The requested single-symbol target is not part of the model.
+    UnknownSymbol,
+}
+
+impl HeuristicRenameError {
+    /// Returns a stable machine-readable code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnresolvedIdentifier { .. } => "heuristic-renaming/unresolved-identifier",
+            Self::UnknownSymbol => "heuristic-renaming/unknown-symbol",
+        }
+    }
+}
+
+impl fmt::Display for HeuristicRenameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnresolvedIdentifier { name } => {
+                write!(f, "identifier `{name}` is not bound in the semantic model")
+            }
+            Self::UnknownSymbol => write!(f, "the symbol is not in the model"),
+        }
+    }
+}
+
+impl std::error::Error for HeuristicRenameError {}
+
+impl From<RenameError> for HeuristicRenameError {
+    fn from(error: RenameError) -> Self {
+        match error {
+            RenameError::UnresolvedIdentifier { name } => Self::UnresolvedIdentifier { name },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameKind {
+    Default,
+    Service,
+}
+
+pub(crate) struct MatchContext<'a, 'm> {
+    pub(crate) model: &'m SemanticModel,
+    pub(crate) tracker: &'a Tracker<'m>,
+    pub(crate) stems: &'a HashMap<SymbolId, String>,
+    pub(crate) options: &'a HeuristicRenameOptions,
+    pub(crate) require_aliases: &'a RequireNamingAliases,
+}
+
+impl MatchContext<'_, '_> {
+    pub(crate) fn name(&self, text: &str, kind: NameKind) -> Option<String> {
+        let style = match self.options.naming_style {
+            NamingStyle::Conventional => match kind {
+                NameKind::Service => NamingStyle::PascalCase,
+                NameKind::Default => NamingStyle::CamelCase,
+            },
+            style => style,
+        };
+        names::format_text(text, style)
+    }
+
+    pub(crate) fn module_name(&self, text: &str) -> Option<String> {
+        let style = match self.options.module_style {
+            NamingStyle::Conventional => NamingStyle::Preserve,
+            style => style,
+        };
+        names::format_text(text, style)
+    }
+
+    pub(crate) fn compound_name(&self, receiver: &str, property: &str) -> Option<String> {
+        let style = match self.options.naming_style {
+            NamingStyle::Conventional => NamingStyle::CamelCase,
+            style => style,
+        };
+        names::format_compound(receiver, property, style)
+    }
+
+    pub(crate) fn receiver_stem(&self, identifier: &crate::nodes::Identifier) -> Option<String> {
+        let symbol = self.model.resolve_identifier(identifier)?;
+        Some(
+            self.stems
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_else(|| self.model.symbol(symbol).name.clone()),
+        )
+    }
+
+    pub(crate) fn match_expression(&self, expression: &Expression) -> Option<String> {
+        self.match_core(expression)
+            .or_else(|| chains::match_expression(self, expression))
+    }
+
+    pub(crate) fn match_core(&self, expression: &Expression) -> Option<String> {
+        let expression = support::unwrap_expression(expression);
+        self.match_custom(expression)
+            .or_else(|| services::match_expression(self, expression))
+            .or_else(|| lookups::match_expression(self, expression))
+            .or_else(|| requires::match_expression(self, expression))
+            .or_else(|| getters::match_expression(self, expression))
+            .or_else(|| stdlib::match_expression(self, expression))
+            .or_else(|| properties::match_expression(self, expression))
+    }
+
+    fn match_custom(&self, expression: &Expression) -> Option<String> {
+        for rule in &self.options.custom_rules {
+            if rule.matches(self, expression) {
+                return self.name(&rule.name, NameKind::Default);
+            }
+        }
+        None
+    }
+
+    fn root_name(&self, prefix: &Prefix) -> Option<String> {
+        let identifier = support::direct_identifier(prefix)?;
+        let symbol = self.model.resolve_identifier(identifier)?;
+        let root = self.model.try_immutable_alias_root(symbol)?;
+        let root = self.model.symbol(root);
+        if root.kind == SymbolKind::Global && root.write_count == 0 {
+            Some(root.name.clone())
+        } else {
+            None
+        }
+    }
+}
+
+impl CustomHeuristicRule {
+    fn matches(&self, context: &MatchContext<'_, '_>, expression: &Expression) -> bool {
+        let (member, prefix) = match support::unwrap_expression(expression) {
+            Expression::Call(call) => {
+                let Some((method, prefix)) = support::method_call_parts(call) else {
+                    return false;
+                };
+                (method.get_name(), prefix)
+            }
+            Expression::Field(field) => (field.get_field().get_name(), field.get_prefix()),
+            _ => return false,
+        };
+        if member != &self.member {
+            return false;
+        }
+        match &self.receiver {
+            Some(receiver) => context.root_name(prefix).as_ref() == Some(receiver),
+            None => true,
+        }
+    }
+}
+
+struct Candidate {
+    symbol: SymbolId,
+    old_name: String,
+    new_name: String,
+}
+
+struct Collector<'a> {
+    model: &'a SemanticModel,
+    options: &'a HeuristicRenameOptions,
+    aliases: RequireNamingAliases,
+    tracker: Tracker<'a>,
+    stems: HashMap<SymbolId, String>,
+    seen: HashSet<SymbolId>,
+    candidates: Vec<Candidate>,
+}
+
+impl<'a> Collector<'a> {
+    fn new(
+        model: &'a SemanticModel,
+        options: &'a HeuristicRenameOptions,
+        aliases: RequireNamingAliases,
+    ) -> Self {
+        Self {
+            model,
+            options,
+            aliases,
+            tracker: Tracker::new(model),
+            stems: HashMap::new(),
+            seen: HashSet::new(),
+            candidates: Vec::new(),
+        }
+    }
+
+    fn context(&self) -> MatchContext<'_, 'a> {
+        MatchContext {
+            model: self.model,
+            tracker: &self.tracker,
+            stems: &self.stems,
+            options: self.options,
+            require_aliases: &self.aliases,
+        }
+    }
+
+    fn eligible(&self, symbol: SymbolId) -> bool {
+        let info = self.model.symbol(symbol);
+        info.kind != SymbolKind::Global
+            && !info.is_implicit()
+            && info.name != "_"
+            && info.name != ENVIRONMENT_NAME
+    }
+
+    fn push_candidate(&mut self, symbol: SymbolId, new_name: String) {
+        if !self.seen.insert(symbol) {
+            return;
+        }
+        let old_name = self.model.symbol(symbol).name.clone();
+        self.stems.insert(symbol, new_name.clone());
+        if new_name != old_name {
+            self.candidates.push(Candidate {
+                symbol,
+                old_name,
+                new_name,
+            });
+        }
+    }
+
+    fn collect_local(&mut self, assignment: &VariableAssignment) {
+        for (variable, value) in assignment.iter_variables().zip(assignment.iter_values()) {
+            let Some(symbol) = self.model.resolve_identifier(variable.get_identifier()) else {
+                continue;
+            };
+            if !self.eligible(symbol) {
+                continue;
+            }
+
+            let annotation = variable
+                .get_type()
+                .and_then(|r#type| self.tracker.infer_type(r#type));
+            let inferred = annotation.or_else(|| self.tracker.infer_expression(value));
+            let candidate = {
+                let context = self.context();
+                context.match_expression(value)
+            };
+            if let Some(name) = candidate {
+                self.push_candidate(symbol, name);
+            }
+            if let Some(instance) = inferred {
+                self.tracker.track(symbol, instance);
+            }
+        }
+    }
+
+    fn collect_generic_for(&mut self, statement: &crate::nodes::GenericForStatement) {
+        let Some(role) = self.iterator_role(statement) else {
+            return;
+        };
+        let identifiers: Vec<_> = statement.iter_identifiers().collect();
+        let index = match identifiers.as_slice() {
+            [identifier] if identifier.get_name() != "_" => 0,
+            [first, second] if first.get_name() == "_" && second.get_name() != "_" => 1,
+            _ => return,
+        };
+        let identifier = identifiers[index];
+        let Some(symbol) = self.model.resolve_identifier(identifier) else {
+            return;
+        };
+        if !self.eligible(symbol) {
+            return;
+        }
+
+        let candidate = self.context().name(role, NameKind::Default);
+        if let Some(name) = candidate {
+            self.push_candidate(symbol, name);
+        }
+        if role == "player" {
+            self.tracker
+                .track(symbol, KnownInstance::Instance("Player".to_owned()));
+        }
+    }
+
+    fn iterator_role(&self, statement: &crate::nodes::GenericForStatement) -> Option<&'static str> {
+        let expression = statement.iter_expressions().next()?;
+        let call = self.iterator_call(expression)?;
+        let (method, prefix) = support::method_call_parts(call)?;
+        let receiver = self.tracker.infer_prefix(prefix)?;
+        match method.get_name().as_str() {
+            "GetPlayers" if receiver.is_service("Players") => Some("player"),
+            "GetChildren" if receiver.is_service("Players") => Some("player"),
+            "GetTags" if receiver.is_service("CollectionService") => Some("tag"),
+            _ => None,
+        }
+    }
+
+    fn iterator_call<'b>(&self, expression: &'b Expression) -> Option<&'b FunctionCall> {
+        let Expression::Call(call) = support::unwrap_expression(expression) else {
+            return None;
+        };
+        if call.get_method().is_some() {
+            return Some(call);
+        }
+        let Prefix::Identifier(identifier) = call.get_prefix() else {
+            return Some(call);
+        };
+        if matches!(identifier.get_name().as_str(), "pairs" | "ipairs")
+            && self
+                .model
+                .identifier_resolves_to_global(identifier, identifier.get_name())
+        {
+            let inner = first_argument(call)?;
+            return self.iterator_call(inner);
+        }
+        Some(call)
+    }
+
+    fn collect_callbacks(&mut self, matches: Vec<callbacks::CallbackMatch>) {
+        for callback in matches {
+            self.push_candidate(callback.symbol, callback.name);
+            if let Some(instance) = callback.instance {
+                self.tracker.track(callback.symbol, instance);
+            }
+        }
+    }
+}
+
+impl ImmutableProcessor for Collector<'_> {
+    fn process_statement(&mut self, statement: &Statement) {
+        match statement {
+            Statement::LocalAssign(assignment) => self.collect_local(assignment),
+            Statement::GenericFor(statement) => self.collect_generic_for(statement),
+            Statement::Assign(assignment) => {
+                let matches = {
+                    let context = self.context();
+                    callbacks::match_assign(&context, assignment)
+                };
+                self.collect_callbacks(matches);
+            }
+            _ => {}
+        }
+    }
+
+    fn process_function_call(&mut self, call: &FunctionCall) {
+        let matches = {
+            let context = self.context();
+            callbacks::match_call(&context, call)
+        };
+        self.collect_callbacks(matches);
+    }
+}
+
+fn first_argument(call: &FunctionCall) -> Option<&Expression> {
+    match call.get_arguments() {
+        Arguments::Tuple(tuple) => tuple.iter_values().next(),
+        Arguments::String(_) | Arguments::Table(_) => None,
+    }
+}
+
+fn collect(
+    block: &Block,
+    model: &SemanticModel,
+    options: &HeuristicRenameOptions,
+) -> Vec<Candidate> {
+    let aliases = require_naming_aliases(block, model);
+    let mut collector = Collector::new(model, options, aliases);
+    Walk::visit_block(block, &mut collector);
+    collector.candidates
+}
+
+const MAX_SUFFIX: usize = 100;
+
+fn build_plan(
+    block: &Block,
+    model: &SemanticModel,
+    options: &HeuristicRenameOptions,
+    candidates: &[Candidate],
+) -> HashMap<SymbolId, String> {
+    let mut plan = HashMap::new();
+    let mut cache = RenamePlanCache::new(block, model);
+
+    for candidate in candidates {
+        if candidate.new_name == ENVIRONMENT_NAME {
+            continue;
+        }
+        let mut resolved = None;
+        for suffix in 1..=MAX_SUFFIX {
+            let attempt = if suffix == 1 {
+                candidate.new_name.clone()
+            } else {
+                format!("{}{}", candidate.new_name, suffix)
+            };
+            if attempt == ENVIRONMENT_NAME
+                || !is_valid_identifier(&attempt)
+                || attempt == candidate.old_name
+            {
+                break;
+            }
+            if options
+                .reserved_names
+                .iter()
+                .any(|reserved| reserved == &attempt)
+            {
+                if options.conflict_policy == ConflictPolicy::Skip {
+                    break;
+                }
+                continue;
+            }
+            if !conflicts(&mut cache, model, candidate.symbol, &attempt, &plan) {
+                resolved = Some(attempt);
+                break;
+            }
+            if options.conflict_policy == ConflictPolicy::Skip {
+                break;
+            }
+        }
+        if let Some(name) = resolved {
+            plan.insert(candidate.symbol, name);
+        }
+    }
+    plan
+}
+
+fn conflicts(
+    cache: &mut RenamePlanCache<'_>,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    name: &str,
+    plan: &HashMap<SymbolId, String>,
+) -> bool {
+    let mut targets = Vec::new();
+    let mut globals = Vec::new();
+    for candidate in &model.symbols {
+        if candidate.id == symbol {
+            continue;
+        }
+        if candidate.kind == SymbolKind::Global {
+            if candidate.name == name {
+                globals.push(candidate.id);
+            }
+        } else {
+            let effective = plan
+                .get(&candidate.id)
+                .map_or(candidate.name.as_str(), String::as_str);
+            if effective == name {
+                targets.push(candidate.id);
+            }
+        }
+    }
+    cache.conflict_in_plan(symbol, &targets, &globals)
+}
+
+/// Renames covered locals and callback parameters using default options.
+pub fn rename_by_heuristics(
+    block: &mut Block,
+    model: &SemanticModel,
+) -> Result<HeuristicRenameReport, HeuristicRenameError> {
+    rename_by_heuristics_with_options(block, model, &HeuristicRenameOptions::default())
+}
+
+/// Like [`rename_by_heuristics`], with explicit options.
+pub fn rename_by_heuristics_with_options(
+    block: &mut Block,
+    model: &SemanticModel,
+    options: &HeuristicRenameOptions,
+) -> Result<HeuristicRenameReport, HeuristicRenameError> {
+    let candidates = collect(block, model, options);
+    let plan = build_plan(block, model, options, &candidates);
+    if plan.is_empty() {
+        return Ok(HeuristicRenameReport::default());
+    }
+
+    apply_renames(block, model, &plan)?;
+    let renames = candidates
+        .iter()
+        .filter_map(|candidate| {
+            plan.get(&candidate.symbol).map(|new_name| HeuristicRename {
+                symbol: candidate.symbol,
+                old_name: candidate.old_name.clone(),
+                new_name: new_name.clone(),
+            })
+        })
+        .collect();
+    Ok(HeuristicRenameReport { renames })
+}
+
+/// Previews the name a single symbol would receive.
+pub fn preview_symbol_by_heuristics(
+    block: &Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+) -> Result<Option<String>, HeuristicRenameError> {
+    preview_symbol_by_heuristics_with_options(
+        block,
+        model,
+        symbol,
+        &HeuristicRenameOptions::default(),
+    )
+}
+
+/// Like [`preview_symbol_by_heuristics`], with explicit options.
+pub fn preview_symbol_by_heuristics_with_options(
+    block: &Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    options: &HeuristicRenameOptions,
+) -> Result<Option<String>, HeuristicRenameError> {
+    if model.symbols.get(symbol.index()).map(|info| info.id) != Some(symbol) {
+        return Err(HeuristicRenameError::UnknownSymbol);
+    }
+    let candidates = collect(block, model, options);
+    if !candidates
+        .iter()
+        .any(|candidate| candidate.symbol == symbol)
+    {
+        return Ok(None);
+    }
+    let plan = build_plan(block, model, options, &candidates);
+    Ok(plan.get(&symbol).cloned())
+}
+
+/// Renames one symbol when a heuristic covers it.
+pub fn rename_symbol_by_heuristics(
+    block: &mut Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+) -> Result<Option<String>, HeuristicRenameError> {
+    rename_symbol_by_heuristics_with_options(
+        block,
+        model,
+        symbol,
+        &HeuristicRenameOptions::default(),
+    )
+}
+
+/// Like [`rename_symbol_by_heuristics`], with explicit options.
+pub fn rename_symbol_by_heuristics_with_options(
+    block: &mut Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    options: &HeuristicRenameOptions,
+) -> Result<Option<String>, HeuristicRenameError> {
+    let name = preview_symbol_by_heuristics_with_options(block, model, symbol, options)?;
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let mut plan = HashMap::new();
+    plan.insert(symbol, name.clone());
+    apply_renames(block, model, &plan)?;
+    Ok(Some(name))
+}

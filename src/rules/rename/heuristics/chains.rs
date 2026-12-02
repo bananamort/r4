@@ -1,0 +1,47 @@
+//! Rule 10: strict `or` fallback chains where every branch agrees.
+
+use crate::nodes::{BinaryOperator, Expression};
+
+use super::support::unwrap_expression;
+use super::MatchContext;
+
+pub(crate) fn match_expression(
+    context: &MatchContext<'_, '_>,
+    expression: &Expression,
+) -> Option<String> {
+    let Expression::Binary(binary) = unwrap_expression(expression) else {
+        return None;
+    };
+    if binary.operator() != BinaryOperator::Or {
+        return None;
+    }
+
+    let mut branches = Vec::new();
+    flatten(expression, &mut branches);
+    if branches.len() < 2 {
+        return None;
+    }
+
+    let mut agreed = None;
+    for branch in branches {
+        let candidate = context.match_core(branch)?;
+        match &agreed {
+            Some(existing) if existing != &candidate => return None,
+            Some(_) => {}
+            None => agreed = Some(candidate),
+        }
+    }
+    agreed
+}
+
+fn flatten<'a>(expression: &'a Expression, branches: &mut Vec<&'a Expression>) {
+    let expression = unwrap_expression(expression);
+    if let Expression::Binary(binary) = expression {
+        if binary.operator() == BinaryOperator::Or {
+            flatten(binary.left(), branches);
+            flatten(binary.right(), branches);
+            return;
+        }
+    }
+    branches.push(expression);
+}
