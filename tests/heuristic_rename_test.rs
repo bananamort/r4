@@ -1255,31 +1255,37 @@ fn compound_names_collapse_overlapping_boundaries() {
     assert!(!output.contains("mazeGeneratorPlugin_2"), "{output}");
     assert!(!output.contains("mazeGeneratorPluginPlugin"), "{output}");
 
-    let code = r#"
-        local my_player: Part = nil
-        local a = my_player.PlayerScripts
-        return my_player, a
-    "#;
-    let (output, count) = rename(code);
-    assert!(count > 0, "{output}");
-    assert!(
-        output.contains("local myPlayerScripts = my_player.PlayerScripts"),
-        "{output}"
-    );
-
     let options = HeuristicRenameOptions {
         naming_style: NamingStyle::Preserve,
         ..HeuristicRenameOptions::default()
     };
-    let (mut block, model) = analyze(code);
-    rename_by_heuristics_with_options(&mut block, &model, &options)
-        .expect("preserve compound rename must succeed");
-    let output = generate(&block);
-    assert!(
-        output.contains("local my_player_Scripts = my_player.PlayerScripts"),
-        "{output}"
-    );
-    assert!(!output.contains("my_playerScripts"), "{output}");
+    for (property, conventional, preserved) in [
+        ("PlayerScripts", "myPlayerScripts", "my_player_Scripts"),
+        ("WalkSpeed", "myPlayerWalkSpeed", "my_player_WalkSpeed"),
+    ] {
+        let code = format!(
+            "local my_player: Part = nil\nlocal a = my_player.{property}\nreturn my_player, a"
+        );
+        let (output, count) = rename(&code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {conventional} = my_player.{property}")),
+            "`{code}` did not use `{conventional}`:\n{output}"
+        );
+
+        let (mut block, model) = analyze(&code);
+        rename_by_heuristics_with_options(&mut block, &model, &options)
+            .expect("preserve compound rename must succeed");
+        let output = generate(&block);
+        assert!(
+            output.contains(&format!("local {preserved} = my_player.{property}")),
+            "`{code}` did not use `{preserved}`:\n{output}"
+        );
+        assert!(
+            !output.contains(conventional),
+            "`{code}` leaked the conventional name `{conventional}`:\n{output}"
+        );
+    }
 }
 
 #[test]

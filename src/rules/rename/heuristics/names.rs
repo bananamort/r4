@@ -253,9 +253,10 @@ pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
 /// `SelectableButton` becomes `selectableButton`, not
 /// `selectableSelectableButton`. When the property is entirely consumed by the
 /// overlap, the read adds no new suffix and is rejected instead of duplicating
-/// the receiver. Separated inputs keep their separator in the preserved
-/// spelling; space/hyphen compounds fall back to underscores because their
-/// concatenation is not an identifier.
+/// the receiver. A separated receiver uses `_` before the suffix, but the
+/// suffix keeps the property's own style: camelCase stays camelCase and a
+/// separated property keeps underscores. Space/hyphen receivers are normalized
+/// to underscores in their stem.
 pub(crate) fn format_compound(
     receiver: &str,
     property: &str,
@@ -269,11 +270,18 @@ pub(crate) fn format_compound(
     }
     let separated = receiver.separated || property.separated;
     let boundary_tokens = &property.tokens[overlap..];
-    let original = if separated {
-        format!("{}_{}", receiver.original, boundary_tokens.join("_"))
+    let receiver_stem = if is_valid_identifier(&receiver.original) {
+        receiver.original.clone()
     } else {
-        format!("{}{}", receiver.original, boundary_tokens.concat())
+        receiver.tokens.join("_")
     };
+    let boundary_suffix = if property.separated {
+        boundary_tokens.join("_")
+    } else {
+        boundary_tokens.concat()
+    };
+    let separator = if separated { "_" } else { "" };
+    let original = format!("{receiver_stem}{separator}{boundary_suffix}");
     let mut tokens = receiver.tokens;
     tokens.extend(property.tokens.into_iter().skip(overlap));
     let candidate = CandidateName {
@@ -473,6 +481,18 @@ mod test {
         assert_eq!(
             format_compound("my_player", "PlayerScripts", NamingStyle::Conventional).as_deref(),
             Some("myPlayerScripts")
+        );
+        assert_eq!(
+            format_compound("my_player", "WalkSpeed", NamingStyle::Preserve).as_deref(),
+            Some("my_player_WalkSpeed")
+        );
+        assert_eq!(
+            format_compound("my_player", "WalkSpeed", NamingStyle::Conventional).as_deref(),
+            Some("myPlayerWalkSpeed")
+        );
+        assert_eq!(
+            format_compound("A-B", "WalkSpeed", NamingStyle::Preserve).as_deref(),
+            Some("A_B_WalkSpeed")
         );
         assert_eq!(
             format_compound("A-B", "B-C", NamingStyle::Preserve).as_deref(),
