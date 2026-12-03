@@ -632,6 +632,27 @@ fn naming_styles_and_module_styles_are_configurable() {
 }
 
 #[test]
+fn preserve_keeps_mixed_separator_module_names() {
+    for (code, expected) in [
+        (
+            "local a = require(\"./Inventory_v2\")",
+            "local Inventory_v2 = require",
+        ),
+        (
+            "local a = require(\"./myModule_helper\")",
+            "local myModule_helper = require",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
 fn custom_rules_take_precedence_and_still_format_safely() {
     let options = HeuristicRenameOptions {
         custom_rules: vec![
@@ -1234,15 +1255,22 @@ fn compound_names_collapse_overlapping_boundaries() {
     assert!(!output.contains("mazeGeneratorPlugin_2"), "{output}");
     assert!(!output.contains("mazeGeneratorPluginPlugin"), "{output}");
 
-    let options = HeuristicRenameOptions {
-        naming_style: NamingStyle::Preserve,
-        ..HeuristicRenameOptions::default()
-    };
     let code = r#"
         local my_player: Part = nil
         local a = my_player.PlayerScripts
         return my_player, a
     "#;
+    let (output, count) = rename(code);
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local myPlayerScripts = my_player.PlayerScripts"),
+        "{output}"
+    );
+
+    let options = HeuristicRenameOptions {
+        naming_style: NamingStyle::Preserve,
+        ..HeuristicRenameOptions::default()
+    };
     let (mut block, model) = analyze(code);
     rename_by_heuristics_with_options(&mut block, &model, &options)
         .expect("preserve compound rename must succeed");
