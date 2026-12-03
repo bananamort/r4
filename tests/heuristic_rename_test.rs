@@ -881,6 +881,31 @@ fn symbol_targeted_options_and_errors_are_stable() {
 }
 
 #[test]
+fn contextual_binding_keywords_are_rejected_not_suffixed() {
+    for keyword in ["read", "write", "typeof"] {
+        let code = format!("local x = require(\"./{keyword}\")\nreturn x");
+        let (mut block, model) = analyze(&code);
+
+        let report = rename_by_heuristics(&mut block, &model)
+            .unwrap_or_else(|error| panic!("`{keyword}` must fail closed cleanly: {error}"));
+        assert!(
+            report.is_empty(),
+            "`{keyword}` must not be used as a binding target: {report:?}"
+        );
+
+        let output = generate(&block);
+        assert!(
+            output.contains("local x = require"),
+            "unexpected output for `{keyword}`: {output}"
+        );
+        assert!(
+            !output.contains(&format!("{keyword}_2")),
+            "the keyword must be rejected, not suffixed: {output}"
+        );
+    }
+}
+
+#[test]
 fn names_that_already_match_are_no_ops() {
     let (mut block, model) = analyze("local Players = game:GetService(\"Players\")");
     let report = rename_by_heuristics(&mut block, &model).expect("no-op must succeed");

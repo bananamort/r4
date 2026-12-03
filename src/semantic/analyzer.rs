@@ -751,6 +751,7 @@ pub fn is_builtin_type_name(name: &str) -> bool {
             | "number"
             | "self"
             | "string"
+            | "table"
             | "thread"
             | "unknown"
             | "vector"

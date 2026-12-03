@@ -6,6 +6,14 @@ const KEYWORDS: &[&str] = &[
     "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
 ];
 
+/// Luau contextual keywords that cannot name a binding.
+///
+/// They are lexically valid identifiers and remain valid table keys, but a
+/// binding with one of these names can become a keyword when the same spelling
+/// appears at the start of a qualified type (`read.Foo`, `write.Foo`,
+/// `typeof.Foo`).
+pub(crate) const BINDING_KEYWORDS: &[&str] = &["read", "write", "typeof"];
+
 /// Returns whether `identifier` can be written as a Lua name.
 ///
 /// This accepts ASCII identifiers that do not begin with a digit and rejects
@@ -20,6 +28,16 @@ pub(crate) fn is_valid_identifier(identifier: &str) -> bool {
         && !KEYWORDS.contains(&identifier)
 }
 
+/// Returns whether `identifier` can be used for a newly introduced binding.
+///
+/// In addition to the lexical rules, this rejects the contextual keywords in
+/// [`BINDING_KEYWORDS`]. [`is_valid_identifier`] deliberately stays permissive
+/// for table fields and conversion, where those spellings never create a
+/// binding.
+pub(crate) fn is_valid_binding_identifier(identifier: &str) -> bool {
+    is_valid_identifier(identifier) && !BINDING_KEYWORDS.contains(&identifier)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -32,6 +50,20 @@ mod test {
         assert!(is_valid_identifier("VAR"));
         assert!(is_valid_identifier("_VAR"));
         assert!(is_valid_identifier("_0"));
+        assert!(is_valid_identifier("read"));
+        assert!(is_valid_identifier("write"));
+        assert!(is_valid_identifier("typeof"));
+    }
+
+    #[test]
+    fn is_valid_binding_identifier_rejects_contextual_keywords() {
+        assert!(is_valid_binding_identifier("reader"));
+        assert!(is_valid_binding_identifier("writable"));
+        assert!(is_valid_binding_identifier("typeofValue"));
+        assert!(!is_valid_binding_identifier("read"));
+        assert!(!is_valid_binding_identifier("write"));
+        assert!(!is_valid_binding_identifier("typeof"));
+        assert!(!is_valid_binding_identifier("goto"));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! unusable strings; the full quality scorer is a later step. Every accepted
 //! candidate is tokenized here so all matchers format names consistently.
 
-use crate::nodes::is_valid_identifier;
+use crate::nodes::{is_valid_binding_identifier, is_valid_identifier};
 
 /// How a generated identifier is spelled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -239,7 +239,7 @@ fn format_candidate(candidate: &CandidateName, style: NamingStyle) -> Option<Str
         NamingStyle::PascalCase => pascal_case(&candidate.tokens),
         NamingStyle::SnakeCase => snake_case(&candidate.tokens),
     };
-    is_valid_identifier(&name).then_some(name)
+    is_valid_binding_identifier(&name).then_some(name)
 }
 
 /// Formats one source string with `style`.
@@ -385,6 +385,13 @@ mod test {
             format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),
             Some("cameraCFrame")
         );
+        for keyword in ["read", "write", "typeof"] {
+            assert_eq!(
+                format_text(keyword, NamingStyle::Preserve),
+                None,
+                "`{keyword}` cannot name a binding"
+            );
+        }
     }
 
     #[test]

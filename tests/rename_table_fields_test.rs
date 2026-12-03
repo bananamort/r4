@@ -198,6 +198,22 @@ fn invalid_static_string_keys_are_reserved_while_valid_fields_rename() {
 }
 
 #[test]
+fn contextual_keywords_remain_valid_table_fields() {
+    for field in ["read", "write", "typeof"] {
+        let (mut block, model) = analyze("local t = { health = 1 }\nreturn t.health");
+        let table = local_table(&model, "t");
+
+        rename_table_field(&mut block, &model, table, "health", field)
+            .unwrap_or_else(|error| panic!("`{field}` must remain a valid table field: {error}"));
+        let output = assert_reanalyzes(&block);
+        assert!(
+            output.contains(&format!("return t.{field}")),
+            "unexpected output for `{field}`: {output}"
+        );
+    }
+}
+
+#[test]
 fn numeric_keys_are_disjoint_and_do_not_block_field_renaming() {
     let code = r#"
         local child = {}
