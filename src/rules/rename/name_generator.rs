@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::nodes::{is_valid_binding_identifier, is_valid_identifier, BINDING_KEYWORDS};
+use crate::nodes::is_valid_binding_identifier;
 use crate::semantic::{MultiModuleModel, SemanticModel};
 use crate::utils::Permutator;
 
@@ -22,7 +22,7 @@ pub struct NameGeneratorError {
 }
 
 impl NameGeneratorError {
-    /// Returns the prefix that cannot form an identifier.
+    /// Returns the prefix that cannot form a binding identifier.
     #[inline]
     pub fn prefix(&self) -> &str {
         &self.prefix
@@ -56,14 +56,17 @@ impl std::error::Error for NameGeneratorError {}
 /// * for [`NameGenerator::for_whole_program`], every canonical global,
 ///   module-local symbol, type alias and goto label in the module graph;
 /// * the Lua 5.2+ lexical environment name `_ENV`;
-/// * the Luau contextual binding keywords `read`, `write` and `typeof`;
+/// * every invalid binding name, including Lua keywords and the Luau
+///   contextual keywords in `BINDING_KEYWORDS`;
 /// * every identifier it has already generated.
 ///
-/// Consequently a generated name cannot capture or be captured by any binding
-/// that exists in the analyzed tree. Host globals that the tree does not
-/// reference are deliberately not reserved: only globals actually used by the
-/// program are present in the model or whole-program index. Passes that insert
-/// new global references must arrange their own conflict proof.
+/// [`NameGenerator::is_reserved`] reports both explicit reservations and names
+/// that can never be generated because they cannot form a binding. Consequently
+/// a generated name cannot capture or be captured by any binding that exists in
+/// the analyzed tree. Host globals that the tree does not reference are
+/// deliberately not reserved: only globals actually used by the program are
+/// present in the model or whole-program index. Passes that insert new global
+/// references must arrange their own conflict proof.
 #[derive(Debug)]
 pub struct NameGenerator {
     reserved: HashSet<String>,
@@ -115,7 +118,6 @@ impl NameGenerator {
 
     fn with_environment(mut reserved: HashSet<String>) -> Self {
         reserved.insert(ENVIRONMENT_NAME.to_owned());
-        reserved.extend(BINDING_KEYWORDS.iter().map(|name| (*name).to_owned()));
 
         Self {
             reserved,
@@ -123,9 +125,14 @@ impl NameGenerator {
         }
     }
 
-    /// Returns whether a name is already reserved.
+    /// Returns whether this generator can ever produce `name`.
+    ///
+    /// A name is unavailable when it is already reserved or when it is not a
+    /// valid binding identifier (a Lua keyword, a contextual binding keyword,
+    /// an empty string, ...). `_ENV` is unavailable because it is explicitly
+    /// reserved.
     pub fn is_reserved(&self, name: &str) -> bool {
-        self.reserved.contains(name)
+        !is_valid_binding_identifier(name) || self.reserved.contains(name)
     }
 
     /// Reserves an additional name so it can never be generated.
@@ -143,7 +150,7 @@ impl NameGenerator {
                 .permutator
                 .next()
                 .expect("the identifier permutator always yields names");
-            if is_valid_binding_identifier(&candidate) && !self.reserved.contains(&candidate) {
+            if !self.is_reserved(&candidate) {
                 self.reserved.insert(candidate.clone());
                 return candidate;
             }
@@ -167,11 +174,11 @@ impl NameGenerator {
     ) -> Result<String, NameGeneratorError> {
         let prefix = prefix.into();
 
-        if !is_valid_identifier(&format!("{prefix}0")) || !is_valid_binding_identifier(&prefix) {
+        if !is_valid_binding_identifier(&prefix) {
             return Err(NameGeneratorError { prefix });
         }
 
-        if !self.reserved.contains(&prefix) {
+        if !self.is_reserved(&prefix) {
             self.reserved.insert(prefix.clone());
             return Ok(prefix);
         }
@@ -179,7 +186,7 @@ impl NameGenerator {
         let mut counter = 1_u32;
         loop {
             let candidate = format!("{prefix}{counter}");
-            if is_valid_binding_identifier(&candidate) && !self.reserved.contains(&candidate) {
+            if !self.is_reserved(&candidate) {
                 self.reserved.insert(candidate.clone());
                 return Ok(candidate);
             }
