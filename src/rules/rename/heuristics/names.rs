@@ -222,7 +222,7 @@ fn snake_case(tokens: &[String]) -> String {
 }
 
 fn preserve(candidate: &CandidateName) -> String {
-    if is_valid_identifier(&candidate.original) {
+    if !candidate.separated && is_valid_identifier(&candidate.original) {
         return candidate.original.clone();
     }
     if candidate.separated {
@@ -251,8 +251,9 @@ pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
 ///
 /// Overlapping case-insensitive boundary tokens collapse so `selectable` +
 /// `SelectableButton` becomes `selectableButton`, not
-/// `selectableSelectableButton`. When the property only repeats the receiver's
-/// suffix, the receiver stem is returned unchanged.
+/// `selectableSelectableButton`. When the property is entirely consumed by the
+/// overlap, the read adds no new suffix and is rejected instead of duplicating
+/// the receiver.
 pub(crate) fn format_compound(
     receiver: &str,
     property: &str,
@@ -261,6 +262,9 @@ pub(crate) fn format_compound(
     let receiver = inspect(receiver)?;
     let property = inspect(property)?;
     let overlap = boundary_overlap(&receiver.tokens, &property.tokens);
+    if overlap == property.tokens.len() {
+        return None;
+    }
     let boundary_suffix = property.tokens[overlap..].concat();
     let mut tokens = receiver.tokens;
     tokens.extend(property.tokens.into_iter().skip(overlap));
@@ -438,12 +442,21 @@ mod test {
             Some("localPlayerGuiScreen")
         );
         assert_eq!(
-            format_compound("mazeGeneratorPlugin", "Plugin", NamingStyle::Conventional).as_deref(),
-            Some("mazeGeneratorPlugin")
+            format_compound("mazeGeneratorPlugin", "Plugin", NamingStyle::Conventional),
+            None,
+            "a property fully consumed by the overlap adds no new suffix"
         );
         assert_eq!(
             format_compound("selectable", "SelectableButton", NamingStyle::Preserve).as_deref(),
             Some("selectableButton")
+        );
+        assert_eq!(
+            format_compound("my_player", "PlayerScripts", NamingStyle::Preserve).as_deref(),
+            Some("my_player_Scripts")
+        );
+        assert_eq!(
+            format_compound("my_player", "PlayerScripts", NamingStyle::Conventional).as_deref(),
+            Some("myPlayerScripts")
         );
         assert_eq!(
             format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),

@@ -29,7 +29,6 @@ enum ReceiverRule {
     AnyInstance,
     Service(&'static str),
     Class(&'static str),
-    Classes(&'static [&'static str]),
 }
 
 impl ReceiverRule {
@@ -44,10 +43,6 @@ impl ReceiverRule {
             Self::AnyInstance => instance.is_any_instance(),
             Self::Service(service) => instance.is_service(service),
             Self::Class(class) => class_matches(instance.class(), class),
-            Self::Classes(classes) => classes
-                .iter()
-                .copied()
-                .any(|class| class_matches(instance.class(), class)),
         }
     }
 }
@@ -216,7 +211,7 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         event: "TouchEnded",
         arity: Arity::Exact(1),
-        receiver: ReceiverRule::Class("BasePart"),
+        receiver: ReceiverRule::AnyInstance,
         names: &["hit"],
     },
     EventSpec {
@@ -360,13 +355,13 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         event: "OnServerEvent",
         arity: Arity::AtLeast(1),
-        receiver: ReceiverRule::Classes(&["RemoteEvent", "UnreliableRemoteEvent"]),
+        receiver: ReceiverRule::AnyInstance,
         names: &["player"],
     },
     EventSpec {
         event: "OnServerInvoke",
         arity: Arity::AtLeast(1),
-        receiver: ReceiverRule::Class("RemoteFunction"),
+        receiver: ReceiverRule::AnyInstance,
         names: &["player"],
     },
     EventSpec {

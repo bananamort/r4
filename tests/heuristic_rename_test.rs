@@ -1095,11 +1095,15 @@ fn qualified_type_namespaces_do_not_imply_roblox_classes() {
 }
 
 #[test]
-fn callback_receivers_require_tracked_roblox_classes() {
+fn callback_receivers_require_tracked_instances() {
     for (code, expected) in [
         (
             "local command: TextChatCommand = nil\ncommand.Triggered:Connect(function(a, b) print(a, b) end)",
             "function(textSource, message)",
+        ),
+        (
+            "local prompt: ProximityPrompt = nil\nprompt.Triggered:Connect(function(a) print(a) end)",
+            "function(player)",
         ),
         (
             "local part: Part = nil\npart.TouchEnded:Connect(function(a) print(a) end)",
@@ -1107,6 +1111,10 @@ fn callback_receivers_require_tracked_roblox_classes() {
         ),
         (
             "local model: Model = nil\nlocal part = model:WaitForChild(\"Part\")\npart.TouchEnded:Connect(function(a) print(a) end)",
+            "function(hit)",
+        ),
+        (
+            "local model: Model = nil\nlocal hitbox = model:WaitForChild(\"Hitbox\")\nhitbox.TouchEnded:Connect(function(a) print(a) end)",
             "function(hit)",
         ),
         (
@@ -1118,12 +1126,20 @@ fn callback_receivers_require_tracked_roblox_classes() {
             "function(player)",
         ),
         (
+            "local parent: Instance = nil\nlocal buyItem = parent:WaitForChild(\"BuyItem\")\nbuyItem.OnServerEvent:Connect(function(a) print(a) end)",
+            "function(player)",
+        ),
+        (
             "local remote: UnreliableRemoteEvent = nil\nremote.OnServerEvent:Connect(function(a) print(a) end)",
             "function(player)",
         ),
         (
             "local remoteFunction: RemoteFunction = nil\nremoteFunction.OnServerInvoke = function(a, item) return a, item end",
             "function(player, item)",
+        ),
+        (
+            "local parent: Instance = nil\nlocal buyItem = parent:WaitForChild(\"BuyItem\")\nbuyItem.OnServerInvoke = function(a) return a end",
+            "function(player)",
         ),
     ] {
         let (output, count) = rename(code);
@@ -1138,8 +1154,9 @@ fn callback_receivers_require_tracked_roblox_classes() {
         "local command = nil\ncommand.Triggered:Connect(function(a, b) print(a, b) end)",
         "local part = nil\npart.TouchEnded:Connect(function(a) print(a) end)",
         "local remote = nil\nremote.OnServerEvent:Connect(function(a) print(a) end)",
+        "local bus = {}\nbus.OnServerEvent:Connect(function(a) print(a) end)",
         "local bus = {}\nbus.OnServerInvoke = function(a) return a end",
-        "local remote: RemoteEvent = nil\nremote.OnServerInvoke = function(a) return a end",
+        "local parent = {}\nlocal hitbox = parent:WaitForChild(\"Hitbox\")\nhitbox.TouchEnded:Connect(function(a) print(a) end)",
     ] {
         let (output, count) = rename(code);
         assert_eq!(
@@ -1206,12 +1223,35 @@ fn compound_names_collapse_overlapping_boundaries() {
         return mazeGeneratorPlugin, a
     "#;
     let (output, count) = rename(code);
-    assert!(count > 0, "{output}");
+    assert_eq!(
+        count, 0,
+        "a property fully consumed by the overlap adds no new name:\n{output}"
+    );
     assert!(
-        output.contains("local mazeGeneratorPlugin_2 = mazeGeneratorPlugin.Plugin"),
+        output.contains("local a = mazeGeneratorPlugin.Plugin"),
         "{output}"
     );
+    assert!(!output.contains("mazeGeneratorPlugin_2"), "{output}");
     assert!(!output.contains("mazeGeneratorPluginPlugin"), "{output}");
+
+    let options = HeuristicRenameOptions {
+        naming_style: NamingStyle::Preserve,
+        ..HeuristicRenameOptions::default()
+    };
+    let code = r#"
+        local my_player: Part = nil
+        local a = my_player.PlayerScripts
+        return my_player, a
+    "#;
+    let (mut block, model) = analyze(code);
+    rename_by_heuristics_with_options(&mut block, &model, &options)
+        .expect("preserve compound rename must succeed");
+    let output = generate(&block);
+    assert!(
+        output.contains("local my_player_Scripts = my_player.PlayerScripts"),
+        "{output}"
+    );
+    assert!(!output.contains("my_playerScripts"), "{output}");
 }
 
 #[test]
