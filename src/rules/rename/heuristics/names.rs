@@ -222,7 +222,7 @@ fn snake_case(tokens: &[String]) -> String {
 }
 
 fn preserve(candidate: &CandidateName) -> String {
-    if !candidate.separated && is_valid_identifier(&candidate.original) {
+    if is_valid_identifier(&candidate.original) {
         return candidate.original.clone();
     }
     if candidate.separated {
@@ -253,7 +253,9 @@ pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
 /// `SelectableButton` becomes `selectableButton`, not
 /// `selectableSelectableButton`. When the property is entirely consumed by the
 /// overlap, the read adds no new suffix and is rejected instead of duplicating
-/// the receiver.
+/// the receiver. Separated inputs keep their separator in the preserved
+/// spelling; space/hyphen compounds fall back to underscores because their
+/// concatenation is not an identifier.
 pub(crate) fn format_compound(
     receiver: &str,
     property: &str,
@@ -265,13 +267,19 @@ pub(crate) fn format_compound(
     if overlap == property.tokens.len() {
         return None;
     }
-    let boundary_suffix = property.tokens[overlap..].concat();
+    let separated = receiver.separated || property.separated;
+    let boundary_tokens = &property.tokens[overlap..];
+    let original = if separated {
+        format!("{}_{}", receiver.original, boundary_tokens.join("_"))
+    } else {
+        format!("{}{}", receiver.original, boundary_tokens.concat())
+    };
     let mut tokens = receiver.tokens;
     tokens.extend(property.tokens.into_iter().skip(overlap));
     let candidate = CandidateName {
         tokens,
-        original: format!("{}{}", receiver.original, boundary_suffix),
-        separated: receiver.separated || property.separated,
+        original,
+        separated,
     };
     format_candidate(&candidate, style)
 }
@@ -406,6 +414,14 @@ mod test {
             Some("math_helpers")
         );
         assert_eq!(
+            format_text("myModule_helper", NamingStyle::Preserve).as_deref(),
+            Some("myModule_helper")
+        );
+        assert_eq!(
+            format_text("Inventory_v2", NamingStyle::Preserve).as_deref(),
+            Some("Inventory_v2")
+        );
+        assert_eq!(
             format_text("math_helpers", NamingStyle::PascalCase).as_deref(),
             Some("MathHelpers")
         );
@@ -457,6 +473,14 @@ mod test {
         assert_eq!(
             format_compound("my_player", "PlayerScripts", NamingStyle::Conventional).as_deref(),
             Some("myPlayerScripts")
+        );
+        assert_eq!(
+            format_compound("A-B", "B-C", NamingStyle::Preserve).as_deref(),
+            Some("A_B_C")
+        );
+        assert_eq!(
+            format_compound("A B", "B C", NamingStyle::Preserve).as_deref(),
+            Some("A_B_C")
         );
         assert_eq!(
             format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),
