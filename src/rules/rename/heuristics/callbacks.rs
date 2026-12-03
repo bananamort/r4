@@ -26,30 +26,28 @@ impl Arity {
 
 #[derive(Clone, Copy)]
 enum ReceiverRule {
-    Any,
     AnyInstance,
     Service(&'static str),
     Class(&'static str),
+    Classes(&'static [&'static str]),
 }
 
 impl ReceiverRule {
     fn matches(self, context: &MatchContext<'_, '_>, base: Option<&Prefix>) -> bool {
+        let Some(base) = base else {
+            return false;
+        };
+        let Some(instance) = context.tracker.infer_prefix(base) else {
+            return false;
+        };
         match self {
-            Self::Any => true,
-            Self::AnyInstance | Self::Service(_) | Self::Class(_) => {
-                let Some(base) = base else {
-                    return false;
-                };
-                let Some(instance) = context.tracker.infer_prefix(base) else {
-                    return false;
-                };
-                match self {
-                    Self::AnyInstance => instance.is_any_instance(),
-                    Self::Service(service) => instance.is_service(service),
-                    Self::Class(class) => class_matches(instance.class(), class),
-                    Self::Any => true,
-                }
-            }
+            Self::AnyInstance => instance.is_any_instance(),
+            Self::Service(service) => instance.is_service(service),
+            Self::Class(class) => class_matches(instance.class(), class),
+            Self::Classes(classes) => classes
+                .iter()
+                .copied()
+                .any(|class| class_matches(instance.class(), class)),
         }
     }
 }
@@ -218,7 +216,7 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         event: "TouchEnded",
         arity: Arity::Exact(1),
-        receiver: ReceiverRule::AnyInstance,
+        receiver: ReceiverRule::Class("BasePart"),
         names: &["hit"],
     },
     EventSpec {
@@ -284,7 +282,7 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         event: "Triggered",
         arity: Arity::Exact(2),
-        receiver: ReceiverRule::Any,
+        receiver: ReceiverRule::Class("TextChatCommand"),
         names: &["textSource", "message"],
     },
     EventSpec {
@@ -362,13 +360,13 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         event: "OnServerEvent",
         arity: Arity::AtLeast(1),
-        receiver: ReceiverRule::Any,
+        receiver: ReceiverRule::Classes(&["RemoteEvent", "UnreliableRemoteEvent"]),
         names: &["player"],
     },
     EventSpec {
         event: "OnServerInvoke",
         arity: Arity::AtLeast(1),
-        receiver: ReceiverRule::Any,
+        receiver: ReceiverRule::Class("RemoteFunction"),
         names: &["player"],
     },
     EventSpec {

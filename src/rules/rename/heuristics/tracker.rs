@@ -56,6 +56,11 @@ impl KnownInstance {
     pub(crate) fn is_any_instance(&self) -> bool {
         matches!(self, Self::Instance(_) | Self::Service(_))
     }
+
+    /// Returns whether this value owns a `CurrentCamera` property.
+    pub(crate) fn is_camera_owner(&self) -> bool {
+        self.is_class("Workspace") || self.is_class("ViewportFrame")
+    }
 }
 
 /// Per-symbol instance tracker populated in source order.
@@ -138,7 +143,6 @@ impl<'a> Tracker<'a> {
     pub(crate) fn infer_type(&self, r#type: &Type) -> Option<KnownInstance> {
         match r#type {
             Type::Name(name) => known_class(name.get_type_name().get_name()),
-            Type::Field(field) => known_class(field.get_type_name().get_type_name().get_name()),
             Type::Optional(optional) => self.infer_type(optional.get_inner_type()),
             Type::Parenthese(parenthese) => self.infer_type(parenthese.get_inner_type()),
             Type::Union(union) => unify(
@@ -169,7 +173,7 @@ impl<'a> Tracker<'a> {
             "Humanoid" if receiver.is_class("Model") => {
                 Some(KnownInstance::Instance("Humanoid".to_owned()))
             }
-            "CurrentCamera" if receiver.is_any_instance() => {
+            "CurrentCamera" if receiver.is_camera_owner() => {
                 Some(KnownInstance::Instance("Camera".to_owned()))
             }
             "Parent" if receiver.is_any_instance() => {

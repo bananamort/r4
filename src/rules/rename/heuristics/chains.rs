@@ -3,12 +3,12 @@
 use crate::nodes::{BinaryOperator, Expression};
 
 use super::support::unwrap_expression;
-use super::MatchContext;
+use super::{CandidateMatch, MatchContext};
 
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
     expression: &Expression,
-) -> Option<String> {
+) -> Option<CandidateMatch> {
     let Expression::Binary(binary) = unwrap_expression(expression) else {
         return None;
     };
@@ -24,7 +24,7 @@ pub(crate) fn match_expression(
 
     let mut agreed = None;
     for branch in branches {
-        let candidate = context.match_core(branch)?;
+        let candidate = context.match_core_candidate(branch)?;
         match &agreed {
             Some(existing) if existing != &candidate => return None,
             Some(_) => {}
