@@ -23,7 +23,7 @@ use std::fmt;
 
 use crate::modules::{require_naming_aliases, RequireNamingAliases};
 use crate::nodes::{
-    is_valid_identifier, Arguments, Block, Expression, FunctionCall, Prefix, Statement,
+    is_valid_binding_identifier, Arguments, Block, Expression, FunctionCall, Prefix, Statement,
     VariableAssignment,
 };
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
@@ -610,7 +610,7 @@ fn resolve_candidate_name(
             format!("{}_{}", preferred_name, suffix)
         };
         if attempt == ENVIRONMENT_NAME
-            || !is_valid_identifier(&attempt)
+            || !is_valid_binding_identifier(&attempt)
             || attempt == candidate.old_name
         {
             break;

@@ -24,9 +24,15 @@ fn converts_maps_with_identifier_and_index_keys() {
     let mut map = BTreeMap::new();
     map.insert("valid_name", 1);
     map.insert("not valid", 2);
+    map.insert("read", 3);
+    map.insert("write", 4);
+    map.insert("typeof", 5);
     let code = convert_data(map).unwrap();
     assert!(code.contains("valid_name=1"), "{code}");
     assert!(code.contains("['not valid']=2"), "{code}");
+    assert!(code.contains("read=3"), "{code}");
+    assert!(code.contains("write=4"), "{code}");
+    assert!(code.contains("typeof=5"), "{code}");
 }
 
 #[test]

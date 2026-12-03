@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::nodes::{
-    is_valid_identifier, Block, Expression, FunctionAssignment, FunctionExpression,
+    is_valid_binding_identifier, Block, Expression, FunctionAssignment, FunctionExpression,
     FunctionStatement, GenericForStatement, Identifier, NumericForStatement, Prefix, Statement,
     Type, TypeField, TypeFunctionStatement, TypedIdentifier, Variable, VariableAssignment,
 };
@@ -73,7 +73,8 @@ pub struct RenameOptions {
 /// method introduces, or an implicit global — has no declaration to rewrite, so
 /// renaming only its occurrences would break the program. Generated identifiers
 /// use the shortest names that preserve every binding and avoid `_ENV`,
-/// [`RenameOptions::reserved_names`], and Lua keywords. They may intentionally
+/// [`RenameOptions::reserved_names`], Lua keywords, and Luau contextual binding
+/// keywords. They may intentionally
 /// shadow built-in globals when no live global access is captured, and may be
 /// reused across disjoint scopes and non-overlapping lifetimes.
 ///
@@ -118,7 +119,7 @@ pub fn rename_variables_with_options(
             let candidate = permutator
                 .next()
                 .expect("the identifier permutator always yields names");
-            if !is_valid_identifier(&candidate)
+            if !is_valid_binding_identifier(&candidate)
                 || candidate == ENVIRONMENT_NAME
                 || reserved.contains(candidate.as_str())
             {
@@ -256,6 +257,7 @@ pub(super) fn validate_identifiers(
                     self.check_parameters(function.iter_parameters());
                 }
                 Statement::Function(function) => {
+                    self.check(function.get_name().get_name());
                     self.check_parameters(function.iter_parameters());
                 }
                 Statement::NumericFor(statement) => {
@@ -362,7 +364,7 @@ impl NodeProcessor for Renamer<'_> {
 /// An error produced while renaming one symbol to a chosen name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenameSymbolError {
-    /// The requested name is not a valid Lua identifier.
+    /// The requested name is not a valid Lua binding identifier.
     UnsupportedIdentifier {
         /// The requested name.
         name: String,
@@ -426,7 +428,8 @@ impl std::error::Error for RenameSymbolError {}
 /// reference bound to it.
 ///
 /// The rename is rejected before any mutation when `new_name` is not a valid
-/// identifier, is `_ENV`, or is supplied in [`RenameOptions::reserved_names`];
+/// binding identifier, is `_ENV`, or is supplied in
+/// [`RenameOptions::reserved_names`];
 /// when the symbol is not part of the model; when the tree does not match the
 /// model; or when the rename would change which binding an occurrence resolves
 /// to. Built-in Lua and Roblox globals are shadowable when the scope and
@@ -457,7 +460,7 @@ pub fn rename_symbol_with_options(
     new_name: &str,
     options: &RenameOptions,
 ) -> Result<(), RenameSymbolError> {
-    if !is_valid_identifier(new_name) {
+    if !is_valid_binding_identifier(new_name) {
         return Err(RenameSymbolError::UnsupportedIdentifier {
             name: new_name.to_owned(),
         });

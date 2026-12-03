@@ -5,12 +5,12 @@
 //! type-field namespaces, CFG-refined same-scope renames and captured closures.
 
 use r4::generator::{LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
-use r4::nodes::Block;
+use r4::nodes::{Block, Identifier, Statement};
 use r4::rules::canonicalize::{remove_assertions, remove_dead_stores, remove_unused_variables};
 use r4::rules::desugar::remove_floor_division;
 use r4::rules::rename::variables::{
     rename_symbol, rename_symbol_with_options, rename_variables, rename_variables_with_options,
-    RenameOptions, RenameSymbolError,
+    RenameError, RenameOptions, RenameSymbolError,
 };
 use r4::rules::{NameGenerator, Session};
 use r4::semantic::{EscapeAnalysis, SemanticAnalyzer, SemanticModel, SymbolId, SymbolKind};
@@ -395,6 +395,69 @@ fn name_generator_reserves_the_environment_name() {
         generator.is_reserved(&generated),
         "generated names are reserved"
     );
+}
+
+#[test]
+fn name_generator_rejects_contextual_binding_keywords() {
+    let (_, model) = analyze("return 1");
+    let mut generator = NameGenerator::new(&model);
+
+    for keyword in ["read", "write", "typeof"] {
+        assert!(
+            generator.is_reserved(keyword),
+            "`{keyword}` must never be generated as a binding"
+        );
+        let error = generator
+            .generate_with_prefix(keyword)
+            .expect_err("a contextual keyword cannot form a binding prefix");
+        assert_eq!(error.code(), "name-generator/invalid-prefix");
+        assert_eq!(error.prefix(), keyword);
+    }
+}
+
+#[test]
+fn contextual_keywords_are_rejected_as_binding_targets() {
+    for keyword in ["read", "write", "typeof"] {
+        let (mut block, model) = analyze("local value = 1\nreturn value");
+        let value = local_symbol(&model, "value");
+        let original = block.clone();
+
+        let error = rename_symbol(&mut block, &model, value, keyword)
+            .expect_err("a contextual keyword cannot name a binding");
+        assert_eq!(
+            error,
+            RenameSymbolError::UnsupportedIdentifier {
+                name: keyword.to_owned()
+            }
+        );
+        assert_eq!(block, original, "a rejected rename must not mutate the AST");
+    }
+}
+
+#[test]
+fn stale_function_name_bases_are_rejected_before_mutation() {
+    let (mut block, model) = analyze("local t = {}\nfunction t.compute() return 1 end\nreturn t");
+    let function = block
+        .iter_mut_statements()
+        .find_map(|statement| match statement {
+            Statement::Function(function) => Some(function),
+            _ => None,
+        })
+        .expect("the function statement must exist");
+    function
+        .mutate_function_name()
+        .set_name(Identifier::new("missing"));
+    let original = block.clone();
+
+    let error = rename_variables(&mut block, &model)
+        .expect_err("the unbound function-name base must be rejected");
+    assert_eq!(
+        error,
+        RenameError::UnresolvedIdentifier {
+            name: "missing".to_owned()
+        }
+    );
+    assert_eq!(block, original, "validation must fail before mutation");
 }
 
 #[test]

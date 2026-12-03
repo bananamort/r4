@@ -1304,7 +1304,7 @@ fn strict_typing_accepts_builtins_and_generic_parameters() {
         r#"
         type Pair<T> = { first: T, second: T }
         type Maybe = Pair<number>?
-        type Alias = string | nil | boolean | thread | buffer | vector | unknown | never | any
+        type Alias = string | nil | boolean | table | thread | buffer | vector | unknown | never | any
         "#,
     );
 
@@ -1312,6 +1312,119 @@ fn strict_typing_accepts_builtins_and_generic_parameters() {
         .strict_types()
         .analyze(&block)
         .expect("built-in and generic type names must resolve");
+}
+
+#[test]
+fn variadic_type_pack_tails_bind_and_count_reads() {
+    let block = parse(
+        r#"
+        local Types = require(script.Parent.Types)
+        local function f(): (number, ...Types.NetData)
+            return 1
+        end
+        return f
+        "#,
+    );
+    let model = SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("the variadic type pack must analyze");
+
+    let types = symbols_named(&model, "Types")
+        .into_iter()
+        .next()
+        .expect("the namespace local must exist");
+    assert_eq!(types.read_count, 1, "the pack tail reads `Types`");
+    assert_eq!(types.write_count, 1);
+}
+
+#[test]
+fn generic_type_pack_defaults_are_walked() {
+    for code in [
+        "local x = 1\ntype M<T... = (typeof(x))> = () -> ()\nreturn 1",
+        "local x = 1\ntype M<T... = ...typeof(x)> = () -> ()\nreturn 1",
+    ] {
+        let block = parse(code);
+        let model = SemanticAnalyzer::new()
+            .analyze(&block)
+            .unwrap_or_else(|error| panic!("failed to analyze `{code}`: {error}"));
+
+        let x = symbols_named(&model, "x")
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("the local `x` must exist in `{code}`"));
+        assert_eq!(x.read_count, 1, "the default reads `x` in `{code}`");
+        assert_eq!(x.write_count, 1);
+    }
+
+    let block = parse(
+        "local Types = require(script.Parent.Types)\ntype M<T... = (Types.NetData)> = () -> ()\nreturn 1",
+    );
+    let model = SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("the type field default must analyze");
+    let types = symbols_named(&model, "Types")
+        .into_iter()
+        .next()
+        .expect("the namespace local must exist");
+    assert_eq!(types.read_count, 1, "the default reads `Types`");
+    assert_eq!(types.write_count, 1);
+
+    let block = parse("type M<T..., U... = T...> = () -> ()\nreturn 1");
+    SemanticAnalyzer::new()
+        .strict_types()
+        .analyze(&block)
+        .expect("a generic type pack default must reference the active pack");
+}
+
+#[test]
+fn function_type_generics_shadow_outer_aliases() {
+    use r4::nodes::TypeName;
+    use r4::process::{DefaultVisitor, NodeProcessor, NodeVisitor};
+
+    #[derive(Default)]
+    struct TypeNameBindings {
+        occurrences: Vec<(String, bool)>,
+    }
+
+    impl NodeProcessor for TypeNameBindings {
+        fn process_type_name(&mut self, name: &mut TypeName) {
+            let identifier = name.get_type_name();
+            self.occurrences.push((
+                identifier.get_name().clone(),
+                identifier.get_binding().is_some(),
+            ));
+        }
+    }
+
+    let mut block = parse("type T = number\nlocal f: <T>(T) -> T = g\nreturn f");
+    SemanticAnalyzer::new()
+        .analyze(&block)
+        .expect("the function type must analyze");
+
+    let mut collector = TypeNameBindings::default();
+    DefaultVisitor::visit_block(&mut block, &mut collector);
+    let occurrences: Vec<_> = collector
+        .occurrences
+        .iter()
+        .filter(|(name, _)| name == "T")
+        .collect();
+    assert_eq!(
+        occurrences.len(),
+        2,
+        "the function type declares and uses `T`: {:?}",
+        collector.occurrences
+    );
+    assert!(
+        occurrences.iter().all(|(_, bound)| !bound),
+        "the function type generic must shadow the outer `T` alias: {:?}",
+        collector.occurrences
+    );
+
+    let block = parse("local f: <T...>(T...) -> T... = g\nreturn f");
+    SemanticAnalyzer::new()
+        .strict_types()
+        .analyze(&block)
+        .expect("the function type generic pack must validate under strict typing");
 }
 
 #[test]

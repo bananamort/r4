@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::nodes::is_valid_identifier;
+use crate::nodes::{is_valid_binding_identifier, is_valid_identifier, BINDING_KEYWORDS};
 use crate::semantic::{MultiModuleModel, SemanticModel};
 use crate::utils::Permutator;
 
@@ -38,7 +38,7 @@ impl fmt::Display for NameGeneratorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "prefix `{}` cannot begin a valid Lua identifier",
+            "prefix `{}` cannot form a valid Lua binding identifier",
             self.prefix
         )
     }
@@ -56,6 +56,7 @@ impl std::error::Error for NameGeneratorError {}
 /// * for [`NameGenerator::for_whole_program`], every canonical global,
 ///   module-local symbol, type alias and goto label in the module graph;
 /// * the Lua 5.2+ lexical environment name `_ENV`;
+/// * the Luau contextual binding keywords `read`, `write` and `typeof`;
 /// * every identifier it has already generated.
 ///
 /// Consequently a generated name cannot capture or be captured by any binding
@@ -114,6 +115,7 @@ impl NameGenerator {
 
     fn with_environment(mut reserved: HashSet<String>) -> Self {
         reserved.insert(ENVIRONMENT_NAME.to_owned());
+        reserved.extend(BINDING_KEYWORDS.iter().map(|name| (*name).to_owned()));
 
         Self {
             reserved,
@@ -141,7 +143,7 @@ impl NameGenerator {
                 .permutator
                 .next()
                 .expect("the identifier permutator always yields names");
-            if is_valid_identifier(&candidate) && !self.reserved.contains(&candidate) {
+            if is_valid_binding_identifier(&candidate) && !self.reserved.contains(&candidate) {
                 self.reserved.insert(candidate.clone());
                 return candidate;
             }
@@ -156,20 +158,20 @@ impl NameGenerator {
     ///
     /// # Errors
     ///
-    /// Returns a [`NameGeneratorError`] when `prefix` cannot begin a valid
-    /// identifier (a leading digit, a space, ...): no `prefix{N}` could be valid
-    /// either. The generator never substitutes an unrelated name.
+    /// Returns a [`NameGeneratorError`] when `prefix` cannot form a valid
+    /// binding identifier (a leading digit, a space, a contextual keyword,
+    /// ...). The generator never substitutes an unrelated name.
     pub fn generate_with_prefix(
         &mut self,
         prefix: impl Into<String>,
     ) -> Result<String, NameGeneratorError> {
         let prefix = prefix.into();
 
-        if !is_valid_identifier(&format!("{prefix}0")) {
+        if !is_valid_identifier(&format!("{prefix}0")) || !is_valid_binding_identifier(&prefix) {
             return Err(NameGeneratorError { prefix });
         }
 
-        if is_valid_identifier(&prefix) && !self.reserved.contains(&prefix) {
+        if !self.reserved.contains(&prefix) {
             self.reserved.insert(prefix.clone());
             return Ok(prefix);
         }
@@ -177,7 +179,7 @@ impl NameGenerator {
         let mut counter = 1_u32;
         loop {
             let candidate = format!("{prefix}{counter}");
-            if is_valid_identifier(&candidate) && !self.reserved.contains(&candidate) {
+            if is_valid_binding_identifier(&candidate) && !self.reserved.contains(&candidate) {
                 self.reserved.insert(candidate.clone());
                 return Ok(candidate);
             }

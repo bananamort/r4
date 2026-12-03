@@ -545,13 +545,20 @@ impl AnalyzerState {
             }
             Type::Parenthese(parenthese) => self.walk_type(parenthese.get_inner_type()),
             Type::Function(function) => {
-                for argument in function.iter_arguments() {
-                    self.walk_type(argument.get_type())?;
-                }
-                if let Some(variadic) = function.get_variadic_argument_type() {
-                    self.walk_variadic_argument_type(variadic)?;
-                }
-                self.walk_function_return_type(function.get_return_type())
+                let names = generic_type_names(function.get_generic_parameters());
+                self.check_generic_parameters(&names)?;
+                self.push_type_parameters(names);
+                let result = (|| {
+                    for argument in function.iter_arguments() {
+                        self.walk_type(argument.get_type())?;
+                    }
+                    if let Some(variadic) = function.get_variadic_argument_type() {
+                        self.walk_variadic_argument_type(variadic)?;
+                    }
+                    self.walk_function_return_type(function.get_return_type())
+                })();
+                self.pop_type_parameters();
+                result
             }
             Type::Optional(optional) => self.walk_type(optional.get_inner_type()),
             Type::Intersection(intersection) => {
@@ -632,7 +639,6 @@ impl AnalyzerState {
         }
 
         let mut names = Vec::new();
-        let mut defaults = Vec::new();
         if let Some(parameters) = declaration.get_generic_parameters() {
             for parameter in parameters.iter() {
                 match parameter {
@@ -641,7 +647,6 @@ impl AnalyzerState {
                     }
                     GenericParameterRef::TypeVariableWithDefault(variable) => {
                         names.push(variable.get_type_variable().get_name().clone());
-                        defaults.push(variable.get_default_type());
                     }
                     GenericParameterRef::GenericTypePack(pack) => {
                         names.push(pack.get_name().get_name().clone());
@@ -656,8 +661,19 @@ impl AnalyzerState {
         self.check_generic_parameters(&names)?;
         self.push_type_parameters(names);
         let result = (|| {
-            for default in defaults {
-                self.walk_type(default)?;
+            if let Some(parameters) = declaration.get_generic_parameters() {
+                for parameter in parameters.iter() {
+                    match parameter {
+                        GenericParameterRef::TypeVariableWithDefault(variable) => {
+                            self.walk_type(variable.get_default_type())?;
+                        }
+                        GenericParameterRef::GenericTypePackWithDefault(pack) => {
+                            self.walk_generic_type_pack_default(pack.get_default_type())?;
+                        }
+                        GenericParameterRef::TypeVariable(_)
+                        | GenericParameterRef::GenericTypePack(_) => {}
+                    }
+                }
             }
             self.walk_type(declaration.get_type())
         })();
@@ -669,7 +685,23 @@ impl AnalyzerState {
         for r#type in type_pack.iter() {
             self.walk_type(r#type)?;
         }
+        if let Some(variadic) = type_pack.get_variadic_type() {
+            self.walk_variadic_argument_type(variadic)?;
+        }
         Ok(())
+    }
+
+    fn walk_generic_type_pack_default(
+        &mut self,
+        default: &GenericTypePackDefault,
+    ) -> SemanticResult<()> {
+        match default {
+            GenericTypePackDefault::TypePack(pack) => self.walk_type_pack(pack),
+            GenericTypePackDefault::VariadicTypePack(pack) => self.walk_type(pack.get_type()),
+            GenericTypePackDefault::GenericTypePack(pack) => {
+                self.check_type_occurrence(pack.get_name())
+            }
+        }
     }
 
     /// Walks the type annotations of a function signature.
