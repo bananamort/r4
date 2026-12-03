@@ -26,6 +26,7 @@ const UI_PROPERTIES: &[&str] = &[
 ];
 
 /// A property read whose final name depends on the receiver's final name.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PropertyMatch {
     pub(crate) receiver: SymbolId,
     pub(crate) property: String,

@@ -68,6 +68,7 @@ pub(crate) const ROBLOX_INSTANCE_TYPES: &[&str] = &[
     "Motor6D",
     "HumanoidRootPart",
     "RemoteEvent",
+    "UnreliableRemoteEvent",
     "RemoteFunction",
     "BindableEvent",
     "BindableFunction",
@@ -81,6 +82,7 @@ pub(crate) const ROBLOX_INSTANCE_TYPES: &[&str] = &[
     "ImageLabel",
     "ScreenGui",
     "UIStroke",
+    "ViewportFrame",
 ];
 
 /// Strips parentheses and `:: Type` casts while preserving the expression.

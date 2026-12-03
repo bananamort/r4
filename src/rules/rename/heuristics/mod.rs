@@ -190,6 +190,7 @@ pub(crate) enum NameKind {
     Service,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateMatch {
     Plain(String),
     Property(properties::PropertyMatch),
@@ -229,7 +230,7 @@ impl MatchContext<'_, '_> {
             .or_else(|| {
                 properties::match_expression(self, expression).map(CandidateMatch::Property)
             })
-            .or_else(|| chains::match_expression(self, expression).map(CandidateMatch::Plain))
+            .or_else(|| chains::match_expression(self, expression))
     }
 
     fn match_plain_core(&self, expression: &Expression) -> Option<String> {
@@ -241,16 +242,17 @@ impl MatchContext<'_, '_> {
             .or_else(|| stdlib::match_expression(self, expression))
     }
 
-    pub(crate) fn match_core(&self, expression: &Expression) -> Option<String> {
+    /// Matches one branch of an `or` chain without formatting a compound name.
+    ///
+    /// Keeping the receiver [`SymbolId`] lets the chain preserve its metadata
+    /// until the plan resolves the receiver's finalized name.
+    pub(crate) fn match_core_candidate(&self, expression: &Expression) -> Option<CandidateMatch> {
         let expression = support::unwrap_expression(expression);
-        self.match_plain_core(expression).or_else(|| {
-            let property = properties::match_expression(self, expression)?;
-            let receiver = self.model.symbol(property.receiver).name.clone();
-            if !names::clean_receiver(&receiver) {
-                return None;
-            }
-            compound_name(self.options, &receiver, &property.property)
-        })
+        self.match_plain_core(expression)
+            .map(CandidateMatch::Plain)
+            .or_else(|| {
+                properties::match_expression(self, expression).map(CandidateMatch::Property)
+            })
     }
 
     fn match_custom(&self, expression: &Expression) -> Option<String> {

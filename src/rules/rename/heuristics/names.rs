@@ -248,6 +248,11 @@ pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
 }
 
 /// Formats a receiver and property as one identifier.
+///
+/// Overlapping case-insensitive boundary tokens collapse so `selectable` +
+/// `SelectableButton` becomes `selectableButton`, not
+/// `selectableSelectableButton`. When the property only repeats the receiver's
+/// suffix, the receiver stem is returned unchanged.
 pub(crate) fn format_compound(
     receiver: &str,
     property: &str,
@@ -255,14 +260,33 @@ pub(crate) fn format_compound(
 ) -> Option<String> {
     let receiver = inspect(receiver)?;
     let property = inspect(property)?;
+    let overlap = boundary_overlap(&receiver.tokens, &property.tokens);
+    let boundary_suffix = property.tokens[overlap..].concat();
     let mut tokens = receiver.tokens;
-    tokens.extend(property.tokens);
+    tokens.extend(property.tokens.into_iter().skip(overlap));
     let candidate = CandidateName {
         tokens,
-        original: format!("{}{}", receiver.original, property.original),
+        original: format!("{}{}", receiver.original, boundary_suffix),
         separated: receiver.separated || property.separated,
     };
     format_candidate(&candidate, style)
+}
+
+/// Returns the longest case-insensitive suffix/prefix token overlap.
+fn boundary_overlap(receiver: &[String], property: &[String]) -> usize {
+    let limit = receiver.len().min(property.len());
+    for length in (1..=limit).rev() {
+        let receiver_suffix = &receiver[receiver.len() - length..];
+        let property_prefix = &property[..length];
+        if receiver_suffix
+            .iter()
+            .zip(property_prefix)
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+        {
+            return length;
+        }
+    }
+    0
 }
 
 const PLACEHOLDER_RECEIVERS: &[&str] = &["obj", "inst", "data", "value", "self"];
@@ -392,6 +416,39 @@ mod test {
                 "`{keyword}` cannot name a binding"
             );
         }
+    }
+
+    #[test]
+    fn compound_boundaries_collapse_without_dropping_the_receiver() {
+        assert_eq!(
+            format_compound("selectable", "SelectableButton", NamingStyle::Conventional).as_deref(),
+            Some("selectableButton")
+        );
+        assert_eq!(
+            format_compound("localPlayer", "PlayerScripts", NamingStyle::Conventional).as_deref(),
+            Some("localPlayerScripts")
+        );
+        assert_eq!(
+            format_compound(
+                "localPlayerGui",
+                "PlayerGuiScreen",
+                NamingStyle::Conventional
+            )
+            .as_deref(),
+            Some("localPlayerGuiScreen")
+        );
+        assert_eq!(
+            format_compound("mazeGeneratorPlugin", "Plugin", NamingStyle::Conventional).as_deref(),
+            Some("mazeGeneratorPlugin")
+        );
+        assert_eq!(
+            format_compound("selectable", "SelectableButton", NamingStyle::Preserve).as_deref(),
+            Some("selectableButton")
+        );
+        assert_eq!(
+            format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),
+            Some("cameraCFrame")
+        );
     }
 
     #[test]

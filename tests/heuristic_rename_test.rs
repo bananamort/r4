@@ -255,7 +255,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "function(oldState, newState)",
         ),
         (
-            "local command = nil\ncommand.Triggered:Connect(function(a, b) print(a, b) end)",
+            "local command: TextChatCommand = nil\ncommand.Triggered:Connect(function(a, b) print(a, b) end)",
             "function(textSource, message)",
         ),
         (
@@ -271,7 +271,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "function(receiptInfo)",
         ),
         (
-            "local remote = nil\nremote.OnServerEvent:Connect(function(a, item, qty) print(a, item, qty) end)",
+            "local remote: RemoteEvent = nil\nremote.OnServerEvent:Connect(function(a, item, qty) print(a, item, qty) end)",
             "function(player, item, qty)",
         ),
         (
@@ -968,6 +968,250 @@ fn stale_function_name_bases_are_rejected_by_heuristics_before_mutation() {
         block, original,
         "heuristic validation must fail before mutation"
     );
+}
+
+#[test]
+fn or_chains_keep_receiver_metadata_for_finalized_names() {
+    let code = r#"
+        local source = workspace:FindFirstChild("Humanoid")
+        local a = source.Health or source.Health
+        return source, a
+    "#;
+    let (mut block, model) = analyze(code);
+    let report = rename_by_heuristics(&mut block, &model).expect("chain rename must succeed");
+    assert_eq!(report.len(), 2, "{report:?}");
+    let output = generate(&block);
+    assert!(
+        output.contains("local humanoid = workspace:FindFirstChild"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local humanoidHealth = humanoid.Health or humanoid.Health"),
+        "{output}"
+    );
+
+    let code = r#"
+        local source = workspace:FindFirstChild("Humanoid")
+        local a = source.Health or source.MaxHealth
+        return source, a
+    "#;
+    let (mut block, model) = analyze(code);
+    let report = rename_by_heuristics(&mut block, &model).expect("disagreeing chain is skipped");
+    assert_eq!(
+        report.len(),
+        1,
+        "only the receiver may be renamed: {report:?}"
+    );
+    let output = generate(&block);
+    assert!(
+        output.contains("local a = humanoid.Health or humanoid.MaxHealth"),
+        "{output}"
+    );
+    assert!(!output.contains("humanoidMaxHealth"), "{output}");
+}
+
+#[test]
+fn current_camera_is_limited_to_workspace_and_viewport_frames() {
+    for (code, expected) in [
+        (
+            "local a = workspace.CurrentCamera",
+            "local camera = workspace.CurrentCamera",
+        ),
+        (
+            "local viewport: ViewportFrame = nil\nlocal a = viewport.CurrentCamera",
+            "local camera = viewport.CurrentCamera",
+        ),
+        (
+            "local Workspace = game:GetService(\"Workspace\")\nlocal a = Workspace.CurrentCamera",
+            "local camera = Workspace.CurrentCamera",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    let (output, _) = rename("local thing = nil\nlocal a = thing.CurrentCamera");
+    assert!(
+        output.contains("local a = thing.CurrentCamera"),
+        "an untyped receiver must not prove a camera:\n{output}"
+    );
+
+    let code = r#"
+        local part: Part = nil
+        local a = part.CurrentCamera
+        local b = a:GetFullName()
+        return a, b
+    "#;
+    let (output, _) = rename(code);
+    assert!(
+        !output.contains("local camera = part.CurrentCamera"),
+        "a part does not own CurrentCamera:\n{output}"
+    );
+    assert!(
+        output.contains("local b = partCurrentCamera:GetFullName()"),
+        "the false camera inference must not chain into a getter:\n{output}"
+    );
+    assert!(!output.contains("fullName"), "{output}");
+
+    let code = r#"
+        local viewport: ViewportFrame = nil
+        local a = viewport.CurrentCamera
+        local b = a:GetFullName()
+        return a, b
+    "#;
+    let (output, count) = rename(code);
+    assert_eq!(count, 2, "{output}");
+    assert!(
+        output.contains("local camera = viewport.CurrentCamera"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local fullName = camera:GetFullName()"),
+        "{output}"
+    );
+}
+
+#[test]
+fn qualified_type_namespaces_do_not_imply_roblox_classes() {
+    let (output, count) = rename(
+        "local Module = {}\nlocal player: Module.Player = nil\nlocal a = player.Character\nreturn Module, a",
+    );
+    assert_eq!(
+        count, 0,
+        "a qualified type namespace must not prove a Roblox class:\n{output}"
+    );
+    assert!(output.contains("local a = player.Character"), "{output}");
+
+    let (output, count) = rename("local player: Player = nil\nlocal a = player.Character");
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local character = player.Character"),
+        "{output}"
+    );
+}
+
+#[test]
+fn callback_receivers_require_tracked_roblox_classes() {
+    for (code, expected) in [
+        (
+            "local command: TextChatCommand = nil\ncommand.Triggered:Connect(function(a, b) print(a, b) end)",
+            "function(textSource, message)",
+        ),
+        (
+            "local part: Part = nil\npart.TouchEnded:Connect(function(a) print(a) end)",
+            "function(hit)",
+        ),
+        (
+            "local model: Model = nil\nlocal part = model:WaitForChild(\"Part\")\npart.TouchEnded:Connect(function(a) print(a) end)",
+            "function(hit)",
+        ),
+        (
+            "local remote: RemoteEvent = nil\nremote.OnServerEvent:Connect(function(a, item) print(a, item) end)",
+            "function(player, item)",
+        ),
+        (
+            "local parent: Instance = nil\nlocal remote = parent:WaitForChild(\"RemoteEvent\")\nremote.OnServerEvent:Connect(function(a) print(a) end)",
+            "function(player)",
+        ),
+        (
+            "local remote: UnreliableRemoteEvent = nil\nremote.OnServerEvent:Connect(function(a) print(a) end)",
+            "function(player)",
+        ),
+        (
+            "local remoteFunction: RemoteFunction = nil\nremoteFunction.OnServerInvoke = function(a, item) return a, item end",
+            "function(player, item)",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    for code in [
+        "local command = nil\ncommand.Triggered:Connect(function(a, b) print(a, b) end)",
+        "local part = nil\npart.TouchEnded:Connect(function(a) print(a) end)",
+        "local remote = nil\nremote.OnServerEvent:Connect(function(a) print(a) end)",
+        "local bus = {}\nbus.OnServerInvoke = function(a) return a end",
+        "local remote: RemoteEvent = nil\nremote.OnServerInvoke = function(a) return a end",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(
+            count, 0,
+            "an unproven receiver must not match a callback spec:\n{output}"
+        );
+        assert!(output.contains("function(a"), "{output}");
+    }
+}
+
+#[test]
+fn stdlib_scalar_constants_are_not_function_aliases() {
+    for code in [
+        "local a = math.huge",
+        "local a = math.pi",
+        "local a = math.maxinteger",
+        "local a = math.mininteger",
+        "local a = math.nan",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must stay a constant:\n{output}");
+        assert!(output.contains("local a = math."), "{output}");
+    }
+
+    for (code, expected) in [
+        ("local a = math.floor", "local floor = math.floor"),
+        ("local a = vector.zero", "local zero = vector.zero"),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn compound_names_collapse_overlapping_boundaries() {
+    let (output, count) =
+        rename("local selectable: Part = nil\nlocal a = selectable.SelectableButton");
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local selectableButton = selectable.SelectableButton"),
+        "{output}"
+    );
+
+    let code = r#"
+        local Players = game:GetService("Players")
+        local localPlayer = Players.LocalPlayer
+        local a = localPlayer.PlayerScripts
+        return localPlayer, a
+    "#;
+    let (output, count) = rename(code);
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local localPlayerScripts = localPlayer.PlayerScripts"),
+        "{output}"
+    );
+
+    let code = r#"
+        local mazeGeneratorPlugin: Folder = nil
+        local a = mazeGeneratorPlugin.Plugin
+        return mazeGeneratorPlugin, a
+    "#;
+    let (output, count) = rename(code);
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local mazeGeneratorPlugin_2 = mazeGeneratorPlugin.Plugin"),
+        "{output}"
+    );
+    assert!(!output.contains("mazeGeneratorPluginPlugin"), "{output}");
 }
 
 #[test]

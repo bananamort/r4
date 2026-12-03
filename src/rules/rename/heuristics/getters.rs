@@ -11,6 +11,7 @@ enum Receiver {
     AnyInstance,
     Service(&'static str),
     Class(&'static str),
+    Classes(&'static [&'static str]),
 }
 
 impl Receiver {
@@ -19,6 +20,10 @@ impl Receiver {
             Self::AnyInstance => instance.is_any_instance(),
             Self::Service(service) => instance.is_service(service),
             Self::Class(class) => class_matches(instance.class(), class),
+            Self::Classes(classes) => classes
+                .iter()
+                .copied()
+                .any(|class| class_matches(instance.class(), class)),
         }
     }
 }
@@ -56,7 +61,7 @@ const PROPERTIES: &[PropertySpec] = &[
     },
     PropertySpec {
         property: "CurrentCamera",
-        receiver: Receiver::AnyInstance,
+        receiver: Receiver::Classes(&["Workspace", "ViewportFrame"]),
         name: "camera",
     },
     PropertySpec {
