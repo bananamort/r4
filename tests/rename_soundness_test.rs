@@ -54,6 +54,23 @@ fn kind_symbol(model: &SemanticModel, name: &str, kind: SymbolKind) -> SymbolId 
         .id
 }
 
+fn block_with_stale_function_base() -> (Block, SemanticModel) {
+    let (mut block, model) = analyze(
+        "local value = 1\nlocal t = {}\nfunction t.compute() return 1 end\nreturn value, t",
+    );
+    let function = block
+        .iter_mut_statements()
+        .find_map(|statement| match statement {
+            Statement::Function(function) => Some(function),
+            _ => None,
+        })
+        .expect("the function statement must exist");
+    function
+        .mutate_function_name()
+        .set_name(Identifier::new("missing"));
+    (block, model)
+}
+
 fn generate(block: &Block) -> String {
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(block);
@@ -389,8 +406,8 @@ fn name_generator_reserves_the_environment_name() {
 
     let generated = generator
         .generate_with_prefix("_ENV")
-        .expect("the prefix is a valid identifier");
-    assert_ne!(generated, "_ENV");
+        .expect("the reserved environment prefix receives a suffix");
+    assert_eq!(generated, "_ENV1");
     assert!(
         generator.is_reserved(&generated),
         "generated names are reserved"
@@ -398,20 +415,20 @@ fn name_generator_reserves_the_environment_name() {
 }
 
 #[test]
-fn name_generator_rejects_contextual_binding_keywords() {
+fn name_generator_rejects_all_invalid_binding_prefixes() {
     let (_, model) = analyze("return 1");
     let mut generator = NameGenerator::new(&model);
 
-    for keyword in ["read", "write", "typeof"] {
+    for name in ["local", "goto", "read", "write", "typeof"] {
         assert!(
-            generator.is_reserved(keyword),
-            "`{keyword}` must never be generated as a binding"
+            generator.is_reserved(name),
+            "`{name}` can never be generated as a binding"
         );
         let error = generator
-            .generate_with_prefix(keyword)
-            .expect_err("a contextual keyword cannot form a binding prefix");
+            .generate_with_prefix(name)
+            .expect_err("an invalid binding name cannot form a prefix");
         assert_eq!(error.code(), "name-generator/invalid-prefix");
-        assert_eq!(error.prefix(), keyword);
+        assert_eq!(error.prefix(), name);
     }
 }
 
@@ -436,17 +453,7 @@ fn contextual_keywords_are_rejected_as_binding_targets() {
 
 #[test]
 fn stale_function_name_bases_are_rejected_before_mutation() {
-    let (mut block, model) = analyze("local t = {}\nfunction t.compute() return 1 end\nreturn t");
-    let function = block
-        .iter_mut_statements()
-        .find_map(|statement| match statement {
-            Statement::Function(function) => Some(function),
-            _ => None,
-        })
-        .expect("the function statement must exist");
-    function
-        .mutate_function_name()
-        .set_name(Identifier::new("missing"));
+    let (mut block, model) = block_with_stale_function_base();
     let original = block.clone();
 
     let error = rename_variables(&mut block, &model)
@@ -458,6 +465,23 @@ fn stale_function_name_bases_are_rejected_before_mutation() {
         }
     );
     assert_eq!(block, original, "validation must fail before mutation");
+
+    let (mut block, model) = block_with_stale_function_base();
+    let value = local_symbol(&model, "value");
+    let original = block.clone();
+
+    let error = rename_symbol(&mut block, &model, value, "renamed")
+        .expect_err("targeted renames must reject the unbound function-name base");
+    assert_eq!(
+        error,
+        RenameSymbolError::UnresolvedIdentifier {
+            name: "missing".to_owned()
+        }
+    );
+    assert_eq!(
+        block, original,
+        "targeted validation must fail before mutation"
+    );
 }
 
 #[test]

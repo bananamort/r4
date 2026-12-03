@@ -9,9 +9,11 @@ const KEYWORDS: &[&str] = &[
 /// Luau contextual keywords that cannot name a binding.
 ///
 /// They are lexically valid identifiers and remain valid table keys, but a
-/// binding with one of these names can become a keyword when the same spelling
-/// appears at the start of a qualified type (`read.Foo`, `write.Foo`,
-/// `typeof.Foo`).
+/// binding with one of these names can become a keyword in a type position
+/// (`read.Foo`, `write.Foo`, `typeof.Foo`). Other Luau contextual words such as
+/// `type`, `export`, `declare` and `continue` remain valid binding names: they
+/// are only special in bare statement forms that a variable reference cannot
+/// occupy, and round-trip safely in qualified type fields.
 pub(crate) const BINDING_KEYWORDS: &[&str] = &["read", "write", "typeof"];
 
 /// Returns whether `identifier` can be written as a Lua name.
@@ -60,9 +62,14 @@ mod test {
         assert!(is_valid_binding_identifier("reader"));
         assert!(is_valid_binding_identifier("writable"));
         assert!(is_valid_binding_identifier("typeofValue"));
+        assert!(is_valid_binding_identifier("type"));
+        assert!(is_valid_binding_identifier("export"));
+        assert!(is_valid_binding_identifier("declare"));
+        assert!(is_valid_binding_identifier("continue"));
         assert!(!is_valid_binding_identifier("read"));
         assert!(!is_valid_binding_identifier("write"));
         assert!(!is_valid_binding_identifier("typeof"));
+        assert!(!is_valid_binding_identifier("local"));
         assert!(!is_valid_binding_identifier("goto"));
     }
 

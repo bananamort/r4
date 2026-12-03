@@ -1,13 +1,14 @@
 //! Behavioral coverage for the heuristic naming pass.
 
 use r4::generator::{LuaGenerator, ReadableLuaGenerator};
-use r4::nodes::Block;
+use r4::nodes::{Block, Identifier, Statement};
 use r4::rules::rename::heuristics::{
     preview_symbol_by_heuristics, preview_symbol_by_heuristics_with_options, rename_by_heuristics,
     rename_by_heuristics_with_options, rename_symbol_by_heuristics,
     rename_symbol_by_heuristics_with_options, ConflictPolicy, CustomHeuristicRule,
     HeuristicRenameError, HeuristicRenameOptions, NamingStyle,
 };
+use r4::rules::rename::variables::rename_symbol;
 use r4::semantic::{SemanticModel, SymbolId, SymbolKind};
 use r4::Parser;
 
@@ -903,6 +904,70 @@ fn contextual_binding_keywords_are_rejected_not_suffixed() {
             "the keyword must be rejected, not suffixed: {output}"
         );
     }
+}
+
+#[test]
+fn remaining_contextual_keywords_are_safe_binding_targets_in_luau_round_trips() {
+    let code = r#"
+        local Namespace = {}
+        Namespace = {}
+        type Alias = { Namespace.Foo }
+        local function f(value: Namespace.Foo): Namespace.Foo
+            return value
+        end
+        Namespace.Foo = 1
+        Namespace()
+        while Namespace.Foo > 0 do
+            Namespace.Foo -= 1
+        end
+        return Alias, f, Namespace.Foo
+    "#;
+
+    for keyword in ["type", "export", "declare", "continue"] {
+        let (mut block, model) = analyze(code);
+        let namespace = local_symbol(&model, "Namespace");
+
+        rename_symbol(&mut block, &model, namespace, keyword)
+            .unwrap_or_else(|error| panic!("`{keyword}` must remain a safe binding: {error}"));
+
+        let output = generate(&block);
+        assert!(
+            output.contains(&format!("{keyword}.Foo")),
+            "`{keyword}` was not used as the namespace: {output}"
+        );
+        analyze(&output);
+    }
+}
+
+#[test]
+fn stale_function_name_bases_are_rejected_by_heuristics_before_mutation() {
+    let (mut block, model) = analyze(
+        "local a = game:GetService(\"Players\")\nlocal t = {}\nfunction t.compute() return 1 end\nreturn a, t",
+    );
+    let function = block
+        .iter_mut_statements()
+        .find_map(|statement| match statement {
+            Statement::Function(function) => Some(function),
+            _ => None,
+        })
+        .expect("the function statement must exist");
+    function
+        .mutate_function_name()
+        .set_name(Identifier::new("missing"));
+    let original = block.clone();
+
+    let error = rename_by_heuristics(&mut block, &model)
+        .expect_err("the unbound function-name base must be rejected");
+    assert_eq!(
+        error,
+        HeuristicRenameError::UnresolvedIdentifier {
+            name: "missing".to_owned()
+        }
+    );
+    assert_eq!(
+        block, original,
+        "heuristic validation must fail before mutation"
+    );
 }
 
 #[test]
