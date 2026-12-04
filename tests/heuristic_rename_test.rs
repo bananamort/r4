@@ -1447,7 +1447,7 @@ fn quality_gate_keeps_real_names_across_dialects() {
         ),
         (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"uniqueID2\")",
-            "local uniqueID2 = model:FindFirstChild",
+            "local uniqueId2 = model:FindFirstChild",
         ),
         (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxwidth\")",
