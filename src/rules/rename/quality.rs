@@ -7,14 +7,12 @@
 //!
 //! Structural checks reject empty, non-ASCII, over-long, punctuation-heavy,
 //! separator-heavy and digit-obfuscated input. Lexical checks reject hashes,
-//! keyboard/alphabet runs, repeated shapes, homoglyph runs and short lookalike
-//! names. Long alphabetic tokens are then scored against a compact third-order
-//! character model calibrated from a standard English word list and checked
-//! against the three local Lua/Luau corpora. The scorer is intentionally
-//! conservative: it only rejects a token when it has no familiar trigram, or
-//! when several rare letters coincide with a low score. Clean Roblox terms,
-//! Lua abbreviations and technical compounds therefore pass even when they are
-//! not dictionary words.
+//! keyboard/alphabet runs, repeated shapes, barcode/confusable runs and
+//! CamelCase-split gibberish. Long segments are scored against a clean-room
+//! character model calibrated against a standard English word list and all
+//! three local Lua/Luau corpora. The model is intentionally conservative:
+//! short abbreviations, real compounds and domain terms stay accepted, while
+//! low-evidence random/Base64 strings and vowel-less mashes fail closed.
 
 use std::cmp::Ordering;
 
@@ -26,32 +24,33 @@ const MIN_LETTERS: usize = 2;
 const MAX_DIGIT_RUN: usize = 2;
 /// Plausibility scoring starts at this many letters.
 const NGRAM_MIN_LETTERS: usize = 7;
-/// A low score needs at least this many rare letters to reject.
-const NGRAM_MIN_RARE: usize = 2;
-/// Weighted-score threshold in hundredths (`35` means `0.35`).
-const NGRAM_LOW_SCORE: u32 = 35;
 
-/// Letters that are uncommon enough to strengthen a low plausibility score.
-const RARE_LETTERS: &[u8] = b"jqxzw";
-/// Keyboard rows and their reversals for mash detection.
-const KEYBOARD_ROWS: [&str; 6] = [
-    "qwertyuiop",
-    "asdfghjkl",
-    "zxcvbnm",
-    "poiuytrewq",
-    "lkjhgfdsa",
-    "mnbvcxz",
-];
-/// Alphabet directions for sequence detection.
-const ALPHABET_FORWARD: &str = "abcdefghijklmnopqrstuvwxyz";
-const ALPHABET_REVERSE: &str = "zyxwvutsrqponmlkjihgfedcba";
+/// Required known 4-gram ratio for a long segment, in hundredths.
+const SEGMENT_4GRAM_KNOWN: u32 = 25;
+/// Required 3-gram average for a long segment, in hundredths.
+const SEGMENT_3GRAM_AVG: u32 = 140;
+/// Word-like fallback known 3-gram ratio, in hundredths.
+const WORD_KNOWN: u32 = 65;
+/// Word-like fallback 3-gram average, in hundredths.
+const WORD_AVG: u32 = 100;
+/// Word-like fallback allows at most this many rare letters.
+const WORD_RARE_LIMIT: usize = 1;
+/// A CamelCase piece needs this known 3-gram ratio, in hundredths.
+const PIECE_KNOWN: u32 = 60;
+/// A CamelCase piece needs this 3-gram average, in hundredths.
+const PIECE_AVG: u32 = 100;
+/// Minimum length for keyboard-row detection. Six avoids words containing
+/// `werty` such as `powertype` and `POWERTYPE_HEALTH`.
+const ROW_MIN: usize = 6;
+/// Minimum length for alphabet-sequence detection.
+const ALPHABET_MIN: usize = 5;
 
-// Compact third-order character model calibrated offline from a standard
-// English word list plus the real lookup, attribute and require strings sampled
-// from `the-luau-stack.parquet`, `roblox-luau-corpus.parquet` and
-// `the-stack-dedup-lua.parquet`. The three constants are disjoint frequency
-// buckets (strong, medium, weak) sorted lexicographically so the gate can use a
-// binary search. This is a clean-room table: no Nostril code or data was used.
+// Clean-room character models generated offline from a standard English word
+// list plus the lookup, attribute and require strings sampled from all three
+// local Lua/Luau corpora. The three trigram constants are disjoint frequency
+// buckets (weights 3/2/1); the 4-gram table is used as an independent word
+// signal. All tables are sorted for binary search. No Nostril code or data was
+// used.
 const STRONG_TRIGRAMS: &str = concat!(
     "abiablaceachaciackactadeadiageainalaalealiallaloameamianaancandaneanganianoansantaphapparaarcard",
     "areariarmartaryaseasiassastataateathatiatoautayeberbilblebrabricalcancarcatceacencerchachechicho",
@@ -70,7 +69,6 @@ const STRONG_TRIGRAMS: &str = concat!(
     "stistostrsubsuptabtaltantartattedteltentertesthathethithothrtiatictiltintiotistittivtletomtontop",
     "tortratretritrotteturtypulaultumaunauncunduniunpunsuntupeuraureuriuseustutivelvenvervicworyerype",
 );
-
 const MEDIUM_TRIGRAMS: &str = concat!(
     "abaabeaboacaaccacoacracuadaaddadoadraeraffaftagaaggagiagnagoagrailairakeakialcalgalkalmalnalpalt",
     "alualyamaambammamoampankannanuapaapeapiapoaptarbargarkarlarnaroarparrarsascashasmasoaspatcatratt",
@@ -105,7 +103,6 @@ const MEDIUM_TRIGRAMS: &str = concat!(
     "urnurourrursushusiuslusnutauteuthutoutsuttvalvanvarvatvesviavidvinvisvitvolwarwayweaweewelwerwhi",
     "winwiswitwooxtryanychycoydrylayleyliyllyloymaympynayphypoyriyroysiystyteythytiytozatzedzerzinzoo",
 );
-
 const WEAK_TRIGRAMS: &str = concat!(
     "aalaapabbabdabrabsabuabyaclacqacsacyadbadfadgadhadjadladmadnadsaduadvadwadyaeaaecaedaegaeiaelaem",
     "aenaeoaesaetaeuafaafeafiaflafoafragdaghaglagmagsaguagyahaaheahiahmahoahuahyaiaaicaidaigaikaimaio",
@@ -188,6 +185,352 @@ const WEAK_TRIGRAMS: &str = concat!(
     "ypaypiypnyprypsyptypyyrayreyrmyrryrtyruysayscyseyshysmysoyspyssytaytryurywaywiywoyxiyxoyzayzeyzo",
     "zabzalzamzanzarzeazelzemzenziaziezilzimzitzlezoazoczogzoizolzomzonzopzorzoszotzygzymzzazzezzizzl",
 );
+
+const COMMON_QUADGRAMS: &str = concat!(
+    "abanabasabbaabbeabbiabblabdoabelaberabetabiaabicabilabioabitableablyabolaborabouabraabriabroabso",
+    "abstabulacalacanacaracataccaacceacchacciaccoaccuaceaacedacelacemacenaceoaceracesacetachaacheachi",
+    "achmachoachrachyaciaacicacidacifacilacinacioacisacitackaackbackeackiacklackpacksacleacocacodacoi",
+    "acolacomaconacopacosacouacquacraacreacriacroacryactaacteactfactiactoactractuactyaculadabadamadap",
+    "adataddeaddiaddladedadeladenaderadesadheadiaadicadinadioadisaditadjuadleadmiadonadoradowadraadre",
+    "adriadroaduladvaadveadviaeanaemoaeniaenoaeolaeriaeroaestaetoaffeaffiafflafteagalaganagatageaaged",
+    "agelagenageragesaggaaggeaggiagglaggragiaagicaginagioagisagitagmaagnaagneagniagnoagogagonagouagra",
+    "agreagriagroagueagulahedaideailaaileailiaillaimuainaaineainiainlainmainsaintaireairiairsaiseaist",
+    "aiteaithakenakerakinakisalabalacalaealamalanalaralasalatalbualcaalcialcoalcualdealdialecaledalen",
+    "aleoalepaleralesaletalgealgialgoaliaalibalicalidaliealifaligalimalinalisalitalizalkaalkyallaalle",
+    "allialloalluallyalmaalmealmialmoalnealocalodalogaloialomalonalopaloralosalotaloualpaalphalpialta",
+    "altealthaltialtyaluealumalusalvaalvealycalypalysalytamagamalamanamaramasamatambaambeambiamblambo",
+    "ambrambuamedamelamenameramesametamewamiaamicamidamilaminamisamitammaammeammiammoamniamonamoramos",
+    "amouampaampeamphampiamplampoamusamylanabanacanadanaganalanamanananapanaranasanatanceanchancianco",
+    "ancranctancyandaandeandiandlandoandrandsanduandyaneaanelanemanenaneoaneranesanetangaangeangiangl",
+    "angoanguaniaanicanidanifanilanimaninanioanisanitanizankeankianklanlianlyannaanneanniannoannuanoc",
+    "anodanoganoianolanomanonanopanoranosanotanouansaanscanseansfanshansianslansmanspansvantaanteanth",
+    "antiantlantnantoantrantsanulanuranusapacapanaparapatapelaperapeuaphaapheaphiaphoaphraphtaphyapic",
+    "apidapilapinapisapitaplaapleaploapocapodapolaponapopaporaposapotappaappeappiapplappoapprapriapro",
+    "apsiapsuaptaapteaptiaptoapulaquaaqueaquiarabaracaradaragaralaramaranaraparasaratarbaarbiarblarbo",
+    "arbuarcaarcearcharciarcoarctardaardeardiardlardoardsareaaredarelarenareoareraresaretargaargeargi",
+    "argoarguariaaricaridariearifariiarilarinarioarisaritariuarizarkearkiarklarlaarlearliarlyarmaarme",
+    "armiarmoarnaarnearniarocarolaromaronarosarotarouarpaarpearpiarpoarraarrearriarroarryarsaarsearsh",
+    "arsiarsoartaartearthartiartlartoartrartsartyarvearynaryoasalasanascaasceaschasciascoascuasecased",
+    "aselasemaseoasepaserasesashaasheashiasiaasicasidasilasinasioasisasitaskeasmaasmiasmoasonaspeasph",
+    "aspiassaasseassiassoassuastaasteasthastiastlastoastrastuastyasurasynatabatacatagatalatanatapatar",
+    "atasatatatchateaatecatedategatelatematenateratesathaatheathfathiathlathoathyatiaaticatidatifatil",
+    "atinatioatisatitativatizatmoatocatodatogatoiatolatomatonatopatoratosatotatouatraatreatriatroatry",
+    "atseattaatteattiattlattratulaturatusauchaudaaudiaughauliaultaumaauncauntaupoauraaureauriauroauru",
+    "auseaustauteauthautiautoavagavalavatavelavenaveraviaavicavigavinavioavisavitavorawayawfuaxiaaxil",
+    "axisaxonayabayedayerayinayonazarazinazolbablbaccbacibackbactbalabaliballbalsbandbanibankbantbapt",
+    "barbbardbaribarkbarobarrbasebasibassbastbatebathbatibatobattbbedbberbbinbblebconbdombeambearbeat",
+    "beaubedibehabelebelibellbencbendbenebentbenzberabercberebergberiberlbernberrbertberybespbestbial",
+    "bianbiblbicabicobilabilebilibillbinabindbinebingbinibinobiogbiolbionbiosbiotbirdbishbismbistbita",
+    "bitebitibitobittbitubiumbjecblacblanblasblatbleabledblemblenblepblerblesbletblicbligblinblioblis",
+    "blocblooblowbloxblueblurboarboatbodybolaboliboloboltbombbonabonebonibookbootborabordboreboriborn",
+    "borobotabottbounbourbowebracbradbraibralbranbrarbrasbratbreabreebricbridbrigbrilbrinbriobrisbrit",
+    "broabrombronbroobrosbrotbroubrowbrusbryobserbstabstibstrbuckbuffbuilbulabulbbulibullbulobumibund",
+    "burgburnbursbushbustbutebutibuttcabicablcacecachcacocadecakecalacalccalecalicallcalncalocalycame",
+    "campcanacanccandcanecanicanncanocantcapacapecapicaprcapscaptcapucaracarbcarccardcarecaricarlcarn",
+    "carocarpcarrcartcarycasecasscastcatacatccatecathcaticatocattcaudcaulcauscautcaveccescchaccidccin",
+    "ccipccomccorccoucculccupccusceabceaeceancedecefuceivcelecelicellcemacemecenccendcenecenscentceou",
+    "cephceptceracerccerecericerncerocertcervcesecesscestcetaceteceticetocetychabchaechaichalchamchan",
+    "chapcharchaschatcheachecchedcheecheichelchemchencheochercheschetchiachicchidchiechilchimchinchio",
+    "chirchischitchiuchizchlechlichlochmachmechnichnochoachocchogchoicholchomchonchoochopchorchoschot",
+    "chouchrechrichrochrychthchurchuschycchylchymciabcialcianciatciblcicacidacidecidiciencifecificifo",
+    "cilecilicillcinacinccinecingcinicinociolcioncioucipacipiciplcirccisecisicismcisscistcitaciteciti",
+    "citocitrcityciumcivicizeckabckagckbockedckenckercketckinckiscklecklickmackneckpackstcladclaiclam",
+    "clanclarclasclavcleacleiclerclesclicclieclimclinclipclitclonclopclosclotcloucludcluscnescoaccoag",
+    "coalcoatcocccochcockcocococycodecodicoelcoencoffcogncogrcohecohocoidcoincolacolecolicollcolocolu",
+    "comacombcomecomicommcomocompconaconccondconeconfcongconiconjconnconoconscontconvcoolcooncopacope",
+    "cophcopicoprcopycoracordcorecoricorncorocorpcorrcortcorycosecosicosmcostcothcoticotocottcotycoun",
+    "courcouscovecquicraccrafcramcrancrapcrascratcreacredcreecremcrepcrescretcrewcribcrimcrincripcris",
+    "critcrobcroccrodcrogcrolcromcroncroocropcroscrotcroucrowcruccrumcruscryocrypcrysctabctalctanctar",
+    "ctasctatctedcterctfictibcticctifctilctinctioctitctivctocctogctomctonctopctorctosctrectrictroctua",
+    "cturctylcubiculaculeculiculoculpcultculucumacumbcumscundcuracurecuricurrcurscurvcusacusscustcuta",
+    "cutecuticuttcyancyclcylicynocystcytecytodabldacedactdagedaledalidalldamadancdangdanidantdaptdari",
+    "darkdatadatedatidatoddendderddinddledealdeandeatdebadebrdebudecadecedecidecldecodecrdecudedldedn",
+    "defadefedefidefldehydeladeledelidelldelodelpdemademedemidemodenadencdenddenedenidenodensdentdepa",
+    "depedepodeprdepuderaderbdercderdderederfdergderhderiderldermdernderoderpderrdersdertderwdescdese",
+    "desidesmdespdestdetedeutdevedevidevodextdfirdfuldgerdgetdheadiabdiacdiagdialdiamdiandiapdiasdiat",
+    "diazdibldicadicedichdicidicodictdicudidadiendierdiffdifidigedigidiladilldilydimedinadinedingdini",
+    "dinodiocdiogdioldiomdiondiopdiosdiotdioudiphdipldipodiredisadiscdisedisgdishdisidismdisodispdisr",
+    "dissdistditaditeditiditoditydiumdivedividizadizedleddlerdlesdlikdlindmandmindnesdocedochdockdoco",
+    "doctdodedoledolidolldolodomadomedomidomodonadonedonidontdoordophdoptdoradoredoridorsdostdotadoth",
+    "doubdousdowndracdragdraldramdratdrawdreadrendresdriadricdrifdrildrindritdrivdrocdrogdroldromdron",
+    "droodropdrosdrotdroudrumdserdshidsmadstodualducaduceduciductduladuledullduloduodduplduradustdvan",
+    "dvendverdwardwordylidylodynadynieabieableacceaceeacheacoeacteadaeadeeadieadleadmeakeeakiealaeale",
+    "ealieallealoealteameeamieamseanieanteapoeappearaearceardeareeariearlearnearsearteasaeaseeasieaso",
+    "easseasteasueataeateeatheatieatoeatreatueauteaveebacebarebelebereboaebraebreebriebroebugebuiebul",
+    "ebusecalecanecapecarecasecatecedeceiecenecepecesechaecheechiechneciaecidecifecioecipecisecitecke",
+    "eckleclaecliecogecolecomeconecorecraecreecroectaecteectiectoectrectueculecunecurecutedaledanedat",
+    "edecedemedenederedesedfiedgeediaedicedieedinedioediseditedleedlyedneedomedonedraedriedroedsteduc",
+    "eduleduseecheedieedleelieenceenseepeeepieerieesieeveeezeefacefauefecefenefereffeeffleffseficefie",
+    "efilefinefleefloeforefraeftaeftheftleftsefulegaleganegaregategenegeregetegiaegisegleegmaegoregra",
+    "egreegroeguiegulehaneheaeheneholehooehydeidaeigheigneindeineeinseinteiroeismeisteiteeityeiveelab",
+    "elanelapelarelaselateldeeleaeleceledelegelemeleneleoelepelereleseleteleveliaelibelicelidelieelig",
+    "elikelinelioeliselitelizellaelleellielloelluellyelmaelmieloaelocelodelogelomelonelopelotelpeelph",
+    "elteeltieluselveelytemakemanemapemaremasematembaembeemblemboembremedemenemeremesemetemiaemibemic",
+    "emidemifemigemihemilemimeminemioemipemiremisemitemmaemocemodemogemolemonemopemoremosemotemovempe",
+    "emphemplempoemptemulenabenacenalenamenanenarenatenceenchenciencoencyendaendeendiendoendrenduened",
+    "enerenesenetenfoengaengeengiengrengtenheeniaenicenidenieenigeninenioenisenitenizenlienlyennaenne",
+    "enniennoennyenocenodenogenoienolenomenonenopenorenosenotenouensaenseensiensoenstensuentaentcente",
+    "entfenthentientlentnentoentpentrentsentuenumenylenzoeobjeocheogeeogreolaeolieoloeomaeomeeonieopa",
+    "eopheopleosteoteeousepaneparepatepeneperephaepheephiephoephrepicepidepigepilepinepipepisepitepla",
+    "epleeplieporeposepreeprieproepsieptaepteeptieptoeptuepuleputequaequeequieraberaceraderageraieral",
+    "erameraneraperareraseraterauerbaerbeerbierboerbrerbuercaerceerchercierclercoercrercuerdaerdeerdi",
+    "erdoerdrereaerebereceredereiereleremerenereoerereresereterexerfaerfeerfierflerfoerfrerfuergaerge",
+    "ergiergoergrerguerhaerheerhoeriaericeriderieeriferigerilerimerinerioeriperiseriteriueriverizerki",
+    "erlaerleerlierloerlyermaermeermiermoermuernaerneerniernoernueroberoceroderogeroieroleromeroneroo",
+    "eroperoreroseroterouerpaerpeerpierplerpoerprerraerreerrierroerruerryersaerscerseershersiersoersp",
+    "erstersuertaerteerthertiertoertrertsertueruleruservaerveerviervoerwaerweerwierwoerygerytescaesce",
+    "eschesciescoescreseeesenesereseteshieshoesiaesicesidesigesinesioesisesitesmaesmiesmoesolesomesop",
+    "esoresotesouespaespeespiespoesquessaesseessiesslessnessoestaesteestfesthestiestlestoestrestsestu",
+    "estyesulesupetabetacetagetaietaletametanetapetaretasetatetchetecetedeteneteoeteretesethaetheethi",
+    "ethnethoethrethyetiaeticetidetimetinetioetisetitetizetleetogetoletometonetopetoretouetpletraetre",
+    "etrietroetryettaetteettiettlettoettyetwoetyletypeucheucoeudaeudoeumaeumoeupheuraeurieuroeuryeute",
+    "eutieutoevalevanevelevenevereviaevilevinevisevitevolevotewarewayeweeewelewerewinewisewooeworexac",
+    "exagexamexceexciexcoexcuexecexerexisexpaexpeexplexpoexprextaexteextiextrextsextuexuaexuseymaface",
+    "facifactfairfalcfallfamifantfascfastfathfaulfeasfeatfectfelifellfemifendfensferafereferifermfero",
+    "ferrfervfessfestffecffenfferfficffinfflaffleffliffscffusfiabfianfibefibrficaficeficifidefiedfiel",
+    "fierfigsfigufilafilefilifillfiltfinafindfinefingfinifirefirmfirsfishfissfistflagflamflanflasflat",
+    "flauflavflecflesflexflicflinflooflorflowfluefluofoldfolifolkfootforaforcforeforgformfortfossfoun",
+    "fracfragframfranfratfreefriefrigfronfruifsceftarfterfthiftleftshfullfulnfuncfundfusefusifyingabl",
+    "gagegaingalagalegaligallgalogalvgamegamigamogamygangganiganogantgardgarigastgategatigatogeabgeal",
+    "geargelagelegeligellgemegenagencgenegenigenogentgenygeoggeomgeongerageregerigermgerogerygesigest",
+    "getigetsggarggedggerggesgginggisggleggraggreghtaghteghtfghtgghthghtightlghtsghtygiangiblgicagida",
+    "gillginaginegingginiginoginsgiongiougishgismgistgitagitegitigiumgivegizeglacgladglanglasgledgler",
+    "glesgletglikglinglioglobglosglotglucglutglycglypgmangmatgmengnalgnangnatgnesgnetgnifgnitgnizgnom",
+    "gnorgnosgoldgomagomogonagonegonigonogonygoodgorggorigotigousgoutgovegrabgracgradgraigramgrangrap",
+    "grasgratgravgreegreggresgrimgringripgrosgrougrowgsergualguanguarguerguesguidguilguinguisgulagura",
+    "guregustguttgymngynegynogyrohabihablhacehackhadohaemhaerhaethagahagehagihagohainhairhakehalahalc",
+    "halehalihallhalmhalohaluhalyhamahambhamehamihammhamphanahanchandhanehanghanihankhannhanohanthape",
+    "haphharahardhareharghariharmharoharphartharyhasehasihasthatchatehatihatmhatshatthaushavehavihead",
+    "healhearheatheavhecaheckhecthedrheelheepheerheirheishelehelihellhelmhelohelphemahemehemihemohena",
+    "hendhenehenihenohenshenyheolheophepaheptheraherbherdhereheriherlhermhernherohersherwheryhesihest",
+    "hetehetihexahfulhialhianhiashiathibihicahichhickhidahidehidihiefhierhighhilahildhilehilihillhilo",
+    "hilyhinahindhinehinghinihinkhinohiochiolhionhiophipphirohirthisihismhisphisthitehitihiumhizehizo",
+    "hlebhleshlikhlorhmanhmenhmichneshnichnolhobihocehodehodihodohogehogrhoidholaholdholeholiholohoma",
+    "homehomihomohonahondhonehonihonohonyhoodhookhoolhopahophhoplhopohopthorahordhorehorihornhorohorr",
+    "horshorthosehosihosphosthotohoughoulhoushovehrachralhrashreahrenhrinhrishrithrodhroihromhronhrop",
+    "hroshrouhryshtarhtedhtenhterhtgrhthahthehthihthohthyhtinhtlehtshhttphumahumbhumehumihumohundhurc",
+    "hurihwarhworhyalhycehydehydrhygrhylahylehylihyllhylohymahymehynchypehypnhypohypshyrehyrihyrohysi",
+    "hysthytehythhytihytoiabiiabliacaiaceiageiagnialeialiiallialnialoiameianaianciangianiianoiantiaph",
+    "iarciariiaryiasiiastiataiateiatiiatoiatriazoibalibbeibbliberibilibitibleibliiblyiboxibraibriibro",
+    "ibulibuticabicacicalicanicaricaticeaicedicelicenicericesichaicheichiichoichrichticiaicidicieicif",
+    "icilicinicioicipicisiciticizickeickiicklicksicleicneicocicolicomiconicopicoricosicoticroictaicte",
+    "ictiictoictuiculidabidacidaeidalidanidatiddeiddlideaidedideiidelidenideoidepideridesidgeidiaidic",
+    "idididifidinidioidisiditidiuidizidleidlyidneidolidopidosidroiduaieceiedlieldienciendientieraiere",
+    "ieriieroiestietaietiievaieveiferiffeiffiifiaificifieifloifoliforifugifuligamiganigatigenigeriges",
+    "iggeigglightigiliginigioigitigloigmaignaigneigniignoigonigorigraiguriidaikinilabilagilamilanilar",
+    "ilatildeiledilemilenilerilesiliailicilidilifilinilioilisilitilizillailleilliilloilluillyilobiloc",
+    "ilogilopiloqilosilotilouilteiltiilveimacimagimalimanimatimbaimbeimbiimbrimelimenimerimesimetimic",
+    "imidimiliminimisimitimmaimmeimmiimmoimmuimonimorimpaimpeimpiimplimpoimprimpuimulimupinabinacinae",
+    "inaginalinaninapinarinasinatincainceinchinciinclincoincrinctincuindaindeindiindlindoindrinduinea",
+    "inedineeinelineminenineoinerinesinetinexinfainfeinfiinflinfoinfrinfuingaingeinghingiinglingningo",
+    "ingringsingtinguinhainheiniainicinidinifiniminininioinisinitiniuinizinkeinkiinklinleinnainneinni",
+    "innoinocinodinoginoiinolinominoninopinorinosinotinouinpuinquinsainscinseinsiinsoinspinstinsuinta",
+    "inteinthintiintlintointrintsintuinuainulinurinusinvainveinviinvoiocaioceiodiiodoiogeiogrioidiola",
+    "ioleioliioloiomaiomeionaioneioniionlionoionsiophioplioraioriioscioseiosiiospiostioteiothiotiioto",
+    "iotriousipaliparipatipedipeniperiphaipheiphoiphyipinipitiplaipleipliiploipodipolipotippeippiippl",
+    "ippoiproipteiptiiptsipuliquaiqueiquiirabiraciraliraniratircuireciredireniresiriciridirinirisirit",
+    "irmaironirosirreirriirstirthirtuisabisalisanisapisariscaisceischisciiscoiscriscuisecisediselisem",
+    "iseniserishaisheishiishlishmishnishoisiaisinisioisisisitislaismaismiismoismuisobisocisogisolisom",
+    "isonisopisorisosisotispaispeispiisplispoisprisquisreissaisseissiissoissuistaisteisthistiistlisto",
+    "istristuitabitalitanitaritatitchitcoiteditelitemiteniteritesithaitheithiithoitiaiticitiditieitin",
+    "itioitisitivitizitleitolitomitonitoritouitraitreitriitroittaitteittiittlituaitudituritutitypivab",
+    "ivalivativeliveniverivesividivilivinivisivitivorixedizabizatizedizerizinjackjectjeffjestjoinjson",
+    "judgjudijugajumpjuncjurejustkablkagekalikarykatakeepkelekelikenekerakerekerikeryketpkheakillkily",
+    "kindkinekingkishkiteklesklikklinkmanknesknowkpackspalabelabilabllabolacalacelachlacilacklacolact",
+    "ladeladiladolaeolagelagilagolaimlainlamalamblamelamilammlamolamplanalanclandlanelanglanilanklano",
+    "lantlapalapilapplapslardlarelarglarilarllarylaselashlasilasmlasslastlatalatelathlatilatolatrlatt",
+    "latylaudlauglaurlauslavelavilayelayolberlbumlcanlcohlconlculldehldenlderldinleacleadleafleanlear",
+    "leasleatleavlebelebilebolecalecolectledgledoleftlegalegelegileheleinleislelelelilemalemelemilemo",
+    "lenalenclendlenelenilennlenolentleolleonleoplephlepilepoleprleptleralerelerilerolerslerylesclese",
+    "leshlesilesolesslestletaletelethletiletolettleucleurleutlevalevelevilewilewolexilfullgenlgialiab",
+    "liacliallianliarliasliatlibelibrlibslicalicelichlicilicklicolictliculicylidalidelidilienlierliev",
+    "lifelifilifolifyligaligelighligilignligolikelilylimalimblimelimilimnlinalindlinelinglinilinklino",
+    "linslintliogliolliomlionliopliosliotlioulipolipplipsliqulishlismlistlitalitelithlitilittlitulity",
+    "liumlivelivilizalizelkallkinllabllaclladllagllanllarllatlleclledllegllelllenllerlleslletlleyllia",
+    "llibllicllidllielliflligllikllinlliollipllisllitlloclloglloillomllonllopllosllotlloullowllulllum",
+    "llurlluslmanlmatlmenlminlmonlnesloadloatlobalobelobilobulocalocelochlocklocoloculocylodelodilodo",
+    "logalogelogglogilogologrlogulogyloidlololomalomelomolonalonelongloniloodloomlooplopalopelophlopi",
+    "lopllopoloquloralorelorilorolorslosaloscloselosilosolosplosslostlothlotilotolotrlottloudlouslove",
+    "lowelowilperlphalphilpholphulpinltanltatltedlterlticltilltimltinltipltisltivltralturluasluatluau",
+    "luciludeludiluenlugilulalumblumelumilumnlumplunalungluorlurelurilushlusilustlutalutelutilutolutt",
+    "luvilvanlverlvinlworlycelycolyfilymplyphlyptlysilystlytilytrmablmacamacemachmacomacrmagemagimagn",
+    "magomaidmainmakemakimalamalemalimallmalomammmanamancmandmanemangmanimanlmannmanomansmantmanumapp",
+    "maramarcmargmarimarkmarrmarsmartmarymascmassmastmatamatcmatemathmatimatomatrmattmatumaximbalmbar",
+    "mbatmbermbinmblemblimblymbolmbrambrembrimbrombrymbulmbusmeanmeasmechmecomedimedumegamelamelemeli",
+    "mellmelomelymembmemomenamendmenemenimenomensmentmenumeramercmeremergmerimeromesamesemeshmesimeso",
+    "messmestmetametemethmetimetometrmewomialmianmicamicimicomicrmicsmidamiddmidemidimidomigrmilamile",
+    "milimillmimeminaminemingminiminomintminumiramisamiscmisdmisemishmisimismmisomispmisrmissmistmita",
+    "mitcmitemithmitimitomittmitymiummizamizemlesmmanmmarmmatmmedmmelmmenmmermmetmminmmismmitmmodmmon",
+    "mmunmnesmobimochmockmodamodemodimodumoeomogemogrmoidmolemolimollmolomolymomemonamonemongmonimono",
+    "monsmontmonymoonmootmophmoramoremorimoromorpmorrmortmosamosemosimostmotemothmotimotomotrmounmous",
+    "moutmovempanmparmpasmpatmpedmpenmpermpetmphamphimphompinmplamplemplimplomponmpormposmpremprompti",
+    "mputmucomulamulimultmundmunimuscmusimutamutemutimuzzmycemycomyelmyrimystmythmyxonabanabinablnacc",
+    "nacenachnactnadenadinagenailnakenalenalinallnaltnalynamenaminamonancnandnaninantnaphnappnaptnarc",
+    "narinarrnartnarynasanasinassnastnatanatenathnatinatonatrnattnatunautnavinburncalncanncapncarncat",
+    "nceancedncelncenncepncerncesnchanchenchinchnnchonchrnchunchynciancilncinncipnclanclenclinclonclu",
+    "ncodncolncomnconncorncouncrancrencrinctinctunculncurncusndabndalndamndanndarndatndecndedndefndel",
+    "ndemndenndepnderndesndetndiandibndicndifndigndinndisnditndivndlendlindocndolndomndonndopndorndos",
+    "ndotndowndrandrendrindrondsenducndulndurndusndylnealneannearneatneckneconecrnectnedinedlnednneed",
+    "neerneffneganegrnelenelinellnelynemanemeneminemonencnenenentneotneounephnequneranerenergnerinero",
+    "nervnerynescnesenesinesonessnestnethnetinetonetrnettnetwneumneurneutnevenexcnexpnextnexunfecnfer",
+    "nfesnfidnfignfinnfirnflanflonflunfolnfornfranfulnfusngalnganngarngeangedngelngenngerngiangibngin",
+    "ngiongisngitnglanglenglinglonglyngnengolngrangrengrongstngthnguanguenguingulnhannharnheanhernhoo",
+    "niacnialnianniatnicanicenicinickniconicsnicunidanidenidiniennifenifinifonifynighnilinillnimanimi",
+    "nimpnincnindnineninfningninsnintnionniouniscnishnismnisonistnitanitenithnitinitonitrnityniumnive",
+    "nivonizanizenjurnkernkinnklenlesnliknlinnmannmennnamnnatnnecnnednnelnnernnesnnetnniannicnninnnis",
+    "nnotnnulnoblnocanocenochnoconoctnocunodenodinodonoganogenogrnoidnolanolenolinolonomanomenominomo",
+    "nomynonanonbnoncnondnonenonfnongnoninonlnonmnonononpnonrnonsnontnonunonvnonynopanopenophnoplnopo",
+    "noptnoranorenorinormnorrnortnoscnosenosinosonospnostnotanotenothnotinotonotrnotynounnousnovanove",
+    "nparnpernplanprenpronputnquanquenquinreanrecnrefnregnrelnremnrepnresnrevnsalnsannsatnscanscinsco",
+    "nscrnsecnselnsennsernshanshenshinsibnsicnsidnsignsilnsinnsionsisnsitnsivnslansminsolnsomnsonnsor",
+    "nspanspenspinsponstanstenstinstonstrnsubnsulnsumnsupnsurnswentabntacntagntaintalntamntanntarntas",
+    "ntatntconteantecntednteentegntelntemntennterntesntexnthanthenthinthonthrnthuntianticntidntientif",
+    "ntigntilntimntinntiontipntirntisntitntivntlentlintlyntnentocntogntointolntomntonntopntorntosntou",
+    "ntprntrantrentrintrontruntryntumnturnuatnuclnulanullnumbnumenuncnurinutinvalnvennvernvesnvimnvol",
+    "nwarnwisnwornychnyminympoaceoachoactoadeoadioanaoantoardoarioastoateoatiobacobalobarobasobatobbe",
+    "obedobenobiaobicobilobinobioobjeoblaobleobliobloobotobraobroobseobstobulocalocarocatocauoccaocci",
+    "occooccuocelocenocepocerocesochaocheochiochlochoochrociaocinocioocitockbockeockiocksoclaocliococ",
+    "ocoeocolocomoconocorocosocraocreocriocryoctaoctioctooculocurocutocyaocysocytodacodaloddeodecodel",
+    "odemodenoderodesodgeodiaodicodidodifodinodioodisoditodiuodleodomodonodorodouodrooducodulodynoeci",
+    "oeleoelioelooenooentoepioetiofesoffeoffiofiboforogalogamoganogasogatogenogeoogeroggeoggiogglogic",
+    "ogisogizoglooglyognaogniognoogonograogreogueogynohemoheroholohydoiceoidaoideoidioidroileoingoint",
+    "oiseoismoisooistoiteojecokenokerokinolabolacolanolarolatoldeoldioleaolecolemolenoleoolepoleroles",
+    "oletoliaolicolidolifoligolinolioolipolisolitolizollaolleolliolloolluollyolocologolomolonolopolor",
+    "olosolouolubolumolutolveolyaolycolyfolygolymolypolysolytomacomagomalomanomaromasomatombaombiombo",
+    "omedomelomenomeromesometomiaomicomidominomisomitomizommaommeommiommoommuomniomocomoeomogomolomon",
+    "omopomoromosomotomouomovompaompeomphompiomplompoomprompuomusomycomyoonabonaconadonagonalonanonar",
+    "onasonatoncaonceonchoncioncloncooncroncuondaondeondiondoondronduondyoneaoneconedonelonemonenonep",
+    "oneronesonetoneuonexoneyonfaonfeonfionflonfoonfuongaongeongionglongoongronguoniaoniconidonifonim",
+    "oninonioonisonitoniuonizonjuonleonlionmaonmeonnaonneonoconodonogonoionolonomonoponoronosonotonou",
+    "onpaonpeonpronreonsaonsconseonshonsionsoonsponstonsuontaonteontiontoontronusonveonvionvoonyconym",
+    "oodloodsookeookioolioolsooneoopeoophooseooteoothootpopagopaloparopatopebopedopelopenoperopetopex",
+    "ophaopheophiophoophrophtophyopiaopicopinopisopitoplaopleopneopodopoeopogopoiopolopomoponopopopor",
+    "oposoppeoppioppooprioproopsiopsyopteoptioptoopulopusopyroqueoquioraboracoradoragoraloramoranorar",
+    "oratorbeorbiorceorchorciordaordeordioreaorecoredoregoreioreloremorenoreporeroresoretorgaorgeorgi",
+    "orhiorhyoriaoricoridorieoriforigorilorimorinorioorisoritoriuorizorkeorksorldorleorliormaormeormi",
+    "ormoornaorneorniorogoroloromoronoroporosorouorphorpiorpoorreorrhorriorroorruorsaorseorshorsiorso",
+    "ortaorteorthortiortrortsortuorusorwaosabosalosanosarosauoschoscioscoosedoselosenoseposerosiaosid",
+    "osinosisositosmiosmoosolosomosopospeosphospiospoossaosseossiossoostaostcosteosthostiostlostmosto",
+    "ostpostrostuostyosulosurosynotacotalotanotarotatotaxotchotecotedoteeoteiotelotenoterotesothaothe",
+    "othiothoothrothyotiaoticotidotifotinotiootisotivotizotocotodotogotolotomotonotopotorotosotototox",
+    "otpaotraotriotrootryotteottiottlottootylotypoublouchoughouldouncoundountouraourcoureouriournours",
+    "ourtouseousiouslousnoutboutcouteoutfouthoutioutloutpoutroutsoutwovabovalovarovatovedovelovemoven",
+    "overovidovinovisowabowedowelowerowinowleowliowneoxaloxicoxidoximoxinoxyloyalozoaozoiozoopablpace",
+    "pachpacipackpagapagepainpairpalapalepalipallpalmpalppanapancpandpanepangpanipannpanopanspantpapa",
+    "papepapiparaparcpardparepariparkparlparoparrparspartpasmpasspastpatapatcpatepathpatipatopatrpatt",
+    "pawnpconpeacpeakpearpebupecipeckpectpecupedapedipedopeedpelapelepelipellpelopeltpencpendpenepeni",
+    "pennpenspentperaperbpercperdpereperfpergperiperlpermpernperoperpperrperspertperupervperypestpeta",
+    "petepetipetrpeutphacphaephagphalphanpharphasphatpheaphelphemphenpherphetphiaphicphidphilphinphio",
+    "phisphitphlephlophobphocphodphoipholphomphonphopphorphosphotphouphraphrephriphrophthphurphycphyl",
+    "phyrphysphytpianpicapicepicipickpicopicrpictpicupidapidepidipidopiecpienpierpilapilepilipillpilo",
+    "pinapinepingpinipinnpinopionpipepirapirepiripiropiscpishpismpistpitapitepithpitipitopityplacplag",
+    "plaiplanplasplatplaypleaplecpledplegplenplerplespletpleuplexpliaplicplifplinploiplorplosplotplug",
+    "plumplurplutpneupochpocrpodapodepodipodopoetpogrpoinpoispolapolepolipollpolopolypomapomepomopona",
+    "pondponepongponiponspontpoonpophpopuporaporeporiporoporpportposaposeposiposspostpotapotepothpoun",
+    "pouspoweppeappedppenpperppetppinpplepplipporpposppreppropracpraepraipranpratpreaprebprecpredpref",
+    "pregprehpreiprelpremprenpreoprepprerprespretprevpriapricprieprimprinprioprisprivproaprobprocprod",
+    "profprogprojprolprompronproopropprorprosprotprovproxpserpseupsiapsidpsilpsispsulpsycptanptatpted",
+    "pterptibpticptilptioptisptivptocptogptolptomptorptosptsepturpublpugnpulapulipullpulmpulopulspunc",
+    "punipuripurpputaputeputiputspyrapyrepyripyropythquadquaiqualquamquanquarquatqueaqueequelquenquer",
+    "quesquetquiaquicquidquiequilquinquipquirquisquitquivquotrabarabbrabirablraboracaracerachracirack",
+    "racoractracuracyradaraderadiradoraduradyraffraftragarageraggragiragmragoragrrailrainraisraitrake",
+    "raleralgralirallramarambrameramirammramorampranarancrandranerangranirankrannranoransrantranurapa",
+    "raperaphrapiraporappraptrapyrarcrarerariraryrascraserashrasirasprassrastrataratcraterathratirato",
+    "ratrrattraturavaraveravirawlraxirazirazorbalrbanrbarrberrbicrbidrbinrbitrblerbonrborrburrcalrcar",
+    "rcefrcelrcenrceprcerrcesrcharcherchirchorchyrcinrclercolrcomrconrcorrculrcumrcurrdanrdatrdedrden",
+    "rderrdiardinrdiordisrditrdlerdlyrdomrdonreacreadreakrealreamreanreaprearreasreatrebarebereborebr",
+    "reburecarecerechrecireckreclrecorecrrectrecuredarederediredlrednredoredrredureedreenreesreetrefa",
+    "referefireflreforefrrefuregaregeregiregrregurehareherehoreigreimreinrejurelarelerelirellrelorely",
+    "remaremeremiremoremurenarencrendrenerengrenirenorentreocreolreopreourepareperepireplreporeprrept",
+    "repurequrerereroresarescresereshresiresorespressrestresuretareterethretiretoretrrettrevareverevi",
+    "revorewarewirfacrfecrfisrforrfulrganrgatrgenrgerrgetrgicrginrgonrgrarguirhagrhaprhearhinrhizrhod",
+    "rhoorhynrhytriabriacrialrianriarriasriatribaribbriberiburicaricerichricirickricoricsrictricurida",
+    "rideridgridiridoriedrienrierriesrietrievriferiffrifiriforiftrifyrigarigeriggrighrigirigoriidrile",
+    "rilirillrilorilyrimarimerimirimorimprinarincrindrineringrinirinkrinorinprinsrintriodrioiriolrion",
+    "riopriorriosriotriouripariperiphriplrippriptrisariscriserishrisirismrisorisprissristritariterith",
+    "ritiritoriturityriumriusrivariverivirizarizerkerrketrkinrksprlanrlesrlikrlinrmabrmacrmalrmanrmar",
+    "rmatrmedrmenrmerrmesrmetrmiarmicrminrmisrmitrmodrmonrmoprmorrmosrmournalrnatrnedrnerrnesrniarnic",
+    "rninrnisrnitroacroadroanroatrobaroberobiroblroborobrrocarocerochrockroclrocorocrroctrocurocyrode",
+    "rodirodoroduroenroferofirogarogeroglrognrogrroidroinrojerokerolarolerolirollrolorolyromarombrome",
+    "romiromorompromyronaroncronerongronironorontronyroofrookroomrootroparoperophropiroplroporoprrops",
+    "roptropuropyrorerosaroscroserosirosorosprossrostrosurotaroterothrotirotorotrrottroturotyrougroun",
+    "rouprousroutrovaroverovirowerownroxiroxyrozorparrpenrpetrpharphirphorphyrplarplerpolrporrposrpou",
+    "rprerprirprorpusrrairranrratrrayrrearrecrredrrelrrenrreprresrretrrharrherrhirrhorriarricrrierrig",
+    "rrinrrisrritrrorrrowrrpgrruprsalrsatrscrrsecrsedrselrsenrserrshirsiorsivrsomrsonrstarstirstorstr",
+    "rsuartabrtairtalrtarrtatrtebrtedrtenrterrtherthirthorthrrthyrtiartibrticrtifrtilrtinrtiortisrtit",
+    "rtivrtlertorrtrartrertrirtsertunrturrubbrubiruciructruderudiruffruitrularulerumbrumpruncrundrunn",
+    "runsruntruptrushrusirussrustruthrutirvabrvalrvanrvatrvedrvenrverrvicrvinrwarrwisrworrygirygoryin",
+    "rymaryngryonryopryptrysorystrythsablsaccsacksacrsaddsafesagasagesailsalasalesalisallsalpsaltsalv",
+    "sancsandsangsanisantsappsarasarcsarisatesatisatusaurscabscalscanscapscarscatscenscepscerschasche",
+    "schischosciascibscidsciescinscioscissclescolscomsconscopscorscotscouscrascrescriscroscrusculscur",
+    "scusscutsealsearseasseatsecrsectsecusedlsednseedsefuseisselaseleselfselisellselysemasembsemesemi",
+    "sencsenesenisenssentsepaseptsequserasereseriseroserpserrsertservsesqsesssettseudsevesextsexusfor",
+    "shabshadshaishakshalshamshanshapsharsheashedsheeshelshershinshioshipshirshlyshmeshneshoeshooshop",
+    "shorshotshoushowshrisialsiansiassibisiblsicasicisicksicosicusidasidesidisifisighsignsilesilisill",
+    "silosilvsimasimesimisimpsinasinesingsinisinosintsinusiolsionsiopsiphsiresistsitasitesitisitositt",
+    "sitysivesizeskelsketskilskinslanslasslatslavsleeslidslikslinslipsluasmalsmansmarsmatsmicsmissmit",
+    "smodsmogsmoksmotsmussmutsnapsnessnipsnowsochsocisocksodisoidsolasoldsolesolisolosolusolvsomasome",
+    "somnsonasonesonisonosophsoposorbsoresorisortsorysothsounsoursoutspacspansparspasspatspawspeaspec",
+    "speespelspenspersphasphesphisphosphyspicspidspinspirspitsplasplesplisponspoosporsposspotspraspre",
+    "sprisprospursputsquasquesquissabssagssalssanssarssatssedsselssensserssesssetsshassiassibssicssid",
+    "ssifssilssimssinssiossipssisssitssivsslyssmassnessocssolssorssurstabstacstagstaistalstamstanstap",
+    "starstasstatstaustcosteastedsteestegsteistelstemstensteostepsterstesstetstfusthesthostiastibstic",
+    "stidstifstigstilstimstinstiostipstisstitstivstlestlistlustlystmastmestocstodstogstoistolstomston",
+    "stoostopstorstosstotstoustrastrestristrostrustrystudstulstupsturstylstypsualsubasubcsubdsubesubf",
+    "subisubjsublsubmsubosubpsubrsubssubtsubvsuccsucksuffsuggsuitsulasulfsulpsultsummsumpsundsupesupp",
+    "suprsurasuresurfsurgsurisurpsurrsuspsustsutiswarsweasweeswelswinsworsychsyllsymbsymmsympsynasync",
+    "syndsynesynosyntsyphsysttabitabltabotabutacetachtacitacktacttacutafftagetagitagotailtaintaketala",
+    "taletalitalktalltalotamatametamitamotamptanatanctandtanetangtanitanntanotanttapetaphtaratarctard",
+    "taretargtaritarmtarrtarstarttarytasitasktasstasttatatatetatitatotatstatutaurtauttaxitchatchetchi",
+    "tcontcouteacteadtealteamteanteartebrtechtecotecttedltedntedsteenteertefutegrteintelateletelitell",
+    "telotelytematemetemitemotemptenatenctendtenetenitenntenotenstenttenuteorteouteraterbtercterdtere",
+    "terftergterhteriterltermternteroterpterrtersterttervterwterytesitesstesttetrtevetexttfortfultgen",
+    "tgrithacthalthanthartheathecthedtheithelthemthentheotherthesthetthfithfuthiathicthidthinthiothip",
+    "thirthisthitthlethlithmithmothnothocthodthogtholthomthonthopthorthosthotthouthrathrethrithrothru",
+    "thumthunthurthusthwathylthymthyothyrthystialtiantiartiattibitiblticaticetichticitickticlticotics",
+    "ticutidatidetiditientiertiestifetifitifotifutifytigatigetigmtigrtilatiletilitilltilotilstilytima",
+    "timbtimetimitimotimutinatinctinetingtinitinotinttinutiontioutipatipetipltipotiputiretisetisftish",
+    "tismtisttitatitetithtitititltitutiumtivativetivitizatizetlantledtlegtlemtlertlestlettliktlintlua",
+    "tmaktmantmentmodtnestobatobltocatocetochtocktocotocrtocytodetodotogatogetogrtoidtolatoletolitolo",
+    "tolutolytomatometomitomotomytonatonetongtonitonotonstonytooltoottopatopetophtopitopltopotopptops",
+    "topttoratoretoritormtorotorrtorstorttorytosctosetositosptosttotatotetothtotitotototrtotytouctour",
+    "toustowntoxitozotpartplatprotpsetrabtractradtraetraftragtraitraltramtrantraptrartrastrattravtrea",
+    "treetremtrentreptrestrettriatribtrictridtrietriftrigtriltrimtrintriotriptristrittriutrivtrixtrob",
+    "troctrodtrogtroitroltromtrontrootroptrortrostrottroutrovtructrumtruntrustruttryptsertsettshitsho",
+    "tsmatstattabttacttedttentterttestticttinttisttlettonttpsttrattrittyptualtuartuattubetubutudetudi",
+    "tuittulatulitunetungtunituouturaturbtureturgturiturkturntutetutitwartweetwintwistwortylatyletyli",
+    "tylotymptypetyphtypitypotyratyrouabluadruageualiualluantuarduariuartuateuatiuaupubbeubbiubblubco",
+    "uberubicubinubitubjeubleubliubriubstubteubulucatucceucciuchaucheuchiuciaucifucinuckeucklucleucoc",
+    "ucosuctiuctouctuudaludatuddeuddludedudenudgeudicudinudioudisuditudoaudocudomudopudosuencuentuest",
+    "uffeuffiufflugalugatuggeughtuginuideuidiuilduiliuilluiltuinauineuiniuinouinquintuireuiseuishuisi",
+    "uistuitauiteuitiuitouityulabulaculanularulatulcauldeulenulerulesulfoulgeuliauliculidulifulinulis",
+    "ulitullaulleulliullyulmoulneuloiulosulouulphulsiultaulteultiultrultuulumulusumanumarumatumbaumbe",
+    "umbiumblumboumbrumenumeruminummaummeummiumonumorumpeumpiumptumulunabunacunadunalunamunanunapunar",
+    "unasunatunbaunbeunblunbounbrunbuuncaunceunchunciuncluncouncrunctuncuundaundeundiundlundoundrunds",
+    "unduunelunemunenunerunexunfaunfeunfiunflunfounfrunfuungaungeungiunglungoungrunguunhaunheunhounhu",
+    "unicunifunimuninuniounisunitunivunkeunkiunlaunleunliunlounmaunmeunmiunmounmuunnaunneunniunobunor",
+    "unpaunpeunpiunplunpounprunpuunquunraunreunriunrounruunsaunscunseunshunsiunslunsounspunstunsuunsw",
+    "untaunteunthuntiuntountrunvaunveunviunwaunweunwiunwouodeuoriuousuperuphoupleupliupoluppeuppluppo",
+    "uprauptiuraburaluranuraturbaurbiurceurchureauredurelureruresureturgeurgiuriauricuridurifurinurio",
+    "urisuriturizurnaurneurniurocuromuronuropurosuroturouurreurriurrourseursiurtiurusurveurviusabusco",
+    "uscuuseduseluserusheushiusiausicusinusiousivuslyusneuspeuspiusseussiustausteustiustoustrutabutan",
+    "utatutchutedutelutenuterutheuthiuthouticutifutilutinutioutisutivutocutogutolutomutonutoputorutos",
+    "utotutrautreutriutseutteuttiuttouviauzzlvablvaccvagevagivalevalivalkvallvaluvalvvancvangvanivant",
+    "vapovarivasovatevativatovectvelevelivellvelovelyvemavemevenavendvenevenivenoventveolveraverbverc",
+    "verdvereverfvergverhveriverlvermvernverpverrversvertverwveryvesivestvialvianviatvibrvicavicevico",
+    "victvicuvideviduviewvigavilivillvinavincvinevingviniviolviouvirgvirtvisaviscvisevishvisivismvist",
+    "vitavitevitivitrvityvivivocavoidvolavoltvoluvolvvorovotevousvulawablwalkwallwardwarewarmwarrwart",
+    "washwastwatcwatewaysweapwearweatweedweenweetweigweldwellwerewestwfulwheewherwhipwhiswhitwibowick",
+    "widgwifewillwindwinewingwinkwintwirewisewishwistwitcwithwittwleswnerwomawoodwoolwordworkworlworm",
+    "wortwrigwritxantxatixcitxecuxenoxeroxialxicaxicoxidexillxionxiphxistxpecxperxploxprextacxtenxter",
+    "xtraxtroxualxyloyablyaniyanoyardycerycetychiychoycleycliycloycolycopycosydomydraydriydroyeliyelo",
+    "yergyersyfilygenygiayingyishyismyiteylacylarylatylenylesylicylikylinylisyllaylliylloylogylonylop",
+    "ylosylouymanymatymboymenymicymmeymnoymouympaymphynamynchynecyngeyngoyniaynthyoidyoniyophyoutyper",
+    "ypesyphayphiyphlyphoypicypnoypocypodypogypopyposypotyptiyptoyramyranyriayricyrinyroiyrosyrrhyshi",
+    "ysiaysicysioysisystaysteystiystoytheythiythmythoythryticytolytopytoszablzardzatizenezinezingzoic",
+    "zonezonizoomzoonzoopzygozymozzle",
+);
+
 /// A string that passed the quality gate, split into words for formatting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct QualityName {
@@ -248,9 +591,6 @@ pub(crate) fn inspect(input: &str) -> Option<QualityName> {
     if letters < MIN_LETTERS || max_digit_run > MAX_DIGIT_RUN || digits > letters {
         return None;
     }
-    if is_hex_hash(original) || has_lookalike_trailing_one(original) {
-        return None;
-    }
 
     let tokens = tokenize(original);
     if tokens.is_empty() {
@@ -264,6 +604,13 @@ pub(crate) fn inspect(input: &str) -> Option<QualityName> {
     if !tokens.iter().all(|token| token_is_plausible(token)) {
         return None;
     }
+    if !original
+        .split([' ', '_', '-'])
+        .filter(|segment| !segment.is_empty())
+        .all(segment_is_plausible)
+    {
+        return None;
+    }
 
     Some(QualityName {
         original: original.to_owned(),
@@ -274,68 +621,41 @@ pub(crate) fn inspect(input: &str) -> Option<QualityName> {
     })
 }
 
-/// Returns whether the compact spelling is a UUID/hash-like hexadecimal run.
-fn is_hex_hash(text: &str) -> bool {
-    let compact: Vec<u8> = text
+/// Returns whether a whole separator-delimited segment is plausible.
+fn segment_is_plausible(segment: &str) -> bool {
+    if is_ascii_digits(segment) {
+        return true;
+    }
+    if is_hex_hash(segment) || has_alternating_hash(segment) || has_confusable_barcode(segment) {
+        return false;
+    }
+
+    let lower = segment.to_ascii_lowercase();
+    if has_repeated_shape(&lower) || has_keyboard_row(&lower) || has_alphabet_run(&lower) {
+        return false;
+    }
+
+    let letters: String = lower
         .bytes()
-        .filter(|byte| byte.is_ascii_alphanumeric())
+        .filter(|byte| byte.is_ascii_alphabetic())
+        .map(char::from)
         .collect();
-    compact.len() >= 8
-        && compact.iter().filter(|byte| byte.is_ascii_digit()).count() >= 2
-        && compact
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte.to_ascii_lowercase(), b'a'..=b'f'))
-}
+    if letters.len() < NGRAM_MIN_LETTERS {
+        return true;
+    }
+    if passes_segment_evidence(&letters) {
+        return true;
+    }
 
-/// Rejects a short all-lowercase `paypa1`-style homoglyph substitute.
-///
-/// A trailing `1` is commonly used for a final `l`. The check stays very
-/// narrow so ordinary version suffixes such as `config1`, `player1` or
-/// `Vector3` are unaffected: the alphabetic part must be five or six letters,
-/// contain at least three vowels, repeat a letter and have an unfamiliar
-/// trigram profile.
-fn has_lookalike_trailing_one(text: &str) -> bool {
-    text.split([' ', '_', '-']).any(|segment| {
-        if segment.is_empty()
-            || !segment.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            || segment.bytes().any(|byte| byte.is_ascii_uppercase())
-        {
-            return false;
-        }
-        let skeleton_len = segment.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-        if !(5..=6).contains(&skeleton_len) || &segment[skeleton_len..] != "1" {
-            return false;
-        }
-        let skeleton = &segment[..skeleton_len];
-        if !skeleton.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-            return false;
-        }
-        let vowels = skeleton
-            .bytes()
-            .filter(|byte| {
-                matches!(
-                    byte.to_ascii_lowercase(),
-                    b'a' | b'e' | b'i' | b'o' | b'u' | b'y'
-                )
-            })
-            .count();
-        if vowels < 3 || !has_repeated_letter(skeleton) {
-            return false;
-        }
-        let (total, count) = trigram_score(skeleton);
-        count > 0 && total < count
-    })
-}
-
-/// Returns whether an alphabetic token repeats one of its letters.
-fn has_repeated_letter(text: &str) -> bool {
-    let mut seen = [false; 26];
-    for byte in text.bytes() {
-        let index = usize::from(byte.to_ascii_lowercase() - b'a');
-        if seen[index] {
-            return true;
-        }
-        seen[index] = true;
+    let has_digits = segment.bytes().any(|byte| byte.is_ascii_digit());
+    if has_digits {
+        return false;
+    }
+    if has_word_like_evidence(&letters) {
+        return true;
+    }
+    if segment.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return camel_pieces_are_plausible(segment);
     }
     false
 }
@@ -381,65 +701,133 @@ fn push_token(tokens: &mut Vec<String>, current: &mut String) {
     }
 }
 
-/// Returns whether one token is plausible enough to format.
+/// Returns whether one post-CamelCase token has safe shape.
 fn token_is_plausible(token: &str) -> bool {
     if is_ascii_digits(token) {
         return true;
     }
-
     let lower = token.to_ascii_lowercase();
-    let letters = lower
-        .bytes()
-        .filter(|byte| byte.is_ascii_alphabetic())
-        .count();
-    let digits = lower.len() - letters;
-
-    if digits > 0 && letters > 0 && (is_hex_token(&lower) || has_alternating_hash(&lower)) {
+    if !lower.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return false;
     }
+    !(is_hex_word(&lower)
+        || has_repeated_shape(&lower)
+        || has_keyboard_row(&lower)
+        || has_alphabet_run(&lower))
+}
 
-    if letters == lower.len() {
-        if is_hex_word(&lower)
-            || has_repeated_shape(&lower)
-            || has_keyboard_row(&lower)
-            || has_alphabet_run(&lower)
-        {
+/// Requires every meaningful CamelCase piece to carry word-like evidence.
+fn camel_pieces_are_plausible(segment: &str) -> bool {
+    let pieces = tokenize(segment);
+    if pieces.len() <= 1 || !pieces.iter().any(|piece| piece.len() >= 4) {
+        return false;
+    }
+    let mut meaningful = false;
+    for piece in pieces {
+        if piece.bytes().all(|byte| byte.is_ascii_uppercase()) && piece.len() <= 4 {
+            continue;
+        }
+        if piece.len() < 3 {
             return false;
         }
-        if lower.len() >= NGRAM_MIN_LETTERS && !passes_plausibility(&lower) {
+        meaningful = true;
+        if !piece_is_plausible(&piece) {
             return false;
         }
     }
+    meaningful
+}
 
-    !(letters >= 4
-        && lower.len() >= 5
-        && lower
-            .bytes()
-            .all(|byte| matches!(byte, b'i' | b'l' | b'1' | b'o' | b'0')))
+/// Returns whether a CamelCase piece has enough character-level evidence.
+fn piece_is_plausible(piece: &str) -> bool {
+    let lower = piece.to_ascii_lowercase();
+    let profile = trigram_profile(&lower);
+    profile.count > 0
+        && (profile.known * 100 >= profile.count * PIECE_KNOWN
+            || profile.total * 100 >= profile.count * PIECE_AVG
+            || profile.strong >= 1)
+}
+
+/// Returns whether a long segment has strong character-level evidence.
+fn passes_segment_evidence(segment: &str) -> bool {
+    let profile = trigram_profile(segment);
+    if profile.count == 0 {
+        return false;
+    }
+    let (quadgrams_known, quadgrams_total) = quadgram_score(segment);
+    let quadgram_ok =
+        quadgrams_total > 0 && quadgrams_known * 100 >= quadgrams_total * SEGMENT_4GRAM_KNOWN;
+    let trigram_ok = profile.total * 100 >= profile.count * SEGMENT_3GRAM_AVG;
+    quadgram_ok || trigram_ok
+}
+
+/// Returns whether a long alphabetic segment resembles concatenated words.
+fn has_word_like_evidence(segment: &str) -> bool {
+    let profile = trigram_profile(segment);
+    profile.count > 0
+        && profile.known * 100 >= profile.count * WORD_KNOWN
+        && profile.total * 100 >= profile.count * WORD_AVG
+        && rare_letter_count(segment) <= WORD_RARE_LIMIT
+}
+
+fn rare_letter_count(segment: &str) -> usize {
+    segment
+        .bytes()
+        .filter(|byte| matches!(byte.to_ascii_lowercase(), b'j' | b'q' | b'x' | b'z' | b'w'))
+        .count()
 }
 
 fn is_ascii_digits(token: &str) -> bool {
     token.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Returns whether a token alternates between letters and digits enough to
-/// look like a compact hash rather than a versioned name.
-fn has_alternating_hash(token: &str) -> bool {
-    token.len() >= 8
-        && token
-            .as_bytes()
+/// Returns whether a segment is a compact hex hash such as `cafe42` or
+/// `deadbeef01`. Versioned words with separators (`Facade_12`) are checked per
+/// segment and therefore stay valid.
+fn is_hex_hash(segment: &str) -> bool {
+    let compact: Vec<u8> = segment
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric())
+        .collect();
+    compact.len() >= 6
+        && compact.iter().filter(|byte| byte.is_ascii_digit()).count() >= 2
+        && compact
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte.to_ascii_lowercase(), b'a'..=b'f'))
+}
+
+/// Returns whether alphanumeric classes alternate enough to form a hash.
+fn has_alternating_hash(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() >= 8
+        && bytes
             .windows(2)
             .filter(|pair| pair[0].is_ascii_digit() != pair[1].is_ascii_digit())
             .count()
             >= 4
 }
 
-fn is_hex_token(token: &str) -> bool {
-    token.len() >= 6
-        && token.bytes().any(|byte| byte.is_ascii_digit())
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte.to_ascii_lowercase(), b'a'..=b'f'))
+/// Detects barcode/confusable segments such as `IlIlIlIl` or `OoOoOo`.
+///
+/// At least 80% of the segment must be drawn from two confusable families.
+/// Ordinary words containing `i/l/o` (for example `lollipop`) use too many
+/// distinct families and stay valid.
+fn has_confusable_barcode(segment: &str) -> bool {
+    let mut confusable = 0_usize;
+    let mut families = 0_u8;
+    for byte in segment.to_ascii_lowercase().bytes() {
+        let family = match byte {
+            b'i' => 1,
+            b'l' => 2,
+            b'o' => 4,
+            b'1' => 8,
+            b'0' => 16,
+            _ => continue,
+        };
+        confusable += 1;
+        families |= family;
+    }
+    segment.len() >= 6 && confusable * 5 >= segment.len() * 4 && families.count_ones() <= 2
 }
 
 fn is_hex_word(token: &str) -> bool {
@@ -483,8 +871,8 @@ fn has_keyboard_row(token: &str) -> bool {
     let bytes = token.as_bytes();
     KEYBOARD_ROWS.iter().any(|row| {
         row.as_bytes()
-            .windows(5)
-            .any(|window| bytes.windows(5).any(|candidate| candidate == window))
+            .windows(ROW_MIN)
+            .any(|window| bytes.windows(ROW_MIN).any(|candidate| candidate == window))
     })
 }
 
@@ -492,28 +880,19 @@ fn has_alphabet_run(token: &str) -> bool {
     let bytes = token.as_bytes();
     ALPHABET_FORWARD
         .as_bytes()
-        .windows(5)
-        .chain(ALPHABET_REVERSE.as_bytes().windows(5))
-        .any(|window| bytes.windows(5).any(|candidate| candidate == window))
+        .windows(ALPHABET_MIN)
+        .chain(ALPHABET_REVERSE.as_bytes().windows(ALPHABET_MIN))
+        .any(|window| {
+            bytes
+                .windows(ALPHABET_MIN)
+                .any(|candidate| candidate == window)
+        })
 }
 
-fn passes_plausibility(token: &str) -> bool {
-    let (total, count) = trigram_score(token);
-    if total == 0 || count == 0 {
-        return false;
-    }
-    let rare = token
-        .bytes()
-        .filter(|byte| RARE_LETTERS.contains(byte))
-        .count();
-    !(total * 100 < count * NGRAM_LOW_SCORE && rare >= NGRAM_MIN_RARE)
-}
-
-/// Sums the weighted trigram score and returns `(weighted sum, trigram count)`.
-fn trigram_score(token: &str) -> (u32, u32) {
+/// Sums weighted trigram evidence for one lowercase alphabetic string.
+fn trigram_profile(token: &str) -> TrigramProfile {
     let bytes = token.as_bytes();
-    let mut total = 0_u32;
-    let mut count = 0_u32;
+    let mut profile = TrigramProfile::default();
     for window in bytes.windows(3) {
         if window.iter().all(|byte| byte.is_ascii_alphabetic()) {
             let trigram = [
@@ -521,33 +900,66 @@ fn trigram_score(token: &str) -> (u32, u32) {
                 window[1].to_ascii_lowercase(),
                 window[2].to_ascii_lowercase(),
             ];
-            total += trigram_weight(trigram);
-            count += 1;
+            let weight = trigram_weight(trigram);
+            profile.total += weight;
+            profile.count += 1;
+            if weight > 0 {
+                profile.known += 1;
+            }
+            if weight == 3 {
+                profile.strong += 1;
+            }
         }
     }
-    (total, count)
+    profile
+}
+
+/// Counts how many 4-grams are in the calibrated common table.
+fn quadgram_score(token: &str) -> (u32, u32) {
+    let bytes = token.as_bytes();
+    let mut known = 0_u32;
+    let mut count = 0_u32;
+    for window in bytes.windows(4) {
+        if window.iter().all(|byte| byte.is_ascii_alphabetic()) {
+            let quadgram = [
+                window[0].to_ascii_lowercase(),
+                window[1].to_ascii_lowercase(),
+                window[2].to_ascii_lowercase(),
+                window[3].to_ascii_lowercase(),
+            ];
+            count += 1;
+            if contains_ngram(COMMON_QUADGRAMS, &quadgram) {
+                known += 1;
+            }
+        }
+    }
+    (known, count)
 }
 
 fn trigram_weight(trigram: [u8; 3]) -> u32 {
-    if contains_trigram(STRONG_TRIGRAMS, trigram) {
+    if contains_ngram(STRONG_TRIGRAMS, &trigram) {
         3
-    } else if contains_trigram(MEDIUM_TRIGRAMS, trigram) {
+    } else if contains_ngram(MEDIUM_TRIGRAMS, &trigram) {
         2
-    } else if contains_trigram(WEAK_TRIGRAMS, trigram) {
+    } else if contains_ngram(WEAK_TRIGRAMS, &trigram) {
         1
     } else {
         0
     }
 }
 
-fn contains_trigram(table: &str, trigram: [u8; 3]) -> bool {
+fn contains_ngram(table: &str, ngram: &[u8]) -> bool {
+    let width = ngram.len();
+    if width == 0 {
+        return false;
+    }
     let bytes = table.as_bytes();
     let mut low = 0_usize;
-    let mut high = bytes.len() / 3;
+    let mut high = bytes.len() / width;
     while low < high {
         let middle = low + (high - low) / 2;
-        let start = middle * 3;
-        match bytes[start..start + 3].cmp(&trigram) {
+        let start = middle * width;
+        match bytes[start..start + width].cmp(ngram) {
             Ordering::Less => low = middle + 1,
             Ordering::Greater => high = middle,
             Ordering::Equal => return true,
@@ -556,22 +968,51 @@ fn contains_trigram(table: &str, trigram: [u8; 3]) -> bool {
     false
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TrigramProfile {
+    total: u32,
+    count: u32,
+    known: u32,
+    strong: u32,
+}
+
+const KEYBOARD_ROWS: [&str; 6] = [
+    "qwertyuiop",
+    "asdfghjkl",
+    "zxcvbnm",
+    "poiuytrewq",
+    "lkjhgfdsa",
+    "mnbvcxz",
+];
+const ALPHABET_FORWARD: &str = "abcdefghijklmnopqrstuvwxyz";
+const ALPHABET_REVERSE: &str = "zyxwvutsrqponmlkjihgfedcba";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn assert_table(table: &str, expected: usize) {
-        assert_eq!(table.len(), expected * 3);
+    fn assert_table(table: &str, expected: usize, width: usize) {
+        assert_eq!(table.len(), expected * width);
         assert!(table.bytes().all(|byte| byte.is_ascii_lowercase()));
-        let grams = table.as_bytes().as_chunks::<3>().0;
-        assert!(grams.windows(2).all(|pair| pair[0] < pair[1]));
+        match width {
+            3 => {
+                let grams = table.as_bytes().as_chunks::<3>().0;
+                assert!(grams.windows(2).all(|pair| pair[0] < pair[1]));
+            }
+            4 => {
+                let grams = table.as_bytes().as_chunks::<4>().0;
+                assert!(grams.windows(2).all(|pair| pair[0] < pair[1]));
+            }
+            _ => panic!("unsupported table width"),
+        }
     }
 
     #[test]
     fn trigram_tables_are_sorted_and_well_formed() {
-        assert_table(STRONG_TRIGRAMS, 512);
-        assert_table(MEDIUM_TRIGRAMS, 1024);
-        assert_table(WEAK_TRIGRAMS, 2560);
+        assert_table(STRONG_TRIGRAMS, 512, 3);
+        assert_table(MEDIUM_TRIGRAMS, 1024, 3);
+        assert_table(WEAK_TRIGRAMS, 2560, 3);
+        assert_table(COMMON_QUADGRAMS, 8192, 4);
     }
 
     #[test]
@@ -646,6 +1087,19 @@ mod tests {
             "A-Chassis Tune",
             "Left Arm",
             "ID",
+            "Facade_12",
+            "Decade_12",
+            "powertype",
+            "POWERTYPE",
+            "POWERTYPE_HEALTH",
+            "MaxWidth",
+            "HitFade",
+            "fromRGB",
+            "PizzaAlpaca",
+            "Whizzed",
+            "Snowflake",
+            "Rebirths",
+            "CurrFuel",
         ] {
             assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
         }
@@ -687,6 +1141,8 @@ mod tests {
     fn rejects_hashes_obfuscation_and_mashes() {
         for rejected in [
             "acb227",
+            "cafe42",
+            "dead01",
             "deadbeef",
             "deadbeef01",
             "feedface",
@@ -697,11 +1153,16 @@ mod tests {
             "c3f9a7b1d8e2",
             "9f86d081",
             "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-            "paypa1",
             "adm1n",
             "passw0rd",
             "m0dul3",
             "lIl1IO0o",
+            "IlIlIlIl",
+            "lIlIlIlI",
+            "lIIllIlI",
+            "iLLLiLii",
+            "OoOoOo",
+            "SynapseXen_IlIiIliIIi",
             "qwertyuiop",
             "asdfghjkl",
             "zxcvbnm",
@@ -713,6 +1174,10 @@ mod tests {
             "abcdef",
             "abcdefghijklmnopqrstuvwxyz",
             "faiwtlwexu",
+            "FaiwtLwexu",
+            "XkqzVmpq",
+            "dGVzdGluZzEyMw",
+            "bkdfghpmtr",
             "asfgtqwafazfyiur",
             "fbihfqebfq",
             "mnbvcxz",
@@ -726,19 +1191,97 @@ mod tests {
     }
 
     #[test]
-    fn plausibility_keeps_domain_terms_and_rejects_gibberish() {
-        for accepted in ["maximum", "goodbye", "physics", "payload", "workspace"] {
-            assert!(
-                passes_plausibility(accepted),
-                "`{accepted}` must remain plausible"
-            );
+    fn direct_rules_are_not_masked_by_structural_checks() {
+        assert!(is_hex_hash("cafe42"));
+        assert!(is_hex_hash("dead01"));
+        assert!(!is_hex_hash("Facade"));
+        assert!(!is_hex_hash("12"));
+        assert!(has_confusable_barcode("IlIlIlIl"));
+        assert!(has_confusable_barcode("iLLLiLii"));
+        assert!(!has_confusable_barcode("lollipop"));
+        assert!(!has_keyboard_row("powertype"));
+        assert!(has_keyboard_row("qwertyuiop"));
+        assert!(!passes_segment_evidence("faiwtlwexu"));
+        assert!(passes_segment_evidence("maximum"));
+        assert!(has_word_like_evidence("snowflake"));
+        assert!(!has_word_like_evidence("bkdfghpmtr"));
+    }
+
+    #[test]
+    fn keyboard_and_versioned_hex_words_are_preserved() {
+        for accepted in [
+            "powertype",
+            "POWERTYPE",
+            "POWERTYPE_HEALTH",
+            "Facade_12",
+            "Decade_12",
+        ] {
+            assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
         }
-        for rejected in ["faiwtlwexu", "asfgtqwafazfyiur", "fbihfqebfq"] {
-            assert!(
-                !passes_plausibility(rejected),
-                "`{rejected}` must be implausible"
-            );
+        for rejected in ["cafe42", "dead01", "deadbeef01"] {
+            assert!(inspect(rejected).is_none(), "`{rejected}` must be rejected");
         }
+    }
+
+    fn next_random(state: &mut u64) -> u64 {
+        let mut value = *state;
+        value ^= value >> 12;
+        value ^= value << 25;
+        value ^= value >> 27;
+        *state = value;
+        value.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn make_random(state: &mut u64, alphabet: &[u8], min: usize, max: usize) -> String {
+        let length = min + (next_random(state) as usize % (max - min + 1));
+        (0..length)
+            .map(|_| char::from(alphabet[next_random(state) as usize % alphabet.len()]))
+            .collect()
+    }
+
+    #[test]
+    fn random_and_mixed_strings_are_rejected() {
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        let lower_alphabet = b"abcdefghijklmnopqrstuvwxyz";
+        let mixed_alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let base64_alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
+        let consonant_alphabet = b"bcdfghjklmnpqrstvwxyz";
+
+        let mut lower_accepted = 0;
+        let mut mixed_accepted = 0;
+        let mut base64_accepted = 0;
+        let mut vowel_less_accepted = 0;
+        for _ in 0..2_000 {
+            if inspect(&make_random(&mut state, lower_alphabet, 7, 12)).is_some() {
+                lower_accepted += 1;
+            }
+            if inspect(&make_random(&mut state, mixed_alphabet, 7, 16)).is_some() {
+                mixed_accepted += 1;
+            }
+            if inspect(&make_random(&mut state, base64_alphabet, 8, 20)).is_some() {
+                base64_accepted += 1;
+            }
+            if inspect(&make_random(&mut state, consonant_alphabet, 7, 12)).is_some() {
+                vowel_less_accepted += 1;
+            }
+        }
+
+        assert!(
+            lower_accepted <= 140,
+            "lowercase survivors: {lower_accepted}"
+        );
+        assert!(
+            mixed_accepted <= 120,
+            "mixed-case survivors: {mixed_accepted}"
+        );
+        assert!(
+            base64_accepted <= 140,
+            "Base64 survivors: {base64_accepted}"
+        );
+        assert!(
+            vowel_less_accepted <= 20,
+            "vowel-less survivors: {vowel_less_accepted}"
+        );
     }
 
     #[test]

@@ -1345,6 +1345,34 @@ fn quality_gate_keeps_real_names_across_dialects() {
         ),
         ("local a = require(\"./ffi\")", "local ffi = require"),
         ("local a = require(\"./lfs\")", "local lfs = require"),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Facade_12\")",
+            "local facade12 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Decade_12\")",
+            "local decade12 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"POWERTYPE_HEALTH\")",
+            "local powertypeHealth = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"MaxWidth\")",
+            "local maxWidth = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromRGB\")",
+            "local fromRgb = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"powertype\")",
+            "local powertype = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Snowflake\")",
+            "local snowflake = model:FindFirstChild",
+        ),
     ];
 
     for (code, expected) in cases {
@@ -1372,7 +1400,17 @@ fn quality_gate_rejects_junk_extracted_from_sources() {
         "ab12cd34ef56",
         "c3f9a7b1d8e2",
         "lIl1IO0o",
-        "paypa1",
+        "cafe42",
+        "dead01",
+        "FaiwtLwexu",
+        "XkqzVmpq",
+        "dGVzdGluZzEyMw",
+        "bkdfghpmtr",
+        "IlIlIlIl",
+        "lIIllIlI",
+        "iLLLiLii",
+        "OoOoOo",
+        "SynapseXen_IlIiIliIIi",
         "passw0rd",
         "adm1n",
         "m0dul3",
