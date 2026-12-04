@@ -295,37 +295,36 @@ fn is_hex_hash(text: &str) -> bool {
 /// contain at least three vowels, repeat a letter and have an unfamiliar
 /// trigram profile.
 fn has_lookalike_trailing_one(text: &str) -> bool {
-    text.split(|character: char| matches!(character, ' ' | '_' | '-'))
-        .any(|segment| {
-            if segment.is_empty()
-                || !segment.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                || segment.bytes().any(|byte| byte.is_ascii_uppercase())
-            {
-                return false;
-            }
-            let skeleton_len = segment.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-            if skeleton_len < 5 || skeleton_len > 6 || &segment[skeleton_len..] != "1" {
-                return false;
-            }
-            let skeleton = &segment[..skeleton_len];
-            if !skeleton.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-                return false;
-            }
-            let vowels = skeleton
-                .bytes()
-                .filter(|byte| {
-                    matches!(
-                        byte.to_ascii_lowercase(),
-                        b'a' | b'e' | b'i' | b'o' | b'u' | b'y'
-                    )
-                })
-                .count();
-            if vowels < 3 || !has_repeated_letter(skeleton) {
-                return false;
-            }
-            let (total, count) = trigram_score(skeleton);
-            count > 0 && total < count
-        })
+    text.split([' ', '_', '-']).any(|segment| {
+        if segment.is_empty()
+            || !segment.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || segment.bytes().any(|byte| byte.is_ascii_uppercase())
+        {
+            return false;
+        }
+        let skeleton_len = segment.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        if !(5..=6).contains(&skeleton_len) || &segment[skeleton_len..] != "1" {
+            return false;
+        }
+        let skeleton = &segment[..skeleton_len];
+        if !skeleton.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return false;
+        }
+        let vowels = skeleton
+            .bytes()
+            .filter(|byte| {
+                matches!(
+                    byte.to_ascii_lowercase(),
+                    b'a' | b'e' | b'i' | b'o' | b'u' | b'y'
+                )
+            })
+            .count();
+        if vowels < 3 || !has_repeated_letter(skeleton) {
+            return false;
+        }
+        let (total, count) = trigram_score(skeleton);
+        count > 0 && total < count
+    })
 }
 
 /// Returns whether an alphabetic token repeats one of its letters.
@@ -395,10 +394,8 @@ fn token_is_plausible(token: &str) -> bool {
         .count();
     let digits = lower.len() - letters;
 
-    if digits > 0 && letters > 0 {
-        if is_hex_token(&lower) || has_alternating_hash(&lower) {
-            return false;
-        }
+    if digits > 0 && letters > 0 && (is_hex_token(&lower) || has_alternating_hash(&lower)) {
+        return false;
     }
 
     if letters == lower.len() {
@@ -414,16 +411,11 @@ fn token_is_plausible(token: &str) -> bool {
         }
     }
 
-    if letters >= 4
+    !(letters >= 4
         && lower.len() >= 5
         && lower
             .bytes()
-            .all(|byte| matches!(byte, b'i' | b'l' | b'1' | b'o' | b'0'))
-    {
-        return false;
-    }
-
-    true
+            .all(|byte| matches!(byte, b'i' | b'l' | b'1' | b'o' | b'0')))
 }
 
 fn is_ascii_digits(token: &str) -> bool {
@@ -474,7 +466,7 @@ fn has_repeated_shape(token: &str) -> bool {
 
     if bytes.len() >= 8 {
         for unit in 1..=bytes.len() / 3 {
-            if bytes.len() % unit == 0
+            if bytes.len().is_multiple_of(unit)
                 && bytes
                     .chunks_exact(unit)
                     .all(|chunk| chunk == &bytes[..unit])
