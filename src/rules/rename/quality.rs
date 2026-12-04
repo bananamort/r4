@@ -1321,6 +1321,7 @@ mod tests {
         assert!(!is_hex_hash("Facade"));
         assert!(!is_hex_hash("Facade_12"));
         assert!(!is_hex_hash("Decade_12"));
+        assert!(!is_hex_hash("object"));
         assert!(!is_hex_hash("12"));
         assert!(has_confusable_barcode("IlIlIlIl"));
         assert!(has_confusable_barcode("iLLLiLii"));
