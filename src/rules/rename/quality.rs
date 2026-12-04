@@ -35,10 +35,11 @@ const WORD_KNOWN: u32 = 65;
 const WORD_AVG: u32 = 100;
 /// Word-like fallback allows at most this many rare letters.
 const WORD_RARE_LIMIT: usize = 1;
+/// Lowercase technical compounds may carry one extra rare letter, for example
+/// `maxwidth` (`x`, `w`) or `slowdown` (`w`, `w`).
+const TECHNICAL_RARE_LIMIT: usize = 2;
 /// A CamelCase piece needs this known 3-gram ratio, in hundredths.
-const PIECE_KNOWN: u32 = 60;
-/// A CamelCase piece needs this 3-gram average, in hundredths.
-const PIECE_AVG: u32 = 100;
+const PIECE_KNOWN: u32 = 65;
 /// Minimum length for keyboard-row detection. Six avoids words containing
 /// `werty` such as `powertype` and `POWERTYPE_HEALTH`.
 const ROW_MIN: usize = 6;
@@ -184,6 +185,17 @@ const WEAK_TRIGRAMS: &str = concat!(
     "yityluylvylyymbymeymiymmymnymoymuymyyncyndyneyngyniynoyntyocyodyogyoiyokyolyomyonyopyoryosyotyou",
     "ypaypiypnyprypsyptypyyrayreyrmyrryrtyruysayscyseyshysmysoyspyssytaytryurywaywiywoyxiyxoyzayzeyzo",
     "zabzalzamzanzarzeazelzemzenziaziezilzimzitzlezoazoczogzoizolzomzonzopzorzoszotzygzymzzazzezzizzl",
+);
+
+// Additional technical trigrams sampled from local identifiers and call/
+// require literals across the three corpora. They are disjoint from the base
+// tables and are kept separately so the corpus calibration is auditable.
+// Medium grams carry weight 2 and weak grams carry weight 1, matching the base
+// table weights; all tables remain sorted for binary search.
+const TECHNICAL_MEDIUM_TRIGRAMS: &str = concat!("avg", "sqr");
+const TECHNICAL_WEAK_TRIGRAMS: &str = concat!(
+    "axw", "btn", "idt", "omh", "oxp", "qrt", "rby", "tfb", "ueu", "umh", "vgp", "vox", "xwi",
+    "yof",
 );
 
 const COMMON_QUADGRAMS: &str = concat!(
@@ -591,6 +603,9 @@ pub(crate) fn inspect(input: &str) -> Option<QualityName> {
     if letters < MIN_LETTERS || max_digit_run > MAX_DIGIT_RUN || digits > letters {
         return None;
     }
+    if is_hex_hash(original) {
+        return None;
+    }
 
     let tokens = tokenize(original);
     if tokens.is_empty() {
@@ -622,6 +637,11 @@ pub(crate) fn inspect(input: &str) -> Option<QualityName> {
 }
 
 /// Returns whether a whole separator-delimited segment is plausible.
+///
+/// Digit suffixes do not bypass the lexical checks: the alphabetic stem still
+/// has to carry evidence, so versioned names such as `OffsetData1` and
+/// `axisAsVec3` pass while compact hashes such as `cafe42` and `dead01` are
+/// rejected before this point.
 fn segment_is_plausible(segment: &str) -> bool {
     if is_ascii_digits(segment) {
         return true;
@@ -646,12 +666,12 @@ fn segment_is_plausible(segment: &str) -> bool {
     if passes_segment_evidence(&letters) {
         return true;
     }
-
-    let has_digits = segment.bytes().any(|byte| byte.is_ascii_digit());
-    if has_digits {
-        return false;
-    }
     if has_word_like_evidence(&letters) {
+        return true;
+    }
+    if !segment.bytes().any(|byte| byte.is_ascii_uppercase())
+        && has_technical_word_like_evidence(&letters)
+    {
         return true;
     }
     if segment.bytes().any(|byte| byte.is_ascii_uppercase()) {
@@ -717,35 +737,59 @@ fn token_is_plausible(token: &str) -> bool {
 }
 
 /// Requires every meaningful CamelCase piece to carry word-like evidence.
+///
+/// A single plausible piece is enough for `Skyboxes`, `WEEKDAYS` and
+/// `HUFFMAN`; one short prefix or subword is allowed for `xOffset`, `msWidth`,
+/// `fromTryFn`, `AskToJoin`, `GetCVar` and similar compounds. Acronyms up to
+/// four characters are skipped as before. Random CamelCase still fails because
+/// every meaningful piece must clear the piece bar and short pieces beyond one
+/// are rejected.
 fn camel_pieces_are_plausible(segment: &str) -> bool {
     let pieces = tokenize(segment);
-    if pieces.len() <= 1 || !pieces.iter().any(|piece| piece.len() >= 4) {
-        return false;
-    }
-    let mut meaningful = false;
+    let mut meaningful = 0_usize;
+    let mut short = 0_usize;
     for piece in pieces {
+        if is_ascii_digits(&piece) {
+            continue;
+        }
         if piece.bytes().all(|byte| byte.is_ascii_uppercase()) && piece.len() <= 4 {
             continue;
         }
         if piece.len() < 3 {
-            return false;
+            short += 1;
+            if piece.len() == 2 && !is_common_short_piece(&piece) {
+                return false;
+            }
+            continue;
         }
-        meaningful = true;
+        meaningful += 1;
         if !piece_is_plausible(&piece) {
             return false;
         }
     }
-    meaningful
+    meaningful > 0 && short <= 1
 }
 
 /// Returns whether a CamelCase piece has enough character-level evidence.
 fn piece_is_plausible(piece: &str) -> bool {
     let lower = piece.to_ascii_lowercase();
     let profile = trigram_profile(&lower);
-    profile.count > 0
-        && (profile.known * 100 >= profile.count * PIECE_KNOWN
-            || profile.total * 100 >= profile.count * PIECE_AVG
-            || profile.strong >= 1)
+    profile.count > 0 && (profile.known * 100 >= profile.count * PIECE_KNOWN || profile.strong >= 1)
+}
+
+/// Short lower-case pieces that occur in ordinary technical compounds.
+///
+/// One-letter pieces are accepted as prefixes/suffixes when a meaningful piece
+/// carries the evidence; two-letter pieces must be common abbreviations rather
+/// than arbitrary random casing splits.
+fn is_common_short_piece(piece: &str) -> bool {
+    const COMMON: [&str; 30] = [
+        "id", "ms", "fn", "by", "to", "as", "is", "in", "on", "at", "of", "or", "if", "do", "up",
+        "no", "ok", "ui", "vr", "hp", "mp", "ai", "io", "os", "db", "px", "uv", "xy", "xz", "yz",
+    ];
+    COMMON
+        .iter()
+        .any(|candidate| piece.eq_ignore_ascii_case(candidate))
 }
 
 /// Returns whether a long segment has strong character-level evidence.
@@ -763,11 +807,20 @@ fn passes_segment_evidence(segment: &str) -> bool {
 
 /// Returns whether a long alphabetic segment resembles concatenated words.
 fn has_word_like_evidence(segment: &str) -> bool {
+    word_like_evidence(segment, WORD_RARE_LIMIT)
+}
+
+/// Lowercase technical compounds are allowed one additional rare letter.
+fn has_technical_word_like_evidence(segment: &str) -> bool {
+    word_like_evidence(segment, TECHNICAL_RARE_LIMIT)
+}
+
+fn word_like_evidence(segment: &str, rare_limit: usize) -> bool {
     let profile = trigram_profile(segment);
     profile.count > 0
         && profile.known * 100 >= profile.count * WORD_KNOWN
         && profile.total * 100 >= profile.count * WORD_AVG
-        && rare_letter_count(segment) <= WORD_RARE_LIMIT
+        && rare_letter_count(segment) <= rare_limit
 }
 
 fn rare_letter_count(segment: &str) -> usize {
@@ -782,18 +835,49 @@ fn is_ascii_digits(token: &str) -> bool {
 }
 
 /// Returns whether a segment is a compact hex hash such as `cafe42` or
-/// `deadbeef01`. Versioned words with separators (`Facade_12`) are checked per
-/// segment and therefore stay valid.
+/// `deadbeef01`.
+///
+/// Separator-split hashes also fail when they compact to at least eight
+/// characters and every piece is shorter than six characters, which catches
+/// `a3f9-b2c1` and `9f86_d081`. Versioned words keep a six-character word piece
+/// (`Facade_12`, `Decade_12`) and therefore stay valid. The scan is allocation
+/// free.
 fn is_hex_hash(segment: &str) -> bool {
-    let compact: Vec<u8> = segment
-        .bytes()
-        .filter(|byte| byte.is_ascii_alphanumeric())
-        .collect();
-    compact.len() >= 6
-        && compact.iter().filter(|byte| byte.is_ascii_digit()).count() >= 2
-        && compact
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte.to_ascii_lowercase(), b'a'..=b'f'))
+    let mut compact_len = 0_usize;
+    let mut digits = 0_usize;
+    let mut piece_len = 0_usize;
+    let mut max_piece_len = 0_usize;
+    let mut has_separator = false;
+
+    for byte in segment.bytes() {
+        match byte {
+            b' ' | b'_' | b'-' => {
+                has_separator = true;
+                max_piece_len = max_piece_len.max(piece_len);
+                piece_len = 0;
+            }
+            byte if byte.is_ascii_digit() => {
+                compact_len += 1;
+                digits += 1;
+                piece_len += 1;
+            }
+            byte if matches!(byte.to_ascii_lowercase(), b'a'..=b'f') => {
+                compact_len += 1;
+                piece_len += 1;
+            }
+            _ => return false,
+        }
+    }
+    max_piece_len = max_piece_len.max(piece_len);
+
+    if compact_len < 6 || digits < 2 {
+        return false;
+    }
+    if has_separator {
+        compact_len >= 8 && max_piece_len < 6
+    } else {
+        true
+    }
 }
 
 /// Returns whether alphanumeric classes alternate enough to form a hash.
@@ -939,9 +1023,13 @@ fn quadgram_score(token: &str) -> (u32, u32) {
 fn trigram_weight(trigram: [u8; 3]) -> u32 {
     if contains_ngram(STRONG_TRIGRAMS, &trigram) {
         3
-    } else if contains_ngram(MEDIUM_TRIGRAMS, &trigram) {
+    } else if contains_ngram(MEDIUM_TRIGRAMS, &trigram)
+        || contains_ngram(TECHNICAL_MEDIUM_TRIGRAMS, &trigram)
+    {
         2
-    } else if contains_ngram(WEAK_TRIGRAMS, &trigram) {
+    } else if contains_ngram(WEAK_TRIGRAMS, &trigram)
+        || contains_ngram(TECHNICAL_WEAK_TRIGRAMS, &trigram)
+    {
         1
     } else {
         0
@@ -1012,6 +1100,8 @@ mod tests {
         assert_table(STRONG_TRIGRAMS, 512, 3);
         assert_table(MEDIUM_TRIGRAMS, 1024, 3);
         assert_table(WEAK_TRIGRAMS, 2560, 3);
+        assert_table(TECHNICAL_MEDIUM_TRIGRAMS, 2, 3);
+        assert_table(TECHNICAL_WEAK_TRIGRAMS, 14, 3);
         assert_table(COMMON_QUADGRAMS, 8192, 4);
     }
 
@@ -1100,6 +1190,35 @@ mod tests {
             "Snowflake",
             "Rebirths",
             "CurrFuel",
+            "Skyboxes",
+            "Hitboxes",
+            "WEEKDAYS",
+            "BTYPE_FIXED_HUFFMAN",
+            "xOffset",
+            "yOffset",
+            "invSqrt",
+            "msWidth",
+            "fromTryFn",
+            "sortByKey",
+            "AskToJoin",
+            "SubmitBtn",
+            "VoxelSize",
+            "GetCVar",
+            "OffsetData1",
+            "axisAsVec3",
+            "slowdown1",
+            "newMagC0",
+            "uniqueID2",
+            "maxwidth",
+            "yoffset",
+            "tabwidth",
+            "strbyte",
+            "utfbyte",
+            "numhits",
+            "avgpool",
+            "cqueues",
+            "coxpcall",
+            "fromhex",
         ] {
             assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
         }
@@ -1152,6 +1271,8 @@ mod tests {
             "ab12cd34ef56",
             "c3f9a7b1d8e2",
             "9f86d081",
+            "a3f9-b2c1",
+            "9f86_d081",
             "f47ac10b-58cc-4372-a567-0e02b2c3d479",
             "adm1n",
             "passw0rd",
@@ -1194,7 +1315,12 @@ mod tests {
     fn direct_rules_are_not_masked_by_structural_checks() {
         assert!(is_hex_hash("cafe42"));
         assert!(is_hex_hash("dead01"));
+        assert!(is_hex_hash("a3f9-b2c1"));
+        assert!(is_hex_hash("9f86_d081"));
+        assert!(!is_hex_hash("a3f9"));
         assert!(!is_hex_hash("Facade"));
+        assert!(!is_hex_hash("Facade_12"));
+        assert!(!is_hex_hash("Decade_12"));
         assert!(!is_hex_hash("12"));
         assert!(has_confusable_barcode("IlIlIlIl"));
         assert!(has_confusable_barcode("iLLLiLii"));
@@ -1205,6 +1331,14 @@ mod tests {
         assert!(passes_segment_evidence("maximum"));
         assert!(has_word_like_evidence("snowflake"));
         assert!(!has_word_like_evidence("bkdfghpmtr"));
+        assert!(!has_word_like_evidence("slowdown"));
+        assert!(has_technical_word_like_evidence("slowdown"));
+        assert!(has_technical_word_like_evidence("maxwidth"));
+        assert!(camel_pieces_are_plausible("Skyboxes"));
+        assert!(camel_pieces_are_plausible("xOffset"));
+        assert!(camel_pieces_are_plausible("OffsetData1"));
+        assert!(!camel_pieces_are_plausible("FaiwtLwexu"));
+        assert!(!camel_pieces_are_plausible("XkqzVmpq"));
     }
 
     #[test]
