@@ -1224,10 +1224,12 @@ mod tests {
     }
 
     fn next_random(state: &mut u64) -> u64 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
-        *state
+        let mut value = *state;
+        value ^= value >> 12;
+        value ^= value << 25;
+        value ^= value >> 27;
+        *state = value;
+        value.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
 
     fn make_random(state: &mut u64, alphabet: &[u8], min: usize, max: usize) -> String {
