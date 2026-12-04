@@ -1373,6 +1373,122 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"Snowflake\")",
             "local snowflake = model:FindFirstChild",
         ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Skyboxes\")",
+            "local skyboxes = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Hitboxes\")",
+            "local hitboxes = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"WEEKDAYS\")",
+            "local weekdays = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"BTYPE_FIXED_HUFFMAN\")",
+            "local btypeFixedHuffman = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"xOffset\")",
+            "local xOffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"yOffset\")",
+            "local yOffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"invSqrt\")",
+            "local invSqrt = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"msWidth\")",
+            "local msWidth = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromTryFn\")",
+            "local fromTryFn = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"sortByKey\")",
+            "local sortByKey = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"AskToJoin\")",
+            "local askToJoin = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"SubmitBtn\")",
+            "local submitBtn = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"VoxelSize\")",
+            "local voxelSize = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"GetCVar\")",
+            "local getCVar = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"OffsetData1\")",
+            "local offsetData1 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"axisAsVec3\")",
+            "local axisAsVec3 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"slowdown1\")",
+            "local slowdown1 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"newMagC0\")",
+            "local newMagC0 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"uniqueID2\")",
+            "local uniqueId2 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxwidth\")",
+            "local maxwidth = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"yoffset\")",
+            "local yoffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"tabwidth\")",
+            "local tabwidth = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"strbyte\")",
+            "local strbyte = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"utfbyte\")",
+            "local utfbyte = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"numhits\")",
+            "local numhits = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"avgpool\")",
+            "local avgpool = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"cqueues\")",
+            "local cqueues = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"coxpcall\")",
+            "local coxpcall = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromhex\")",
+            "local fromhex = model:FindFirstChild",
+        ),
     ];
 
     for (code, expected) in cases {
@@ -1402,6 +1518,8 @@ fn quality_gate_rejects_junk_extracted_from_sources() {
         "lIl1IO0o",
         "cafe42",
         "dead01",
+        "a3f9-b2c1",
+        "9f86_d081",
         "FaiwtLwexu",
         "XkqzVmpq",
         "dGVzdGluZzEyMw",
