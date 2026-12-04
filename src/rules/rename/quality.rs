@@ -563,7 +563,7 @@ mod tests {
     fn assert_table(table: &str, expected: usize) {
         assert_eq!(table.len(), expected * 3);
         assert!(table.bytes().all(|byte| byte.is_ascii_lowercase()));
-        let grams: Vec<&[u8]> = table.as_bytes().chunks_exact(3).collect();
+        let grams = table.as_bytes().as_chunks::<3>().0;
         assert!(grams.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
