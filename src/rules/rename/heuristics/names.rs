@@ -8,7 +8,7 @@
 
 use crate::nodes::{is_valid_binding_identifier, is_valid_identifier};
 
-use super::super::quality;
+use super::super::quality::{self, QualityName};
 
 /// How a generated identifier is spelled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,28 +37,6 @@ impl NamingStyle {
             Self::SnakeCase => "snake_case",
         }
     }
-}
-
-/// A candidate string that passed the quality gate, split into words.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CandidateName {
-    tokens: Vec<String>,
-    original: String,
-    separated: bool,
-}
-
-/// Validates `input` through the standalone quality gate and records its shape.
-///
-/// See `quality::inspect` for the structural, obfuscation and plausibility
-/// rules. Formatting stays in this module so the gate has no knowledge of
-/// `NamingStyle`, compound joining or binding-identifier validity.
-pub(crate) fn inspect(input: &str) -> Option<CandidateName> {
-    let inspected = quality::inspect(input)?;
-    Some(CandidateName {
-        tokens: inspected.tokens,
-        original: inspected.original,
-        separated: inspected.separated,
-    })
 }
 
 fn camel_case(tokens: &[String]) -> String {
@@ -110,7 +88,7 @@ fn snake_case(tokens: &[String]) -> String {
         .join("_")
 }
 
-fn preserve(candidate: &CandidateName) -> String {
+fn preserve(candidate: &QualityName) -> String {
     if is_valid_identifier(&candidate.original) {
         return candidate.original.clone();
     }
@@ -121,7 +99,7 @@ fn preserve(candidate: &CandidateName) -> String {
     }
 }
 
-fn format_candidate(candidate: &CandidateName, style: NamingStyle) -> Option<String> {
+fn format_candidate(candidate: &QualityName, style: NamingStyle) -> Option<String> {
     let name = match style {
         NamingStyle::Conventional | NamingStyle::CamelCase => camel_case(&candidate.tokens),
         NamingStyle::Preserve => preserve(candidate),
@@ -133,7 +111,7 @@ fn format_candidate(candidate: &CandidateName, style: NamingStyle) -> Option<Str
 
 /// Formats one source string with `style`.
 pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
-    format_candidate(&inspect(input)?, style)
+    format_candidate(&quality::inspect(input)?, style)
 }
 
 /// Formats a receiver and property as one identifier.
@@ -151,8 +129,8 @@ pub(crate) fn format_compound(
     property: &str,
     style: NamingStyle,
 ) -> Option<String> {
-    let receiver = inspect(receiver)?;
-    let property = inspect(property)?;
+    let receiver = quality::inspect(receiver)?;
+    let property = quality::inspect(property)?;
     let overlap = boundary_overlap(&receiver.tokens, &property.tokens);
     if overlap == property.tokens.len() {
         return None;
@@ -173,7 +151,7 @@ pub(crate) fn format_compound(
     let original = format!("{receiver_stem}{separator}{boundary_suffix}");
     let mut tokens = receiver.tokens;
     tokens.extend(property.tokens.into_iter().skip(overlap));
-    let candidate = CandidateName {
+    let candidate = QualityName {
         tokens,
         original,
         separated,
@@ -208,7 +186,7 @@ const PLACEHOLDER_RECEIVERS: &[&str] = &["obj", "inst", "data", "value", "self"]
 /// `v3.Health` is judged by the stem (`boss`, `humanoid`, ...), not by `v3`.
 pub(crate) fn clean_receiver(input: &str) -> bool {
     is_valid_identifier(input)
-        && inspect(input).is_some()
+        && quality::inspect(input).is_some()
         && !PLACEHOLDER_RECEIVERS.contains(&input)
         && !has_conflict_suffix(input)
 }
