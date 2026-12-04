@@ -660,6 +660,47 @@ fn segment_is_plausible(segment: &str) -> bool {
     false
 }
 
+/// Splits case boundaries, spaces, underscores and hyphens into words.
+fn tokenize(input: &str) -> Vec<String> {
+    let characters: Vec<char> = input.chars().collect();
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+
+    for (index, character) in characters.iter().copied().enumerate() {
+        if !character.is_ascii_alphanumeric() {
+            push_token(&mut tokens, &mut current);
+            continue;
+        }
+
+        let previous = index.checked_sub(1).map(|index| characters[index]);
+        let next = characters.get(index + 1).copied();
+        let boundary = match previous {
+            None => false,
+            Some(previous) if character.is_ascii_digit() => previous.is_ascii_alphabetic(),
+            Some(previous) if character.is_ascii_uppercase() => {
+                previous.is_ascii_lowercase()
+                    || previous.is_ascii_digit()
+                    || (previous.is_ascii_uppercase()
+                        && next.is_some_and(|next| next.is_ascii_lowercase()))
+            }
+            Some(previous) => previous.is_ascii_digit(),
+        };
+        if boundary {
+            push_token(&mut tokens, &mut current);
+        }
+        current.push(character);
+    }
+
+    push_token(&mut tokens, &mut current);
+    tokens
+}
+
+fn push_token(tokens: &mut Vec<String>, current: &mut String) {
+    if !current.is_empty() {
+        tokens.push(std::mem::take(current));
+    }
+}
+
 /// Returns whether one post-CamelCase token has safe shape.
 fn token_is_plausible(token: &str) -> bool {
     if is_ascii_digits(token) {
