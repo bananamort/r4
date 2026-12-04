@@ -15,6 +15,7 @@
 
 mod conflicts;
 mod name_generator;
+mod quality;
 
 pub mod globals;
 pub mod heuristics;

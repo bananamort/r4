@@ -4,7 +4,8 @@
 //! It matches the pattern catalog in `research/heuristic_renaming_plan.md`,
 //! extracts a candidate, then delegates every safety decision to the existing
 //! [`variables`](super::variables) and [`conflicts`](super::conflicts) proofs.
-//! The full quality scorer is intentionally out of scope for this step.
+//! Extracted strings pass through the standalone `quality` gate before
+//! formatting.
 
 mod callbacks;
 mod chains;

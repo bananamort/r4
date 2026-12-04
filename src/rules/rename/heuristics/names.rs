@@ -1,10 +1,14 @@
-//! Basic candidate safety, word tokenization and naming-style formatting.
+//! Naming-style formatting for candidates that pass the quality gate.
 //!
-//! This is the deliberately small Step 2 gate. It only rejects structurally
-//! unusable strings; the full quality scorer is a later step. Every accepted
-//! candidate is tokenized here so all matchers format names consistently.
+//! The heuristic matchers extract raw `&str` values and delegate their safety
+//! checks to the standalone `quality` module. This module owns the formatting
+//! half of the pipeline: it records the candidate's original spelling, its
+//! tokenization and separator style, then applies `NamingStyle`, compound
+//! joining and binding-identifier validity.
 
 use crate::nodes::{is_valid_binding_identifier, is_valid_identifier};
+
+use super::super::quality;
 
 /// How a generated identifier is spelled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,7 +39,7 @@ impl NamingStyle {
     }
 }
 
-/// A candidate string that passed the structural gate, split into words.
+/// A candidate string that passed the quality gate, split into words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CandidateName {
     tokens: Vec<String>,
@@ -43,133 +47,18 @@ pub(crate) struct CandidateName {
     separated: bool,
 }
 
-/// Validates `input` and tokenizes it, or fails closed.
+/// Validates `input` through the standalone quality gate and records its shape.
 ///
-/// The checks reject empty or punctuation-only input, fewer than two ASCII
-/// letters, leading digits or underscores, repeated separators, non-alphanumeric
-/// edges, long digit runs, digit-heavy strings and opaque lowercase hashes.
-/// Clean identifiers such as `"MaxHealth"`, `"AK-47"`, `"Left Arm"` and
-/// `"math_helpers"` pass.
+/// See `quality::inspect` for the structural, obfuscation and plausibility
+/// rules. Formatting stays in this module so the gate has no knowledge of
+/// `NamingStyle`, compound joining or binding-identifier validity.
 pub(crate) fn inspect(input: &str) -> Option<CandidateName> {
-    let original = input.trim();
-    if original.is_empty() {
-        return None;
-    }
-
-    let first = original.chars().next()?;
-    let last = original.chars().next_back()?;
-    if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() || first.is_ascii_digit() {
-        return None;
-    }
-    if original.contains("__") || original.contains("--") || original.contains("  ") {
-        return None;
-    }
-
-    let mut letters = 0_usize;
-    let mut digits = 0_usize;
-    let mut max_digit_run = 0_usize;
-    let mut digit_run = 0_usize;
-    let mut previous_separator = false;
-    for character in original.chars() {
-        if character.is_ascii_alphabetic() {
-            letters += 1;
-            digit_run = 0;
-        } else if character.is_ascii_digit() {
-            digits += 1;
-            digit_run += 1;
-            max_digit_run = max_digit_run.max(digit_run);
-        } else {
-            digit_run = 0;
-        }
-
-        let separator = character == ' ' || character == '_' || character == '-';
-        if separator {
-            if previous_separator {
-                return None;
-            }
-            previous_separator = true;
-        } else if character.is_ascii_alphanumeric() {
-            previous_separator = false;
-        } else {
-            return None;
-        }
-    }
-
-    if letters < 2 || max_digit_run >= 3 || digits > letters {
-        return None;
-    }
-
-    let tokens = tokenize(original);
-    if tokens.is_empty() {
-        return None;
-    }
-
-    for token in &tokens[..tokens.len().saturating_sub(1)] {
-        if token.chars().all(|character| character.is_ascii_digit()) {
-            return None;
-        }
-    }
-    for token in &tokens {
-        if is_opaque_hex_hash(token) {
-            return None;
-        }
-    }
-
+    let inspected = quality::inspect(input)?;
     Some(CandidateName {
-        tokens,
-        original: original.to_owned(),
-        separated: original
-            .chars()
-            .any(|character| character == ' ' || character == '_' || character == '-'),
+        tokens: inspected.tokens,
+        original: inspected.original,
+        separated: inspected.separated,
     })
-}
-
-fn is_opaque_hex_hash(token: &str) -> bool {
-    token.len() >= 6
-        && token.chars().any(|character| character.is_ascii_digit())
-        && token
-            .chars()
-            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
-}
-
-fn tokenize(input: &str) -> Vec<String> {
-    let characters: Vec<char> = input.chars().collect();
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-
-    for (index, character) in characters.iter().copied().enumerate() {
-        if !character.is_ascii_alphanumeric() {
-            push_token(&mut tokens, &mut current);
-            continue;
-        }
-
-        let previous = index.checked_sub(1).map(|index| characters[index]);
-        let next = characters.get(index + 1).copied();
-        let boundary = match previous {
-            None => false,
-            Some(previous) if character.is_ascii_digit() => previous.is_ascii_alphabetic(),
-            Some(previous) if character.is_ascii_uppercase() => {
-                previous.is_ascii_lowercase()
-                    || previous.is_ascii_digit()
-                    || (previous.is_ascii_uppercase()
-                        && next.is_some_and(|next| next.is_ascii_lowercase()))
-            }
-            Some(previous) => previous.is_ascii_digit(),
-        };
-        if boundary {
-            push_token(&mut tokens, &mut current);
-        }
-        current.push(character);
-    }
-
-    push_token(&mut tokens, &mut current);
-    tokens
-}
-
-fn push_token(tokens: &mut Vec<String>, current: &mut String) {
-    if !current.is_empty() {
-        tokens.push(std::mem::take(current));
-    }
 }
 
 fn camel_case(tokens: &[String]) -> String {
@@ -333,63 +222,6 @@ fn has_conflict_suffix(input: &str) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
-
-    #[test]
-    fn tokenizes_case_and_separators() {
-        assert_eq!(
-            tokenize("UIListLayout"),
-            vec!["UI".to_owned(), "List".to_owned(), "Layout".to_owned()]
-        );
-        assert_eq!(tokenize("CFrame"), vec!["C".to_owned(), "Frame".to_owned()]);
-        assert_eq!(
-            tokenize("humanoid.WalkSpeed"),
-            vec!["humanoid".to_owned(), "Walk".to_owned(), "Speed".to_owned()]
-        );
-        assert_eq!(
-            tokenize("A-Chassis Tune"),
-            vec!["A".to_owned(), "Chassis".to_owned(), "Tune".to_owned()]
-        );
-    }
-
-    #[test]
-    fn rejects_garbage_but_keeps_clean_names() {
-        for rejected in [
-            "",
-            "!!!",
-            "1",
-            "A",
-            "v2",
-            "q1",
-            "123Part",
-            "_KNoClip",
-            "__sb_source",
-            "ReactFiber.new",
-            "fromClient-",
-            "a--b",
-            "SCP-079_1",
-            "L_16_forvar2",
-            "acb227",
-        ] {
-            assert!(inspect(rejected).is_none(), "`{rejected}` must be rejected");
-        }
-
-        for accepted in [
-            "Left Arm",
-            "AK-47",
-            "A-Chassis Tune",
-            "ID",
-            "MaxHealth",
-            "math_helpers",
-            "UIListLayout",
-            "CFrame",
-            "btn",
-            "plr",
-            "cfg",
-            "txt",
-        ] {
-            assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
-        }
-    }
 
     #[test]
     fn formats_styles_consistently() {

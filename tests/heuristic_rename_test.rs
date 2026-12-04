@@ -1289,6 +1289,132 @@ fn compound_names_collapse_overlapping_boundaries() {
 }
 
 #[test]
+fn quality_gate_keeps_real_names_across_dialects() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"MaxHealth\")",
+            "local maxHealth = char:GetAttribute",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"HumanoidRootPart\")",
+            "local humanoidRootPart = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"NoClip\")",
+            "local noClip = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"A-Chassis Tune\")",
+            "local aChassisTune = model:FindFirstChild",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"AK-47\")",
+            "local ak47 = char:GetAttribute",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"CFG\")",
+            "local cfg = char:GetAttribute",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"CPPCLS\")",
+            "local cppcls = char:GetAttribute",
+        ),
+        (
+            "local a = game:GetService(\"DataStoreService\")",
+            "local DataStoreService = game:GetService",
+        ),
+        (
+            "local a = game:GetService(\"UserInputService\")",
+            "local UserInputService = game:GetService",
+        ),
+        (
+            "local a = require(\"./utils/math_helpers\")",
+            "local math_helpers = require",
+        ),
+        (
+            "local a = require(\"./Inventory_v2\")",
+            "local Inventory_v2 = require",
+        ),
+        (
+            "local a = require(\"./myModule_helper\")",
+            "local myModule_helper = require",
+        ),
+        (
+            "local a = require(\"./luaL_newstate\")",
+            "local luaL_newstate = require",
+        ),
+        ("local a = require(\"./ffi\")", "local ffi = require"),
+        ("local a = require(\"./lfs\")", "local lfs = require"),
+    ];
+
+    for (code, expected) in cases {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn quality_gate_rejects_junk_extracted_from_sources() {
+    let junk = [
+        "faiwtlwexu",
+        "asfgtqwafazfyiur",
+        "qwertyuiop",
+        "asdfghjkl",
+        "zxcvbnm",
+        "acb227",
+        "deadbeef",
+        "deadbeef01",
+        "f0e1d2c3b4a5",
+        "ab12cd34ef56",
+        "c3f9a7b1d8e2",
+        "lIl1IO0o",
+        "paypa1",
+        "passw0rd",
+        "adm1n",
+        "m0dul3",
+        "aaaaaaaaaaaa",
+        "abcabcabcabc",
+        "testtesttest",
+        "SomethingHellohellohello",
+        "aGVsbG8gd29ybGQ",
+        "аdmin",
+        "<module>",
+        "123Part",
+        "_KNoClip",
+        "SCP-079_1",
+        "L_16_forvar2",
+        "ReactFiber.new",
+        "fromClient-",
+    ];
+
+    for source in junk {
+        let code = format!(
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"{source}\")\nreturn model, a"
+        );
+        let (output, count) = rename(&code);
+        assert_eq!(
+            count, 0,
+            "junk source `{source}` must not rename:\n{output}"
+        );
+        assert!(
+            output.contains("local a = model:FindFirstChild"),
+            "junk source `{source}` changed the target:\n{output}"
+        );
+    }
+
+    let long = "a".repeat(70);
+    let code = format!(
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"{long}\")\nreturn model, a"
+    );
+    let (output, count) = rename(&code);
+    assert_eq!(count, 0, "over-long source must not rename:\n{output}");
+}
+
+#[test]
 fn names_that_already_match_are_no_ops() {
     let (mut block, model) = analyze("local Players = game:GetService(\"Players\")");
     let report = rename_by_heuristics(&mut block, &model).expect("no-op must succeed");
