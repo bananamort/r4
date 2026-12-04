@@ -8,6 +8,7 @@ references/
 research/
 TODO
 PROMPT_TEMPLATE
+.env
 
 # OS and Editor metadata
 .DS_Store
