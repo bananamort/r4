@@ -526,14 +526,20 @@ mod test {
             .expect("Luau function aliases must analyze");
         let report = super::super::rename_by_heuristics(&mut block, &model)
             .expect("Luau function aliases must rename");
-        assert!(report
-            .renames
-            .iter()
-            .any(|rename| rename.new_name == "floor"));
-        assert!(report
-            .renames
-            .iter()
-            .any(|rename| rename.new_name == "format"));
+        assert!(
+            report
+                .renames
+                .iter()
+                .any(|rename| rename.new_name == "floor"),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .renames
+                .iter()
+                .any(|rename| rename.new_name == "format"),
+            "{report:?}"
+        );
 
         let (mut block, model) = Parser::default()
             .dialect(Dialect::LuaJit)
