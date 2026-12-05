@@ -328,6 +328,7 @@ enum CandidateKind {
     Property {
         receiver: SymbolId,
         property: String,
+        exact: bool,
     },
 }
 
@@ -398,7 +399,13 @@ impl<'a> Collector<'a> {
         });
     }
 
-    fn push_property_candidate(&mut self, symbol: SymbolId, receiver: SymbolId, property: String) {
+    fn push_property_candidate(
+        &mut self,
+        symbol: SymbolId,
+        receiver: SymbolId,
+        property: String,
+        exact: bool,
+    ) {
         if !self.seen.insert(symbol) {
             return;
         }
@@ -406,7 +413,11 @@ impl<'a> Collector<'a> {
         self.candidates.push(Candidate {
             symbol,
             old_name,
-            kind: CandidateKind::Property { receiver, property },
+            kind: CandidateKind::Property {
+                receiver,
+                property,
+                exact,
+            },
         });
     }
 
@@ -432,7 +443,12 @@ impl<'a> Collector<'a> {
                     self.push_candidate(symbol, text, origin, kind);
                 }
                 Some(CandidateMatch::Property(property)) => {
-                    self.push_property_candidate(symbol, property.receiver, property.property);
+                    self.push_property_candidate(
+                        symbol,
+                        property.receiver,
+                        property.property,
+                        property.exact,
+                    );
                 }
                 None => {}
             }
@@ -575,9 +591,12 @@ fn build_plan(
 ) -> HashMap<SymbolId, String> {
     let mut plan = HashMap::new();
     let mut cache = RenamePlanCache::new(block, model);
+    let exact_symbols = exact_candidate_symbols(candidates);
 
     for candidate in candidates {
-        let Some(preferred) = candidate_preferred_name(candidate, &plan, model, options) else {
+        let Some(preferred) =
+            candidate_preferred_name(candidate, &plan, &exact_symbols, model, options)
+        else {
             continue;
         };
         if preferred == candidate.old_name {
@@ -592,16 +611,35 @@ fn build_plan(
     plan
 }
 
+fn compound_style(options: &HeuristicRenameOptions) -> NamingStyle {
+    match options.naming_style {
+        NamingStyle::Conventional => NamingStyle::CamelCase,
+        style => style,
+    }
+}
+
 fn compound_name(
     options: &HeuristicRenameOptions,
     receiver: &str,
     property: &str,
 ) -> Option<String> {
-    let style = match options.naming_style {
-        NamingStyle::Conventional => NamingStyle::CamelCase,
-        style => style,
-    };
-    names::format_compound(receiver, property, style)
+    names::format_compound(receiver, property, compound_style(options))
+}
+
+fn compound_name_exact(
+    options: &HeuristicRenameOptions,
+    receiver: &str,
+    property: &str,
+) -> Option<String> {
+    names::format_compound_exact(receiver, property, compound_style(options))
+}
+
+fn compound_name_exact_property(
+    options: &HeuristicRenameOptions,
+    receiver: &str,
+    property: &str,
+) -> Option<String> {
+    names::format_compound_exact_property(receiver, property, compound_style(options))
 }
 
 fn format_candidate_name(
@@ -630,11 +668,26 @@ fn format_candidate_name(
     }
 }
 
+fn exact_candidate_symbols(candidates: &[Candidate]) -> HashSet<SymbolId> {
+    candidates
+        .iter()
+        .filter_map(|candidate| match &candidate.kind {
+            CandidateKind::Name {
+                origin: CandidateOrigin::Exact,
+                ..
+            } => Some(candidate.symbol),
+            CandidateKind::Property { exact: true, .. } => Some(candidate.symbol),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Computes a candidate's final preferred name from the receiver's finalized
 /// name in `plan`, or its unchanged name when no rename was planned.
 fn candidate_preferred_name(
     candidate: &Candidate,
     plan: &HashMap<SymbolId, String>,
+    exact_symbols: &HashSet<SymbolId>,
     model: &SemanticModel,
     options: &HeuristicRenameOptions,
 ) -> Option<String> {
@@ -642,11 +695,21 @@ fn candidate_preferred_name(
         CandidateKind::Name { text, origin, kind } => {
             format_candidate_name(text, *origin, *kind, options)
         }
-        CandidateKind::Property { receiver, property } => {
+        CandidateKind::Property {
+            receiver,
+            property,
+            exact,
+        } => {
             let receiver_name = plan
                 .get(receiver)
                 .cloned()
                 .unwrap_or_else(|| model.symbol(*receiver).name.clone());
+            if exact_symbols.contains(receiver) {
+                return compound_name_exact(options, &receiver_name, property);
+            }
+            if *exact {
+                return compound_name_exact_property(options, &receiver_name, property);
+            }
             if !names::clean_receiver(&receiver_name) {
                 return None;
             }
@@ -794,13 +857,15 @@ pub fn preview_symbol_by_heuristics_with_options(
     validate_identifiers(block, model)?;
 
     let candidates = collect(block, model, options);
+    let exact_symbols = exact_candidate_symbols(&candidates);
     let Some(candidate) = candidates
         .iter()
         .find(|candidate| candidate.symbol == symbol)
     else {
         return Ok(None);
     };
-    let Some(preferred) = candidate_preferred_name(candidate, &HashMap::new(), model, options)
+    let Some(preferred) =
+        candidate_preferred_name(candidate, &HashMap::new(), &exact_symbols, model, options)
     else {
         return Ok(None);
     };
@@ -858,7 +923,8 @@ mod test {
     fn origin(candidate: &Candidate) -> CandidateOrigin {
         match &candidate.kind {
             CandidateKind::Name { origin, .. } => *origin,
-            CandidateKind::Property { .. } => CandidateOrigin::OpenString,
+            CandidateKind::Property { exact: true, .. } => CandidateOrigin::Exact,
+            CandidateKind::Property { exact: false, .. } => CandidateOrigin::OpenString,
         }
     }
 

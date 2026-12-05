@@ -2432,14 +2432,29 @@ fn heuristic_renaming_keeps_behavior_in_luau() {
     let program = r#"
         local f = math.floor
         local fmt = string.format
+        local r = math.rad
+        local sb = string.sub
+        local fd = string.find
+        local lw = string.lower
+        local ins = table.insert
+        local rem = table.remove
+        local cc = table.concat
+        local so = table.sort
+        local mx = math.max
+        local ab = math.abs
         local huge = math.huge
         local ctor = table.clone
         local total = 0
         for _, value in ipairs({ 1.9, 2.1, 3.4 }) do
-            total = total + f(value)
+            total = total + f(value) + ab(-1)
         end
-        print(fmt("%d", total), huge > 0, type(ctor))
-        return f(4.9), fmt("%s", "ok"), huge, ctor
+        local words = { "B", "a", "c" }
+        ins(words, "d")
+        rem(words, 2)
+        so(words)
+        local joined = cc(words, ",")
+        print(fmt("%d", total), sb(joined, 1, 1), fd(joined, "a") ~= nil, lw("ABC"), mx(1, 5), r(180) > 3, huge > 0, type(ctor))
+        return f(4.9), fmt("%s", "ok"), joined, huge, ctor
     "#;
 
     let (mut block, model) = Parser::default()
@@ -2464,6 +2479,19 @@ fn heuristic_renaming_keeps_behavior_in_luau() {
         output.contains("local ctor = table.clone"),
         "the constructor alias must fail closed:\n{output}"
     );
+    for renamed in [
+        "local floor = math.floor",
+        "local format = string.format",
+        "local rad = math.rad",
+        "local insert = table.insert",
+        "local remove = table.remove",
+        "local concat = table.concat",
+        "local sort = table.sort",
+        "local max = math.max",
+        "local abs = math.abs",
+    ] {
+        assert!(output.contains(renamed), "missing `{renamed}`:\n{output}");
+    }
     assert_eq!(
         observe(program),
         observe(&output),
@@ -2476,13 +2504,28 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
     let program = r#"
         local f = math.floor
         local fmt = string.format
+        local r = math.rad
+        local sb = string.sub
+        local fd = string.find
+        local lw = string.lower
+        local ins = table.insert
+        local rem = table.remove
+        local cc = table.concat
+        local so = table.sort
+        local mx = math.max
+        local ab = math.abs
         local huge = math.huge
         local total = 0
         for _, value in ipairs({ 1.9, 2.1, 3.4 }) do
-            total = total + f(value)
+            total = total + f(value) + ab(-1)
         end
-        print(fmt("%d", total), huge > 0)
-        return f(4.9), fmt("%s", "ok"), huge
+        local words = { "B", "a", "c" }
+        ins(words, "d")
+        rem(words, 2)
+        so(words)
+        local joined = cc(words, ",")
+        print(fmt("%d", total), sb(joined, 1, 1), fd(joined, "a") ~= nil, lw("ABC"), mx(1, 5), r(180) > 3, huge > 0)
+        return f(4.9), fmt("%s", "ok"), joined, huge
     "#;
 
     let (mut block, model) = Parser::default()
@@ -2499,6 +2542,22 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
     generator.write_block(&block);
     let luau_output = generator.into_string();
     assert!(luau_output.contains("local huge = math.huge"));
+    for renamed in [
+        "local floor = math.floor",
+        "local format = string.format",
+        "local rad = math.rad",
+        "local insert = table.insert",
+        "local remove = table.remove",
+        "local concat = table.concat",
+        "local sort = table.sort",
+        "local max = math.max",
+        "local abs = math.abs",
+    ] {
+        assert!(
+            luau_output.contains(renamed),
+            "missing `{renamed}`:\n{luau_output}"
+        );
+    }
     assert_eq!(
         observe(program),
         observe(&luau_output),
@@ -2538,6 +2597,18 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
             "the scalar constant must fail closed under {}:\n{output}",
             dialect.name
         );
+        for renamed in [
+            "local floor = math.floor",
+            "local rad = math.rad",
+            "local insert = table.insert",
+            "local concat = table.concat",
+        ] {
+            assert!(
+                output.contains(renamed),
+                "missing `{renamed}` under {}:\n{output}",
+                dialect.name
+            );
+        }
 
         let before = observe_with(&binary, program);
         let after = observe_with(&binary, &output);

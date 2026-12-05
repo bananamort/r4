@@ -15,12 +15,13 @@
 
 use std::collections::HashMap;
 
+use super::lexicon_data::{STRONG_BIGRAMS, UNIGRAM_SCORES, VOCABULARY, VOCABULARY_KINDS};
+
 const GOOD_WORDS: &[&str] = &[
     "ability",
     "able",
     "about",
     "above",
-    "abs",
     "access",
     "account",
     "achievement",
@@ -51,7 +52,6 @@ const GOOD_WORDS: &[&str] = &[
     "animation",
     "answer",
     "any",
-    "api",
     "app",
     "appearance",
     "apply",
@@ -61,7 +61,6 @@ const GOOD_WORDS: &[&str] = &[
     "armor",
     "array",
     "arrow",
-    "arshift",
     "art",
     "as",
     "ask",
@@ -111,7 +110,6 @@ const GOOD_WORDS: &[&str] = &[
     "blood",
     "blue",
     "blueprint",
-    "bnot",
     "board",
     "body",
     "bold",
@@ -121,7 +119,6 @@ const GOOD_WORDS: &[&str] = &[
     "boolean",
     "boost",
     "boot",
-    "bor",
     "border",
     "boss",
     "bottom",
@@ -141,7 +138,6 @@ const GOOD_WORDS: &[&str] = &[
     "brother",
     "brown",
     "brush",
-    "bswap",
     "build",
     "builtin",
     "bullet",
@@ -152,10 +148,8 @@ const GOOD_WORDS: &[&str] = &[
     "busy",
     "button",
     "buy",
-    "bxor",
     "by",
     "byte",
-    "byteswap",
     "cache",
     "call",
     "calm",
@@ -254,7 +248,6 @@ const GOOD_WORDS: &[&str] = &[
     "core",
     "corner",
     "correct",
-    "cos",
     "cost",
     "could",
     "count",
@@ -302,7 +295,6 @@ const GOOD_WORDS: &[&str] = &[
     "deep",
     "default",
     "defend",
-    "deg",
     "degree",
     "delay",
     "delete",
@@ -428,7 +420,6 @@ const GOOD_WORDS: &[&str] = &[
     "feed",
     "feel",
     "few",
-    "ffi",
     "field",
     "fight",
     "figure",
@@ -462,6 +453,7 @@ const GOOD_WORDS: &[&str] = &[
     "folder",
     "follow",
     "font",
+    "foo",
     "food",
     "foot",
     "force",
@@ -525,7 +517,6 @@ const GOOD_WORDS: &[&str] = &[
     "gsub",
     "guard",
     "guess",
-    "gui",
     "guide",
     "gun",
     "guy",
@@ -570,7 +561,6 @@ const GOOD_WORDS: &[&str] = &[
     "house",
     "how",
     "however",
-    "hud",
     "human",
     "humanoid",
     "hundred",
@@ -579,7 +569,6 @@ const GOOD_WORDS: &[&str] = &[
     "hurt",
     "hybrid",
     "icon",
-    "id",
     "idea",
     "idle",
     "image",
@@ -608,7 +597,6 @@ const GOOD_WORDS: &[&str] = &[
     "island",
     "issue",
     "item",
-    "jit",
     "job",
     "join",
     "juke",
@@ -680,7 +668,6 @@ const GOOD_WORDS: &[&str] = &[
     "lower",
     "lshift",
     "lua",
-    "luajit",
     "luck",
     "machine",
     "magnitude",
@@ -862,7 +849,6 @@ const GOOD_WORDS: &[&str] = &[
     "position",
     "possible",
     "post",
-    "pow",
     "power",
     "practice",
     "preload",
@@ -902,7 +888,6 @@ const GOOD_WORDS: &[&str] = &[
     "quiet",
     "quite",
     "race",
-    "rad",
     "radio",
     "radius",
     "raise",
@@ -944,7 +929,6 @@ const GOOD_WORDS: &[&str] = &[
     "remove",
     "rename",
     "render",
-    "rep",
     "repeat",
     "replace",
     "replicate",
@@ -968,11 +952,9 @@ const GOOD_WORDS: &[&str] = &[
     "risk",
     "road",
     "rock",
-    "rol",
     "role",
     "room",
     "root",
-    "ror",
     "rotate",
     "round",
     "row",
@@ -1038,7 +1020,6 @@ const GOOD_WORDS: &[&str] = &[
     "similar",
     "simple",
     "simulation",
-    "sin",
     "since",
     "sing",
     "singleton",
@@ -1129,7 +1110,6 @@ const GOOD_WORDS: &[&str] = &[
     "study",
     "stuff",
     "style",
-    "sub",
     "subject",
     "submit",
     "success",
@@ -1148,7 +1128,6 @@ const GOOD_WORDS: &[&str] = &[
     "tab",
     "table",
     "tag",
-    "tan",
     "tap",
     "target",
     "task",
@@ -1207,6 +1186,7 @@ const GOOD_WORDS: &[&str] = &[
     "tool",
     "toolkit",
     "top",
+    "torso",
     "tostring",
     "total",
     "touch",
@@ -1234,8 +1214,6 @@ const GOOD_WORDS: &[&str] = &[
     "tween",
     "two",
     "type",
-    "ui",
-    "uid",
     "under",
     "understand",
     "union",
@@ -1248,7 +1226,6 @@ const GOOD_WORDS: &[&str] = &[
     "upload",
     "upon",
     "upper",
-    "url",
     "us",
     "use",
     "used",
@@ -1257,6 +1234,7 @@ const GOOD_WORDS: &[&str] = &[
     "username",
     "usual",
     "utility",
+    "utils",
     "value",
     "variable",
     "various",
@@ -1370,17 +1348,17 @@ pub(crate) fn is_acronym(token: &str) -> bool {
     contains(ACRONYMS, token)
 }
 
-/// Returns whether `token` is a curated word or a regular inflection of one.
+/// Returns the curated base word for `token`, accepting regular inflections.
 ///
 /// Only plural, past-tense, progressive and adverb suffixes are recognized.
 /// `controler` therefore stays unknown: `-er` is not accepted as a generic
 /// agent-noun suffix, so typo spellings cannot become evidence.
-pub(crate) fn is_word(token: &str) -> bool {
+fn canonical_word(token: &str) -> Option<&'static str> {
     if token.len() < 2 || !token.bytes().all(|byte| byte.is_ascii_lowercase()) {
-        return false;
+        return None;
     }
-    if contains(GOOD_WORDS, token) {
-        return true;
+    if let Ok(index) = GOOD_WORDS.binary_search(&token) {
+        return Some(GOOD_WORDS[index]);
     }
     for suffix in ["s", "es", "ed", "ing", "ly"] {
         let Some(base) = token.strip_suffix(suffix) else {
@@ -1389,26 +1367,33 @@ pub(crate) fn is_word(token: &str) -> bool {
         if base.len() < 3 {
             continue;
         }
-        if contains(GOOD_WORDS, base) {
-            return true;
+        if let Ok(index) = GOOD_WORDS.binary_search(&base) {
+            return Some(GOOD_WORDS[index]);
         }
         if matches!(suffix, "es" | "ed" | "ing") {
             let mut with_e = String::with_capacity(base.len() + 1);
             with_e.push_str(base);
             with_e.push('e');
-            if contains(GOOD_WORDS, with_e.as_str()) {
-                return true;
+            if let Ok(index) = GOOD_WORDS.binary_search(&with_e.as_str()) {
+                return Some(GOOD_WORDS[index]);
             }
         }
-        if suffix == "es"
-            && base
+        if suffix == "es" {
+            let singular = base
                 .strip_suffix('s')
-                .is_some_and(|singular| singular.len() >= 3 && contains(GOOD_WORDS, singular))
-        {
-            return true;
+                .filter(|singular| singular.len() >= 3)
+                .and_then(|singular| GOOD_WORDS.binary_search(&singular).ok());
+            if let Some(index) = singular {
+                return Some(GOOD_WORDS[index]);
+            }
         }
     }
-    false
+    None
+}
+
+/// Returns whether `token` is a curated word or a regular inflection of one.
+pub(crate) fn is_word(token: &str) -> bool {
+    canonical_word(token).is_some()
 }
 
 /// Decodes one case/digit-delimited token into vocabulary pieces.
@@ -1416,7 +1401,10 @@ pub(crate) fn is_word(token: &str) -> bool {
 /// An exact word, acronym, connector or single letter is returned unchanged so
 /// the formatter can preserve its source spelling. Otherwise the token must be
 /// a plausible concatenation of at least two pieces, at least one of which is
-/// four characters or longer. Uncovered spans return `None`.
+/// four characters or longer. Every piece must be vocabulary-backed, and a
+/// multi-piece split must contain at least one calibrated strong transition (or
+/// a boundary transition) and clear the joint log-score bar. Uncovered spans
+/// return `None`.
 pub(crate) fn decode(token: &str) -> Option<Vec<String>> {
     if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return None;
@@ -1433,74 +1421,172 @@ pub(crate) fn decode(token: &str) -> Option<Vec<String>> {
 
 fn segment(token: &str) -> Option<Vec<String>> {
     let mut memo = HashMap::new();
-    best_segment(token, 0, 0, 0, 0, 0, &mut memo).map(|(_, pieces)| pieces)
+    let state = SearchState {
+        pieces: 0,
+        connectors: 0,
+        singles: 0,
+        longest: 0,
+        previous: Previous::None,
+        coherent: false,
+    };
+    let (score, pieces) = best_segment(token, 0, state, &mut memo)?;
+    let denominator = i32::try_from(pieces.len() * 2 - 1).ok()?;
+    (score >= MIN_AVERAGE_SCORE * denominator).then_some(pieces)
 }
 
-type Memo = HashMap<(usize, usize, usize, usize, usize), Option<(i32, Vec<String>)>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Previous {
+    None,
+    Boundary,
+    Rank(u16),
+}
 
-fn best_segment(
-    token: &str,
-    start: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SearchState {
     pieces: usize,
     connectors: usize,
     singles: usize,
     longest: usize,
+    previous: Previous,
+    coherent: bool,
+}
+
+type Memo = HashMap<(usize, SearchState), Option<(i32, Vec<String>)>>;
+
+/// Quantized log-score for an unseen content-to-content transition.
+const UNSEEN_BIGRAM_SCORE: i32 = -30;
+/// Neutral score for connectors, acronyms, axes and other boundary tokens.
+const NEUTRAL_BIGRAM_SCORE: i32 = -12;
+/// Score for an axis/version single letter.
+const SINGLE_LETTER_SCORE: i32 = -6;
+/// Minimum average score over unigram and transition terms.
+const MIN_AVERAGE_SCORE: i32 = -20;
+
+fn score_rank(token: &str) -> Option<u16> {
+    if token.len() < 2 || !token.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    let lower = token.to_ascii_lowercase();
+    if let Ok(index) = VOCABULARY.binary_search(&lower.as_str()) {
+        return u16::try_from(index).ok();
+    }
+    let base = canonical_word(&lower)?;
+    VOCABULARY
+        .binary_search(&base)
+        .ok()
+        .and_then(|index| u16::try_from(index).ok())
+}
+
+fn unigram_score(token: &str) -> i32 {
+    if token.len() == 1 {
+        return SINGLE_LETTER_SCORE;
+    }
+    score_rank(token)
+        .and_then(|rank| UNIGRAM_SCORES.get(usize::from(rank)))
+        .map_or(-20, |score| i32::from(*score))
+}
+
+fn transition_score(previous: u16, current: Option<u16>) -> (i32, bool) {
+    let Some(current) = current else {
+        return (NEUTRAL_BIGRAM_SCORE, true);
+    };
+    let previous_kind = VOCABULARY_KINDS
+        .get(usize::from(previous))
+        .copied()
+        .unwrap_or(0);
+    let current_kind = VOCABULARY_KINDS
+        .get(usize::from(current))
+        .copied()
+        .unwrap_or(0);
+    if previous_kind != 0 || current_kind != 0 {
+        return (NEUTRAL_BIGRAM_SCORE, true);
+    }
+    if let Ok(index) =
+        STRONG_BIGRAMS.binary_search_by(|&(left, right, _)| (left, right).cmp(&(previous, current)))
+    {
+        return (i32::from(STRONG_BIGRAMS[index].2), true);
+    }
+    (UNSEEN_BIGRAM_SCORE, false)
+}
+
+fn best_segment(
+    token: &str,
+    start: usize,
+    state: SearchState,
     memo: &mut Memo,
 ) -> Option<(i32, Vec<String>)> {
-    let key = (start, pieces, connectors, singles, longest);
+    let key = (start, state);
     if let Some(cached) = memo.get(&key) {
         return cached.clone();
     }
 
     let length = token.len();
     let result = if start == length {
-        ((2..=5).contains(&pieces) && longest >= 4).then_some((0, Vec::new()))
-    } else if pieces >= 5 {
+        if (2..=5).contains(&state.pieces) && state.longest >= 4 && state.coherent {
+            Some((0, Vec::new()))
+        } else {
+            None
+        }
+    } else if state.pieces >= 5 {
         None
     } else {
         let mut best: Option<(i32, Vec<String>)> = None;
         for end in start + 1..=length {
             let piece = &token[start..end];
             let piece_len = piece.len();
-            let (piece_score, next_connectors, next_singles) = if piece_len == 1 {
-                if !matches!(piece, "x" | "y" | "z") || (start != 0 && end != length) || singles > 0
+            let (piece_score, next_connectors, next_singles, rank) = if piece_len == 1 {
+                if !matches!(piece, "x" | "y" | "z")
+                    || (start != 0 && end != length)
+                    || state.singles > 0
                 {
                     continue;
                 }
-                (3, connectors, singles + 1)
+                (
+                    SINGLE_LETTER_SCORE,
+                    state.connectors,
+                    state.singles + 1,
+                    None,
+                )
             } else if is_connector(piece) {
-                if piece_len != 2 || connectors > 0 || start == 0 || end == length {
+                if piece_len != 2 || state.connectors > 0 || start == 0 || end == length {
                     continue;
                 }
-                (1, connectors + 1, singles)
-            } else if is_acronym(piece) {
-                (5, connectors, singles)
-            } else if is_word(piece) {
-                let score = match piece_len {
-                    2 => 2,
-                    3 => 4,
-                    4 => 6,
-                    5 => 7,
-                    _ => 8,
-                };
-                (score, connectors, singles)
+                (
+                    unigram_score(piece),
+                    state.connectors + 1,
+                    state.singles,
+                    score_rank(piece),
+                )
+            } else if is_acronym(piece) || is_word(piece) {
+                (
+                    unigram_score(piece),
+                    state.connectors,
+                    state.singles,
+                    score_rank(piece),
+                )
             } else {
                 continue;
             };
 
-            let Some((suffix_score, suffix)) = best_segment(
-                token,
-                end,
-                pieces + 1,
-                next_connectors,
-                next_singles,
-                longest.max(piece_len),
-                memo,
-            ) else {
+            let (transition, coherent_here) = match state.previous {
+                Previous::None => (0, false),
+                Previous::Boundary => (NEUTRAL_BIGRAM_SCORE, true),
+                Previous::Rank(previous) => transition_score(previous, rank),
+            };
+            let next_previous = rank.map_or(Previous::Boundary, Previous::Rank);
+            let next_state = SearchState {
+                pieces: state.pieces + 1,
+                connectors: next_connectors,
+                singles: next_singles,
+                longest: state.longest.max(piece_len),
+                previous: next_previous,
+                coherent: state.coherent || coherent_here,
+            };
+            let Some((suffix_score, suffix)) = best_segment(token, end, next_state, memo) else {
                 continue;
             };
 
-            let score = piece_score - 1 + suffix_score;
+            let score = piece_score + transition + suffix_score;
             let mut words = Vec::with_capacity(suffix.len() + 1);
             words.push(piece.to_owned());
             words.extend(suffix);
@@ -1520,8 +1606,12 @@ fn best_segment(
 }
 
 fn segmentation_is_better(candidate: &(i32, Vec<String>), current: &(i32, Vec<String>)) -> bool {
-    candidate.0 > current.0
-        || (candidate.0 == current.0
+    let candidate_denominator = i32::try_from(candidate.1.len() * 2 - 1).unwrap_or(1);
+    let current_denominator = i32::try_from(current.1.len() * 2 - 1).unwrap_or(1);
+    let candidate_score = candidate.0 * current_denominator;
+    let current_score = current.0 * candidate_denominator;
+    candidate_score > current_score
+        || (candidate_score == current_score
             && (candidate.1.len() < current.1.len()
                 || (candidate.1.len() == current.1.len() && candidate.1 < current.1)))
 }
@@ -1532,9 +1622,14 @@ mod tests {
 
     #[test]
     fn tables_are_sorted_and_unique() {
-        for table in [GOOD_WORDS, ACRONYMS, CONNECTORS] {
+        for table in [GOOD_WORDS, ACRONYMS, CONNECTORS, VOCABULARY] {
             assert!(table.windows(2).all(|pair| pair[0] < pair[1]));
         }
+        assert_eq!(VOCABULARY.len(), VOCABULARY_KINDS.len());
+        assert_eq!(VOCABULARY.len(), UNIGRAM_SCORES.len());
+        assert!(STRONG_BIGRAMS
+            .windows(2)
+            .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1)));
     }
 
     #[test]
@@ -1581,6 +1676,12 @@ mod tests {
             "char",
             "cmd",
             "lfs",
+            "abs",
+            "bor",
+            "uid",
+            "ffi",
+            "jit",
+            "luajit",
         ] {
             assert!(!is_word(word), "`{word}` must not be a curated word");
         }
@@ -1619,6 +1720,9 @@ mod tests {
             )
         );
         assert!(decode("maxhealthplayertypemapfoo").is_none());
+        for rejected in ["skyhat", "baggod", "eatpow", "goplay", "bor", "uid"] {
+            assert!(decode(rejected).is_none(), "`{rejected}` must fail closed");
+        }
     }
 
     #[test]
@@ -1626,6 +1730,7 @@ mod tests {
         for (token, expected) in [
             ("maxhealth", vec!["max", "health"]),
             ("powertype", vec!["power", "type"]),
+            ("playontouchedsound", vec!["play", "on", "touched", "sound"]),
             ("fromhex", vec!["from", "hex"]),
             ("tabwidth", vec!["tab", "width"]),
             ("xoffset", vec!["x", "offset"]),
@@ -1634,7 +1739,10 @@ mod tests {
             ("slowdown", vec!["slow", "down"]),
             ("leftknee", vec!["left", "knee"]),
             ("utfbyte", vec!["utf", "byte"]),
-            ("goplay", vec!["go", "play"]),
+            (
+                "maxhealthplayertypemap",
+                vec!["max", "health", "player", "type", "map"],
+            ),
         ] {
             assert_eq!(
                 decode(token),
@@ -1652,6 +1760,9 @@ mod tests {
             "foffset",
             "xray",
             "theman",
+            "goplay",
+            "skyhat",
+            "baggod",
         ] {
             assert!(decode(token).is_none(), "`{token}` must not decode");
         }

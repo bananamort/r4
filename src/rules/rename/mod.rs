@@ -15,6 +15,7 @@
 
 mod conflicts;
 mod lexicon;
+mod lexicon_data;
 mod name_generator;
 mod sanitize;
 
