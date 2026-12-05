@@ -565,7 +565,7 @@ const COMMON_QUADGRAMS: &str = concat!(
 
 /// Corpus-derived identifier pieces (length 3..16), sorted for binary search.
 /// Top 4,096 pieces by distinct training-value frequency across all corpora.
-const COMMON_PIECES: [&str; 4096] = [
+static COMMON_PIECES: [&str; 4096] = [
     "aabb",
     "abil",
     "abilities",
