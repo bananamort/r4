@@ -1577,6 +1577,14 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"addToUi\")",
             "local addToUi = model:FindFirstChild",
         ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"goToUIView\")",
+            "local goToUiView = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"setToIDMap\")",
+            "local setToIdMap = model:FindFirstChild",
+        ),
     ];
 
     for (code, expected) in cases {
@@ -1612,6 +1620,7 @@ fn quality_gate_rejects_junk_extracted_from_sources() {
         "XkqzVmpq",
         "RealXQZV",
         "DataXQZVBar",
+        "aBDataC",
         "dGVzdGluZzEyMw",
         "bkdfghpmtr",
         "IlIlIlIl",
