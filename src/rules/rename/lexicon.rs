@@ -1059,7 +1059,7 @@ fn search(
 ) -> bool {
     let length = token.len();
     if start == length {
-        return pieces >= 2 && pieces <= 5 && longest >= 4;
+        return (2..=5).contains(&pieces) && longest >= 4;
     }
     if pieces >= 5 {
         return false;
@@ -1144,7 +1144,7 @@ mod tests {
             assert!(is_acronym(acronym));
         }
         assert!(is_unindexed_acronym("XYZ"));
-        assert!(is_unindexed_acronym("EO"));
+        assert!(is_unindexed_acronym("XY"));
         assert!(!is_unindexed_acronym("AAA"));
         assert!(!is_unindexed_acronym("XQ"));
         assert!(!is_unindexed_acronym("XQZ"));
