@@ -1186,6 +1186,7 @@ const GOOD_WORDS: &[&str] = &[
     "tool",
     "toolkit",
     "top",
+    "torso",
     "tostring",
     "total",
     "touch",
@@ -1420,7 +1421,15 @@ pub(crate) fn decode(token: &str) -> Option<Vec<String>> {
 
 fn segment(token: &str) -> Option<Vec<String>> {
     let mut memo = HashMap::new();
-    let (score, pieces) = best_segment(token, 0, 0, 0, 0, 0, Previous::None, false, &mut memo)?;
+    let state = SearchState {
+        pieces: 0,
+        connectors: 0,
+        singles: 0,
+        longest: 0,
+        previous: Previous::None,
+        coherent: false,
+    };
+    let (score, pieces) = best_segment(token, 0, state, &mut memo)?;
     let denominator = i32::try_from(pieces.len() * 2 - 1).ok()?;
     (score >= MIN_AVERAGE_SCORE * denominator).then_some(pieces)
 }
@@ -1432,8 +1441,17 @@ enum Previous {
     Rank(u16),
 }
 
-type Memo =
-    HashMap<(usize, usize, usize, usize, usize, Previous, bool), Option<(i32, Vec<String>)>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SearchState {
+    pieces: usize,
+    connectors: usize,
+    singles: usize,
+    longest: usize,
+    previous: Previous,
+    coherent: bool,
+}
+
+type Memo = HashMap<(usize, SearchState), Option<(i32, Vec<String>)>>;
 
 /// Quantized log-score for an unseen content-to-content transition.
 const UNSEEN_BIGRAM_SCORE: i32 = -30;
@@ -1494,29 +1512,22 @@ fn transition_score(previous: u16, current: Option<u16>) -> (i32, bool) {
 fn best_segment(
     token: &str,
     start: usize,
-    pieces: usize,
-    connectors: usize,
-    singles: usize,
-    longest: usize,
-    previous: Previous,
-    coherent: bool,
+    state: SearchState,
     memo: &mut Memo,
 ) -> Option<(i32, Vec<String>)> {
-    let key = (
-        start, pieces, connectors, singles, longest, previous, coherent,
-    );
+    let key = (start, state);
     if let Some(cached) = memo.get(&key) {
         return cached.clone();
     }
 
     let length = token.len();
     let result = if start == length {
-        if (2..=5).contains(&pieces) && longest >= 4 && coherent {
+        if (2..=5).contains(&state.pieces) && state.longest >= 4 && state.coherent {
             Some((0, Vec::new()))
         } else {
             None
         }
-    } else if pieces >= 5 {
+    } else if state.pieces >= 5 {
         None
     } else {
         let mut best: Option<(i32, Vec<String>)> = None;
@@ -1524,46 +1535,54 @@ fn best_segment(
             let piece = &token[start..end];
             let piece_len = piece.len();
             let (piece_score, next_connectors, next_singles, rank) = if piece_len == 1 {
-                if !matches!(piece, "x" | "y" | "z") || (start != 0 && end != length) || singles > 0
+                if !matches!(piece, "x" | "y" | "z")
+                    || (start != 0 && end != length)
+                    || state.singles > 0
                 {
                     continue;
                 }
-                (SINGLE_LETTER_SCORE, connectors, singles + 1, None)
+                (
+                    SINGLE_LETTER_SCORE,
+                    state.connectors,
+                    state.singles + 1,
+                    None,
+                )
             } else if is_connector(piece) {
-                if piece_len != 2 || connectors > 0 || start == 0 || end == length {
+                if piece_len != 2 || state.connectors > 0 || start == 0 || end == length {
                     continue;
                 }
                 (
                     unigram_score(piece),
-                    connectors + 1,
-                    singles,
+                    state.connectors + 1,
+                    state.singles,
                     score_rank(piece),
                 )
-            } else if is_acronym(piece) {
-                (unigram_score(piece), connectors, singles, score_rank(piece))
-            } else if is_word(piece) {
-                (unigram_score(piece), connectors, singles, score_rank(piece))
+            } else if is_acronym(piece) || is_word(piece) {
+                (
+                    unigram_score(piece),
+                    state.connectors,
+                    state.singles,
+                    score_rank(piece),
+                )
             } else {
                 continue;
             };
 
-            let (transition, coherent_here) = match previous {
+            let (transition, coherent_here) = match state.previous {
                 Previous::None => (0, false),
                 Previous::Boundary => (NEUTRAL_BIGRAM_SCORE, true),
                 Previous::Rank(previous) => transition_score(previous, rank),
             };
             let next_previous = rank.map_or(Previous::Boundary, Previous::Rank);
-            let Some((suffix_score, suffix)) = best_segment(
-                token,
-                end,
-                pieces + 1,
-                next_connectors,
-                next_singles,
-                longest.max(piece_len),
-                next_previous,
-                coherent || coherent_here,
-                memo,
-            ) else {
+            let next_state = SearchState {
+                pieces: state.pieces + 1,
+                connectors: next_connectors,
+                singles: next_singles,
+                longest: state.longest.max(piece_len),
+                previous: next_previous,
+                coherent: state.coherent || coherent_here,
+            };
+            let Some((suffix_score, suffix)) = best_segment(token, end, next_state, memo) else {
                 continue;
             };
 

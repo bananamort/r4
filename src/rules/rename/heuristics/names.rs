@@ -464,8 +464,8 @@ mod test {
     #[test]
     fn exact_receivers_and_engine_properties_bypass_the_open_lexicon() {
         assert_eq!(
-            format_compound_exact("IXPService", "IXPConfig", NamingStyle::Conventional).as_deref(),
-            Some("ixpServiceConfig")
+            format_compound_exact("IXPService", "XtpConfig", NamingStyle::Conventional).as_deref(),
+            Some("ixpServiceXtpConfig")
         );
         assert_eq!(
             format_compound_exact("BillboardGui", "Adornee", NamingStyle::Conventional).as_deref(),

@@ -1370,8 +1370,8 @@ fn exact_receivers_and_engine_properties_bypass_the_open_lexicon() {
             "local billboardGuiAdornee = billboardGui.Adornee",
         ),
         (
-            "local a = game:GetService(\"IXPService\")\nlocal b = a.IXPConfig\nreturn a, b",
-            "local ixpServiceConfig = IXPService.IXPConfig",
+            "local a = game:GetService(\"IXPService\")\nlocal b = a.XtpConfig\nreturn a, b",
+            "local ixpServiceXtpConfig = IXPService.XtpConfig",
         ),
         (
             "local a = game:GetService(\"HapticService\")\nlocal b = a.VibrationEnabled\nreturn a, b",
