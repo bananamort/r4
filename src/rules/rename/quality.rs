@@ -563,9 +563,9 @@ const COMMON_QUADGRAMS: &str = concat!(
     "zablzardzatizenezerozinezingzoiczonezonizoomzoonzoopzygozymozzle",
 );
 
-/// Corpus-derived identifier pieces (length 3..16), sorted for binary search.
-/// Top 4,096 pieces by distinct training-value frequency across all corpora.
 /// Packed corpus-derived identifier pieces, sorted by lower-case spelling.
+/// Top 4,096 pieces (length 3..16) by distinct training-value frequency across
+/// all corpora.
 ///
 /// The sidecar contains a little-endian count, `count + 1` little-endian
 /// offsets relative to the data section, then the UTF-8 piece bytes. Binary
