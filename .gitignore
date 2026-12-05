@@ -4,8 +4,7 @@
 # References (external benchmark & upstream source trees)
 references/
 
-# Local planning & research artifacts
-research/
+# Local planning artifacts
 TODO
 PROMPT_TEMPLATE
 .env

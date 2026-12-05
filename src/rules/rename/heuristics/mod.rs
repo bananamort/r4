@@ -1,8 +1,8 @@
 //! Heuristic naming from syntax and semantic bindings.
 //!
 //! The pass is deterministic and never judges the current left-hand-side name.
-//! It matches the pattern catalog in `research/heuristic_renaming_plan.md`,
-//! extracts a candidate, then delegates every safety decision to the existing
+//! It matches covered Lua/Luau syntax patterns, extracts a candidate, then
+//! delegates every safety decision to the existing
 //! [`variables`](super::variables) and [`conflicts`](super::conflicts) proofs.
 //! Extracted strings pass through the standalone `quality` gate before
 //! formatting.
