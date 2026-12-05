@@ -395,7 +395,7 @@ fn concrete_member_in(table: &str, member: &str, dialect: Dialect) -> bool {
             Dialect::Lua53 | Dialect::Lua54 => {
                 contains(STRING_COMMON, member) || contains(STRING_53, member)
             }
-            Dialect::Luau => contains(STRING_LUAU, member),
+            Dialect::Luau => contains(STRING_COMMON, member) || contains(STRING_LUAU, member),
             Dialect::Default => false,
         },
         "table" => match dialect {
