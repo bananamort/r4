@@ -5819,7 +5819,7 @@ mod tests {
         assert!(compound_is_plausible("hitboxes"));
         assert!(compound_is_plausible("weekdays"));
         assert!(!compound_is_plausible("faiwtlwexu"));
-        assert!(camel_pieces_are_plausible(&tokenize("Skyboxes")));
+        assert!(compound_is_plausible("skyboxes"));
         assert!(camel_pieces_are_plausible(&tokenize("xOffset")));
         assert!(camel_pieces_are_plausible(&tokenize("OffsetData1")));
         assert!(camel_pieces_are_plausible(&tokenize("cmdArgs")));
