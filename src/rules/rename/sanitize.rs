@@ -199,22 +199,36 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
     }
 
     if singles == 1 {
-        let single = tokens
+        let index = tokens
             .iter()
-            .find(|token| classify_piece(token) == Some(TokenClass::Single))?;
+            .position(|token| classify_piece(token) == Some(TokenClass::Single))?;
+        let single = &tokens[index];
         let single_lower = single.to_ascii_lowercase();
         let axis = matches!(single_lower.as_str(), "x" | "y" | "z");
-        let uppercase = single.bytes().all(|byte| !byte.is_ascii_lowercase());
-        let version = single_lower == "v" && tokens.iter().any(|token| is_ascii_digits(token));
-        if !axis && !uppercase && !version {
+        let version = single_lower == "v"
+            && tokens
+                .get(index + 1)
+                .is_some_and(|token| is_ascii_digits(token));
+        if !axis && !version {
             return None;
         }
-        if !tokens.iter().any(|token| {
-            is_alpha_token(token)
-                && token.len() >= 4
-                && classify_piece(token) == Some(TokenClass::Strong)
-        }) {
+        if !tokens.iter().any(|token| is_strong_piece(token)) {
             return None;
+        }
+        if axis {
+            // A coordinate axis is only meaningful when it is attached to a
+            // strong word (`xOffset`, `offsetX`), not an arbitrary single-letter
+            // prefix or suffix (`Z4Part`, `_Part_Q`).
+            let attached = index
+                .checked_sub(1)
+                .and_then(|previous| tokens.get(previous))
+                .is_some_and(|token| is_strong_piece(token))
+                || tokens
+                    .get(index + 1)
+                    .is_some_and(|token| is_strong_piece(token));
+            if !attached || separated {
+                return None;
+            }
         }
         if stripped_leading_separator
             && tokens
@@ -232,11 +246,12 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
     })
 }
 
-/// Removes salvageable outer noise and collapses separator runs.
+/// Removes salvageable outer noise and rejects repeated internal separators.
 ///
-/// Leading/trailing punctuation is stripped, a one- or two-digit outer prefix
-/// followed by a separator is removed, and repeated separators collapse. The
-/// core still has to survive the normal evidence checks.
+/// Leading/trailing punctuation is stripped, and a one- or two-digit outer
+/// prefix followed by separators is removed. The cleaned core must not contain
+/// two adjacent separators; the core still has to survive the normal evidence
+/// checks.
 fn clean_outer(input: &str) -> Option<(String, bool, bool)> {
     let bytes = input.as_bytes();
     let mut start = 0_usize;
@@ -272,20 +287,17 @@ fn clean_outer(input: &str) -> Option<(String, bool, bool)> {
         }
     }
 
-    let mut cleaned = String::with_capacity(core.len());
-    let mut previous_separator = false;
-    for character in core.chars() {
-        if is_separator(character) {
-            if !previous_separator {
-                cleaned.push(character);
-                previous_separator = true;
-            }
-        } else {
-            cleaned.push(character);
-            previous_separator = false;
-        }
+    // Repeated internal separators are an obfuscation shape, not outer noise.
+    // They must fail closed instead of being collapsed into a clean word.
+    if core
+        .as_bytes()
+        .windows(2)
+        .any(|pair| is_separator_byte(pair[0]) && is_separator_byte(pair[1]))
+    {
+        return None;
     }
-    let cleaned = cleaned.trim_matches(is_separator).to_owned();
+
+    let cleaned = core.trim_matches(is_separator).to_owned();
     if cleaned.is_empty() {
         return None;
     }
@@ -316,6 +328,10 @@ fn classify_piece(token: &str) -> Option<TokenClass> {
         });
     }
     None
+}
+
+fn is_strong_piece(token: &str) -> bool {
+    token.len() >= 4 && classify_piece(token) == Some(TokenClass::Strong)
 }
 
 /// Splits case boundaries, spaces, underscores and hyphens into words.
@@ -567,7 +583,6 @@ fn has_alphabet_run(token: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::lexicon;
     use super::*;
 
     #[test]
@@ -592,9 +607,12 @@ mod tests {
     fn accepts_clean_real_world_identifiers() {
         for accepted in [
             "MaxHealth",
+            "maxhealth",
+            "powertype",
+            "playontouchedsound",
+            "Chassis Tune",
             "math_helpers",
             "UIListLayout",
-            "CFrame",
             "Vector3",
             "Color3",
             "Inventory_v2",
@@ -616,9 +634,6 @@ mod tests {
             "id",
             "hp",
             "ui",
-            "ffi",
-            "LuaJIT",
-            "luajit",
             "bunchofwords",
             "Left Arm",
             "ID",
@@ -670,7 +685,6 @@ mod tests {
             "ToolkitCI",
             "Part2Mesh",
             "V2Engine",
-            "goplay",
             "FindPartsInRegion3WithWhiteList",
             "[Inventory]",
             "_PlayOnTouchedSound",
@@ -691,7 +705,6 @@ mod tests {
             "Cargo_Drop_initiator",
             "VERSION_OFFSET",
             "MAX_POOL_SIZE",
-            "F_CustomAvatar",
             "ENABLE_POOLING",
             "CULL_CFRAME",
             "VARIABLE_LENGTH_OFFSET",
@@ -766,6 +779,25 @@ mod tests {
             "xoffsetx",
             "ofthe",
             "theof",
+            "QPlayer",
+            "KHealth",
+            "Z4Part",
+            "_Part_Q",
+            "F_CustomAvatar",
+            "my--player",
+            "my__player",
+            "max___health",
+            "a--b",
+            "a  b",
+            "skyhat",
+            "baggod",
+            "goplay",
+            "bor",
+            "uid",
+            "CFrame",
+            "ffi",
+            "LuaJIT",
+            "luajit",
         ] {
             assert!(inspect(rejected).is_none(), "`{rejected}` must be rejected");
         }
@@ -891,12 +923,17 @@ mod tests {
 
     #[test]
     fn metadata_records_tokens_and_separator_style() {
-        let name = inspect("A-Chassis Tune").expect("compound must pass");
-        assert_eq!(name.original, "A-Chassis Tune");
+        assert!(
+            inspect("A-Chassis Tune").is_none(),
+            "an arbitrary single-letter prefix must fail closed"
+        );
+        let name = inspect("Chassis Tune").expect("compound must pass");
+        assert_eq!(name.original, "Chassis Tune");
         assert!(name.separated);
-        assert_eq!(
-            name.tokens,
-            vec!["A".to_owned(), "Chassis".to_owned(), "Tune".to_owned()]
+        assert_eq!(name.tokens, vec!["Chassis".to_owned(), "Tune".to_owned()]);
+        assert!(
+            inspect("my--player").is_none(),
+            "internal repeated separators must fail closed"
         );
 
         let name = inspect("  MaxHealth  ").expect("trimmed input must pass");
@@ -939,42 +976,35 @@ mod tests {
             .collect()
     }
 
-    fn is_known_single(candidate: &str) -> bool {
-        let lower = candidate.to_ascii_lowercase();
-        lower.len() == 1
-            || lexicon::is_word(&lower)
-            || lexicon::is_acronym(&lower)
-            || lexicon::is_connector(&lower)
-    }
-
     #[test]
     fn random_and_mixed_strings_are_rejected_with_zero_false_positives() {
         let mut state = 0x1234_5678_9abc_def0_u64;
         let lower_alphabet = b"abcdefghijklmnopqrstuvwxyz";
         let mixed_alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
         let digit_alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        let consonant_alphabet = b"bcdfghjklmnpqrstvwxyz";
+        let consonant_alphabet = b"bcdfghjklmnpqrstvwxz";
         let barcode_alphabet = b"il";
         let hex_alphabet = b"0123456789abcdef";
+        let noisy_alphabet = b"aeiubcdfgklmnprstvz";
 
         for length in 3..=16 {
             for _ in 0..200 {
-                let candidate = make_random(&mut state, lower_alphabet, length, length);
-                if let Some(name) = inspect(&candidate) {
-                    assert!(
-                        is_known_single(&candidate) && name.tokens.len() == 1,
-                        "random lowercase `{candidate}` was segmented into {:?}",
-                        name.tokens
-                    );
-                }
-
-                let candidate = make_random(&mut state, mixed_alphabet, length, length);
-                if let Some(name) = inspect(&candidate) {
-                    assert!(
-                        is_known_single(&candidate) && name.tokens.len() == 1,
-                        "random mixed-case `{candidate}` was segmented into {:?}",
-                        name.tokens
-                    );
+                for candidate in [
+                    make_random(&mut state, lower_alphabet, length, length),
+                    make_random(&mut state, mixed_alphabet, length, length),
+                    make_random(&mut state, digit_alphabet, length, length),
+                ] {
+                    if candidate.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                        continue;
+                    }
+                    if let Some(name) = inspect(&candidate) {
+                        assert_eq!(
+                            name.tokens.len(),
+                            1,
+                            "random candidate `{candidate}` was segmented into {:?}",
+                            name.tokens
+                        );
+                    }
                 }
 
                 let mut candidate = String::from("9");
@@ -992,21 +1022,17 @@ mod tests {
                 );
 
                 let candidate = make_random(&mut state, consonant_alphabet, length, length);
-                if !is_known_single(&candidate) {
-                    assert!(
-                        inspect(&candidate).is_none(),
-                        "consonant candidate `{candidate}` must fail closed"
-                    );
-                }
+                assert!(
+                    inspect(&candidate).is_none(),
+                    "consonant candidate `{candidate}` must fail closed"
+                );
 
                 if length >= 6 {
                     let candidate = make_random(&mut state, barcode_alphabet, length, length);
-                    if !is_known_single(&candidate) {
-                        assert!(
-                            inspect(&candidate).is_none(),
-                            "barcode candidate `{candidate}` must fail closed"
-                        );
-                    }
+                    assert!(
+                        inspect(&candidate).is_none(),
+                        "barcode candidate `{candidate}` must fail closed"
+                    );
                 }
 
                 if length >= 8 {
@@ -1018,15 +1044,13 @@ mod tests {
                     );
                 }
 
-                let left = make_random(&mut state, consonant_alphabet, 2, 4);
-                let right = make_random(&mut state, consonant_alphabet, 2, 4);
+                let left = make_random(&mut state, noisy_alphabet, 2, 4);
+                let right = make_random(&mut state, noisy_alphabet, 2, 4);
                 let noise = format!("{left}{right}");
-                if !is_known_single(&noise) {
-                    assert!(
-                        inspect(&noise).is_none(),
-                        "two-token noise `{noise}` must fail closed"
-                    );
-                }
+                assert!(
+                    inspect(&noise).is_none(),
+                    "mixed vowel+consonant two-token noise `{noise}` must fail closed"
+                );
             }
         }
     }

@@ -47,10 +47,6 @@ impl KnownInstance {
         self.is_class("DataModel")
     }
 
-    pub(crate) fn is_instance(&self) -> bool {
-        matches!(self, Self::Instance(_))
-    }
-
     pub(crate) fn is_any_instance(&self) -> bool {
         matches!(self, Self::Instance(_) | Self::Service(_))
     }

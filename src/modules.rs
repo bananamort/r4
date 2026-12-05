@@ -575,14 +575,15 @@ pub enum RequireCall {
 /// A naming-usable path resolved from a `require(...)` argument.
 ///
 /// Each element is one non-empty path component in root-to-leaf order. String
-/// literals are split on `/` and `.` with empty components discarded; `.` and
-/// `..` relative markers are preserved. A literal with no non-empty component
-/// has no naming path. An instance path starts with the global root name and is
-/// followed by every resolved field, static string index, or lookup-method
-/// name. For example, `require(script.Parent.InventoryManager)` yields
+/// literals are split on `/` with empty components discarded; `.` and `..`
+/// relative markers are preserved and dots inside a file or module name stay in
+/// that component. A literal with no non-empty component has no naming path. An
+/// instance path starts with the global root name and is followed by every
+/// resolved field, static string index, or lookup-method name. For example,
+/// `require(script.Parent.InventoryManager)` yields
 /// `["script", "Parent", "InventoryManager"]`,
 /// `require("./utils/init")` yields `[".", "utils", "init"]`, and
-/// `require("telescope.builtin")` yields `["telescope", "builtin"]`.
+/// `require("telescope.builtin")` yields `["telescope.builtin"]`.
 pub type RequireNamingPath = Vec<String>;
 
 /// Immutable local aliases that can root a [`require_naming_path`] instance
@@ -627,8 +628,9 @@ impl RequireNamingAliases {
 /// `require`, a method call such as `obj:require(...)`, a dynamic expression,
 /// or a call with zero or multiple arguments returns `None`.
 ///
-/// String literals are split on `/` and `.` with empty components discarded; a
-/// literal with no non-empty component returns `None`. Instance paths support `script`,
+/// String literals are split on `/` with empty components discarded; dots stay
+/// inside a component and a literal with no non-empty component returns `None`.
+/// Instance paths support `script`,
 /// `game` services (including `:GetService "Name"` and `:FindService "Name"`),
 /// the common Roblox roots, field and static string-index segments,
 /// parenthesized prefixes, and `FindFirstChild`, `WaitForChild`, and
@@ -1094,10 +1096,11 @@ fn path_of_string(string: &StringExpression) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Splits a naming-path string on `/` and `.`, preserving `.`/`..` markers.
+/// Splits a naming-path string on `/`, preserving `.`/`..` markers.
 ///
-/// The strict bundler path keeps dots inside file names; this splitter is only
-/// for naming, where `telescope.builtin` and `./foo.bar` are module segments.
+/// Dots stay inside a component, so `telescope.builtin` stays one segment and
+/// `./foo.bar` becomes `[".", "foo.bar"]`; the heuristic `require` rule applies
+/// its own file/module suffix handling.
 fn split_naming_path(path: &str) -> Vec<String> {
     let bytes = path.as_bytes();
     let mut segments = Vec::new();
@@ -1106,24 +1109,6 @@ fn split_naming_path(path: &str) -> Vec<String> {
     while index < bytes.len() {
         match bytes[index] {
             b'/' => {
-                if !current.is_empty() {
-                    segments.push(std::mem::take(&mut current));
-                }
-                index += 1;
-            }
-            b'.' => {
-                if current.is_empty() {
-                    if bytes.get(index + 1) == Some(&b'/') {
-                        current.push('.');
-                        index += 1;
-                        continue;
-                    }
-                    if bytes.get(index + 1) == Some(&b'.') {
-                        current.push_str("..");
-                        index += 2;
-                        continue;
-                    }
-                }
                 if !current.is_empty() {
                     segments.push(std::mem::take(&mut current));
                 }
@@ -1808,18 +1793,18 @@ mod test {
     #[test]
     fn naming_paths_cover_string_requires() {
         for (code, expected) in [
-            ("local x = require(\"a.b\")", naming_path(&["a", "b"])),
+            ("local x = require(\"a.b\")", naming_path(&["a.b"])),
             (
                 "local x = require(\"telescope.builtin\")",
-                naming_path(&["telescope", "builtin"]),
+                naming_path(&["telescope.builtin"]),
             ),
             (
                 "local x = require(\"cjson.safe\")",
-                naming_path(&["cjson", "safe"]),
+                naming_path(&["cjson.safe"]),
             ),
             (
                 "local x = require(\"./foo.bar\")",
-                naming_path(&[".", "foo", "bar"]),
+                naming_path(&[".", "foo.bar"]),
             ),
             (
                 "local x = require \"./utils/math_helpers\"",

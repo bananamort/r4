@@ -1,8 +1,9 @@
 //! Rule 5: `require(...)` stems resolved through `crate::modules`.
 //!
-//! Dotted module paths (`telescope.builtin`, `cjson.safe`) and dotted file stems
-//! (`./foo.bar`) are resolved by the naming-path splitter before this rule sees
-//! the segments. Single bare third-party package hosts still fail closed.
+//! `crate::modules::require_naming_path` preserves dots inside a component, so
+//! this rule distinguishes slash-less dotted Lua modules (`telescope.builtin`)
+//! from relative filenames (`./player.server.luau`, `./foo.bar`). Single bare
+//! third-party package hosts still fail closed.
 
 use crate::modules::require_naming_path_with_aliases;
 use crate::nodes::Expression;
@@ -11,7 +12,10 @@ use super::catalog::is_roblox_service;
 use super::support::unwrap_expression;
 use super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 
-const STEPS_OVER: &[&str] = &["init", "index", "main", "module", "mod", "lua", "luau"];
+/// Script suffixes and extensions stripped from the right of a leaf segment.
+const LEAF_SUFFIXES: &[&str] = &[
+    "luau", "lua", "server", "client", "spec", "story", "mod", "module", "init", "index", "main",
+];
 
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
@@ -21,15 +25,93 @@ pub(crate) fn match_expression(
         return None;
     };
     let path = require_naming_path_with_aliases(call, context.model, context.require_aliases)?;
-    if !is_local_path(&path) {
+    let stem = module_stem(&path)?;
+    Some(plain(stem, CandidateOrigin::OpenString, NameKind::Module))
+}
+
+/// Resolves the meaningful module stem from a naming path.
+fn module_stem(path: &[String]) -> Option<String> {
+    let first = path.first()?;
+    if first.starts_with('@') && first != "@self" {
         return None;
     }
-    let stem = stem_of(&path)?;
-    Some(plain(
-        stem.to_owned(),
-        CandidateOrigin::OpenString,
-        NameKind::Module,
-    ))
+    if path.len() == 1 {
+        if first == "." || first == ".." || first.starts_with("..") || first == "@self" {
+            return None;
+        }
+        if first.contains('.') {
+            return dotted_module_stem(first);
+        }
+        // A single bare component without `/` or `.` is an open package host.
+        return None;
+    }
+    if !is_local_path(path) {
+        return None;
+    }
+    local_stem(path)
+}
+
+/// A slash-less dotted Lua module keeps only its final module stem.
+fn dotted_module_stem(specifier: &str) -> Option<String> {
+    if specifier.starts_with('.') || specifier.contains("..") {
+        return None;
+    }
+    let mut parts: Vec<&str> = specifier.split('.').collect();
+    if parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    while matches!(parts.last().copied(), Some("lua" | "luau")) {
+        parts.pop();
+    }
+    valid_stem(parts.last().copied()?)
+}
+
+/// Resolves a slashed, relative or instance path, stepping to the parent only
+/// when the entire leaf collapses into a script suffix or extension.
+fn local_stem(path: &[String]) -> Option<String> {
+    let mut index = path.len().checked_sub(1)?;
+    loop {
+        let segment = &path[index];
+        if is_structural_segment(segment) {
+            return None;
+        }
+        let mut parts: Vec<&str> = segment.split('.').collect();
+        if parts.iter().any(|part| part.is_empty()) {
+            return None;
+        }
+        while parts
+            .last()
+            .is_some_and(|part| LEAF_SUFFIXES.contains(part))
+        {
+            parts.pop();
+        }
+        if parts.is_empty() {
+            index = index.checked_sub(1)?;
+            continue;
+        }
+        if parts.len() == 1 {
+            return valid_stem(parts[0]);
+        }
+        return valid_stem(&parts.join("_"));
+    }
+}
+
+fn valid_stem(stem: &str) -> Option<String> {
+    if stem.is_empty()
+        || is_structural_segment(stem)
+        || stem.starts_with('@')
+        || stem.chars().all(|character| character.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(stem.to_owned())
+}
+
+fn is_structural_segment(segment: &str) -> bool {
+    matches!(
+        segment,
+        "Parent" | "script" | "game" | "workspace" | "Workspace" | "." | ".." | "@self"
+    )
 }
 
 /// Rejects bare third-party package hosts.
@@ -54,69 +136,73 @@ fn is_local_path(path: &[String]) -> bool {
     path.len() > 1
 }
 
-/// Returns the meaningful leaf of a naming path.
-///
-/// `init`/`index`/`main`/`module`/`mod` step back to the containing folder, as
-/// do `.lua`/`.luau` file extensions. Structural leaves (`Parent`, `script`,
-/// `.`, `..`), numeric identifiers and external package scopes are rejected.
-pub(crate) fn stem_of(path: &[String]) -> Option<&str> {
-    if path
-        .first()
-        .is_some_and(|first| first.starts_with('@') && first.as_str() != "@self")
-    {
-        return None;
-    }
-
-    let mut index = path.len().checked_sub(1)?;
-    let mut leaf = path[index].as_str();
-    while STEPS_OVER.contains(&leaf) {
-        index = index.checked_sub(1)?;
-        leaf = path[index].as_str();
-    }
-
-    if matches!(
-        leaf,
-        "Parent" | "script" | "game" | "workspace" | "Workspace" | "." | ".."
-    ) || leaf.starts_with('@')
-        || leaf.chars().all(|character| character.is_ascii_digit())
-    {
-        return None;
-    }
-    Some(leaf)
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
 
+    fn path(segments: &[&str]) -> Vec<String> {
+        segments
+            .iter()
+            .map(|segment| (*segment).to_owned())
+            .collect()
+    }
+
     #[test]
-    fn stems_step_over_module_entry_points_and_extensions() {
-        let path = |segments: &[&str]| segments.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            stem_of(&path(&[".", "utils", "math_helpers"])),
-            Some("math_helpers")
-        );
-        assert_eq!(stem_of(&path(&[".", "utils", "init"])), Some("utils"));
-        assert_eq!(stem_of(&path(&[".", "foo", "lua"])), Some("foo"));
-        assert_eq!(
-            stem_of(&path(&["@self", "Modules", "Registry"])),
-            Some("Registry")
-        );
-        assert_eq!(
-            stem_of(&path(&["script", "Parent", "InventoryManager"])),
-            Some("InventoryManager")
-        );
-        assert_eq!(stem_of(&path(&[".", "init"])), None);
-        assert_eq!(stem_of(&path(&["script", "Parent"])), None);
-        assert_eq!(stem_of(&path(&["game"])), None);
-        assert_eq!(stem_of(&path(&["workspace"])), None);
-        assert_eq!(stem_of(&path(&["@jsdotlua", "react"])), None);
-        assert_eq!(stem_of(&path(&["script", "123"])), None);
+    fn module_stems_handle_dotted_files_and_script_suffixes() {
+        for (segments, expected) in [
+            (&[".", "player.server.luau"][..], "player"),
+            (&[".", "hud.client.luau"][..], "hud"),
+            (&[".", "utils", "init.luau"][..], "utils"),
+            (&[".", "foo.bar"][..], "foo_bar"),
+            (&[".", "foo.v2"][..], "foo_v2"),
+            (&[".", "foo.bar.luau"][..], "foo_bar"),
+            (&[".", "foo.server"][..], "foo"),
+            (&[".", "foo.lua"][..], "foo"),
+            (&[".", "utils", "init"][..], "utils"),
+            (&["telescope.builtin"][..], "builtin"),
+            (&["cjson.safe"][..], "safe"),
+            (&["socket.http"][..], "http"),
+            (&[".", "utils", "math_helpers"][..], "math_helpers"),
+            (&["@self", "Modules", "Registry"][..], "Registry"),
+            (
+                &["script", "Parent", "InventoryManager"][..],
+                "InventoryManager",
+            ),
+        ] {
+            assert_eq!(
+                module_stem(&path(segments)).as_deref(),
+                Some(expected),
+                "{segments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_packages_and_structural_leaves_fail_closed() {
+        for segments in [
+            &["."][..],
+            &[".."][..],
+            &["..foo"][..],
+            &["react"][..],
+            &["ffi"][..],
+            &["telescope"][..],
+            &["@jsdotlua", "react"][..],
+            &["@lune", "roblox"][..],
+            &["@self"][..],
+            &["script", "Parent"][..],
+            &["game"][..],
+            &["workspace"][..],
+            &["script", "123"][..],
+            &["a..b"][..],
+            &[".", "init"][..],
+            &[".", "server"][..],
+        ] {
+            assert_eq!(module_stem(&path(segments)), None, "{segments:?}");
+        }
     }
 
     #[test]
     fn bare_package_hosts_are_not_local_paths() {
-        let path = |segments: &[&str]| segments.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert!(is_local_path(&path(&[".", "utils", "math_helpers"])));
         assert!(is_local_path(&path(&["@self", "Modules", "Registry"])));
         assert!(is_local_path(&path(&["script", "Parent", "Inventory"])));

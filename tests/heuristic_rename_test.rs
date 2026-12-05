@@ -10,7 +10,7 @@ use r4::rules::rename::heuristics::{
 };
 use r4::rules::rename::variables::rename_symbol;
 use r4::semantic::{SemanticModel, SymbolId, SymbolKind};
-use r4::Parser;
+use r4::{Dialect, Parser};
 
 fn analyze(code: &str) -> (Block, SemanticModel) {
     Parser::default()
@@ -689,6 +689,33 @@ fn preserve_keeps_mixed_separator_module_names() {
 }
 
 #[test]
+fn dotted_require_names_respect_module_style() {
+    let options = HeuristicRenameOptions {
+        module_style: NamingStyle::CamelCase,
+        ..HeuristicRenameOptions::default()
+    };
+    for (path, expected) in [
+        ("./foo.bar", "fooBar"),
+        ("./foo.v2", "fooV2"),
+        ("./player.server.luau", "player"),
+        ("./hud.client.luau", "hud"),
+        ("telescope.builtin", "builtin"),
+        ("cjson.safe", "safe"),
+        ("socket.http", "http"),
+    ] {
+        let code = format!("local a = require(\"{path}\")");
+        let (mut block, model) = analyze(&code);
+        rename_by_heuristics_with_options(&mut block, &model, &options)
+            .unwrap_or_else(|error| panic!("`{code}` must rename: {error}"));
+        let output = generate(&block);
+        assert!(
+            output.contains(&format!("local {expected} = require")),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
 fn custom_rules_take_precedence_and_still_format_safely() {
     let options = HeuristicRenameOptions {
         custom_rules: vec![
@@ -1336,6 +1363,283 @@ fn compound_names_collapse_overlapping_boundaries() {
 }
 
 #[test]
+fn exact_receivers_and_engine_properties_bypass_the_open_lexicon() {
+    for (code, expected) in [
+        (
+            "local a = workspace:FindFirstChildOfClass(\"BillboardGui\")\nlocal b = a.Adornee\nreturn a, b",
+            "local billboardGuiAdornee = billboardGui.Adornee",
+        ),
+        (
+            "local a = game:GetService(\"IXPService\")\nlocal b = a.IXPConfig\nreturn a, b",
+            "local ixpServiceConfig = IXPService.IXPConfig",
+        ),
+        (
+            "local a = game:GetService(\"HapticService\")\nlocal b = a.VibrationEnabled\nreturn a, b",
+            "local hapticServiceVibrationEnabled = HapticService.VibrationEnabled",
+        ),
+        (
+            "local a = workspace:FindFirstChildOfClass(\"ProximityPrompt\")\nlocal b = a.MaxActivationDistance\nreturn a, b",
+            "local proximityPromptMaxActivationDistance = proximityPrompt.MaxActivationDistance",
+        ),
+        (
+            "local part: Part = nil\nlocal a = part.CastShadow",
+            "local partCastShadow = part.CastShadow",
+        ),
+        (
+            "local part: BasePart = nil\nlocal a = part.AssemblyLinearVelocity",
+            "local partAssemblyLinearVelocity = part.AssemblyLinearVelocity",
+        ),
+        (
+            "local humanoid: Humanoid = nil\nlocal a = humanoid.WalkSpeed",
+            "local humanoidWalkSpeed = humanoid.WalkSpeed",
+        ),
+        (
+            "local camera: Camera = nil\nlocal a = camera.CFrame",
+            "local cameraCFrame = camera.CFrame",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    let (output, count) =
+        rename("local QPlayer: Part = nil\nlocal a = QPlayer.Position\nreturn QPlayer, a");
+    assert_eq!(
+        count, 0,
+        "an open-string receiver with an arbitrary single-letter prefix must not bypass the sanitizer:\n{output}"
+    );
+    assert!(output.contains("local a = QPlayer.Position"), "{output}");
+}
+
+#[test]
+fn legacy_math_members_are_scoped_to_their_dialects() {
+    for (dialect, member, expected) in [
+        (Dialect::Lua51, "atan2", Some("atan2")),
+        (Dialect::Lua51, "pow", Some("pow")),
+        (Dialect::Lua54, "atan2", None),
+        (Dialect::Lua54, "pow", None),
+        (Dialect::Luau, "atan2", Some("atan2")),
+        (Dialect::Luau, "pow", Some("pow")),
+    ] {
+        let code = format!("local a = math.{member}");
+        let (mut block, model) = Parser::default()
+            .dialect(dialect)
+            .parse_analyzed(&code)
+            .unwrap_or_else(|error| panic!("`{code}` must analyze as {dialect:?}: {error}"));
+        let report = rename_by_heuristics(&mut block, &model)
+            .unwrap_or_else(|error| panic!("`{code}` must rename as {dialect:?}: {error}"));
+        let renamed = report
+            .renames
+            .iter()
+            .find(|rename| rename.old_name == "a")
+            .map(|rename| rename.new_name.as_str());
+        assert_eq!(renamed, expected, "`{code}` as {dialect:?}");
+    }
+}
+
+#[test]
+fn mined_reference_examples_have_expected_exact_and_open_outcomes() {
+    let services = [
+        "ReplicatedStorage",
+        "RunService",
+        "UserInputService",
+        "Debris",
+        "HttpService",
+        "StarterGui",
+        "ServerScriptService",
+        "CollectionService",
+        "DataStoreService",
+        "Lighting",
+        "Chat",
+        "MarketplaceService",
+        "ContextActionService",
+    ];
+    for service in services {
+        let code = format!("local a = game:GetService(\"{service}\")");
+        let (output, count) = rename(&code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {service} = game:GetService")),
+            "`{code}` did not rename to `{service}`:\n{output}"
+        );
+    }
+
+    for (class, expected) in [
+        ("Tool", "tool"),
+        ("Folder", "folder"),
+        ("Backpack", "backpack"),
+        ("PlayerGui", "playerGui"),
+        ("ScreenGui", "screenGui"),
+        ("Animator", "animator"),
+        ("TextLabel", "textLabel"),
+        ("Part", "part"),
+        ("Shirt", "shirt"),
+        ("SpecialMesh", "specialMesh"),
+        ("Pants", "pants"),
+        ("Animation", "animation"),
+        ("Attachment", "attachment"),
+        ("ModuleScript", "moduleScript"),
+        ("Sky", "sky"),
+        ("Frame", "frame"),
+        ("UIListLayout", "uiListLayout"),
+        ("ForceField", "forceField"),
+        ("UICorner", "uiCorner"),
+        ("UIStroke", "uiStroke"),
+        ("Atmosphere", "atmosphere"),
+        ("TextButton", "textButton"),
+    ] {
+        let code =
+            format!("local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"{class}\")");
+        let (output, count) = rename(&code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {expected} = model:FindFirstChildOfClass")),
+            "`{code}` did not rename to `{expected}`:\n{output}"
+        );
+    }
+
+    for (child, expected) in [
+        ("HumanoidRootPart", "humanoidRootPart"),
+        ("Torso", "torso"),
+        ("Head", "head"),
+        ("Handle", "handle"),
+        ("PlayerGui", "playerGui"),
+        ("shared", "shared"),
+        ("Types", "types"),
+        ("Modules", "modules"),
+    ] {
+        let code = format!("local model: Model = nil\nlocal a = model:FindFirstChild(\"{child}\")");
+        let (output, count) = rename(&code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {expected} = model:FindFirstChild")),
+            "`{code}` did not rename to `{expected}`:\n{output}"
+        );
+    }
+
+    for (attribute, expected) in [
+        ("ID", "id"),
+        ("Enabled", "enabled"),
+        ("WindDirection", "windDirection"),
+        ("WindSpeed", "windSpeed"),
+        ("state", "state"),
+        ("action", "action"),
+        ("Active", "active"),
+        ("health", "health"),
+    ] {
+        let code =
+            format!("local model: Model = nil\nlocal a = model:GetAttribute(\"{attribute}\")");
+        let (output, count) = rename(&code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {expected} = model:GetAttribute")),
+            "`{code}` did not rename to `{expected}`:\n{output}"
+        );
+    }
+
+    for (code, expected) in [
+        (
+            "local part: Part = nil\nlocal a = part.CanCollide",
+            "local partCanCollide = part.CanCollide",
+        ),
+        (
+            "local part: Part = nil\nlocal a = part.Material",
+            "local partMaterial = part.Material",
+        ),
+        (
+            "local camera: Camera = nil\nlocal a = camera.CFrame",
+            "local cameraCFrame = camera.CFrame",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    for (member, expected) in [
+        ("math.rad", "rad"),
+        ("math.random", "random"),
+        ("math.max", "max"),
+        ("math.abs", "abs"),
+        ("math.min", "min"),
+        ("string.sub", "sub"),
+        ("string.find", "find"),
+        ("string.gsub", "gsub"),
+        ("string.lower", "lower"),
+        ("string.char", "char"),
+        ("table.concat", "concat"),
+        ("table.remove", "remove"),
+        ("table.sort", "sort"),
+        ("bit32.bor", "bor"),
+        ("os.clock", "clock"),
+    ] {
+        let code = format!("local a = {member}");
+        let (output, count) = rename(&code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {expected} = {member}")),
+            "`{code}` did not rename to `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn mined_callback_events_are_named() {
+    for (code, expected) in [
+        (
+            "local Players = game:GetService(\"Players\")\nPlayers.PlayerRemoving:Connect(function(a) print(a) end)",
+            "function(player)",
+        ),
+        (
+            "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.InputBegan:Connect(function(a) print(a) end)",
+            "function(input)",
+        ),
+        (
+            "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.InputEnded:Connect(function(a, b) print(a, b) end)",
+            "function(input, gameProcessed)",
+        ),
+        (
+            "local part: Part = nil\npart.Touched:Connect(function(a) print(a) end)",
+            "function(hit)",
+        ),
+        (
+            "local humanoid: Humanoid = nil\nhumanoid.HealthChanged:Connect(function(a) print(a) end)",
+            "function(health)",
+        ),
+        (
+            "local humanoid: Humanoid = nil\nhumanoid.StateChanged:Connect(function(a, b) print(a, b) end)",
+            "function(oldState, newState)",
+        ),
+        (
+            "local remote: RemoteEvent = nil\nremote.OnServerEvent:Connect(function(a, item) print(a, item) end)",
+            "function(player, item)",
+        ),
+        (
+            "local TextChatService = game:GetService(\"TextChatService\")\nTextChatService.MessageReceived:Connect(function(a) print(a) end)",
+            "function(textChatMessage)",
+        ),
+        (
+            "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.ProcessReceipt = function(a) return a end",
+            "function(receiptInfo)",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
 fn sanitizer_keeps_real_names_across_dialects() {
     let accepted: &[(&str, &str)] = &[
         (
@@ -1351,8 +1655,8 @@ fn sanitizer_keeps_real_names_across_dialects() {
             "local noClip = model:FindFirstChild",
         ),
         (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"A-Chassis Tune\")",
-            "local aChassisTune = model:FindFirstChild",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Chassis Tune\")",
+            "local chassisTune = model:FindFirstChild",
         ),
         (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"[Inventory]\")",
@@ -1522,6 +1826,24 @@ fn sanitizer_keeps_real_names_across_dialects() {
         "SCP-079_1",
         "v2",
         "ReactFiber.new",
+        "QPlayer",
+        "KHealth",
+        "Z4Part",
+        "_Part_Q",
+        "F_CustomAvatar",
+        "my--player",
+        "my__player",
+        "max___health",
+        "skyhat",
+        "baggod",
+        "goplay",
+        "bor",
+        "uid",
+        "CFrame",
+        "ffi",
+        "LuaJIT",
+        "luajit",
+        "A-Chassis Tune",
     ] {
         let code = format!(
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"{source}\")\nreturn model, a"
@@ -1621,8 +1943,24 @@ fn exact_open_string_and_none_contexts_are_distinct() {
             "local builtin = require",
         ),
         ("local a = require(\"cjson.safe\")", "local safe = require"),
-        ("local a = require(\"./foo.bar\")", "local bar = require"),
+        (
+            "local a = require(\"./foo.bar\")",
+            "local foo_bar = require",
+        ),
         ("local a = require(\"socket.http\")", "local http = require"),
+        (
+            "local a = require(\"./player.server.luau\")",
+            "local player = require",
+        ),
+        (
+            "local a = require(\"./hud.client.luau\")",
+            "local hud = require",
+        ),
+        ("local a = require(\"./foo.v2\")", "local foo_v2 = require"),
+        (
+            "local a = require(\"./utils/init.luau\")",
+            "local utils = require",
+        ),
     ] {
         let (output, count) = rename(code);
         assert!(count > 0, "open context `{code}` must rename:\n{output}");

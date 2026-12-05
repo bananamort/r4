@@ -44,32 +44,28 @@ const MATH_COMMON: &[&str] = &[
     "acos",
     "asin",
     "atan",
-    "atan2",
     "ceil",
     "cos",
-    "cosh",
     "deg",
     "exp",
     "floor",
     "fmod",
-    "frexp",
     "huge",
-    "ldexp",
     "log",
-    "log10",
     "max",
     "min",
     "modf",
     "pi",
-    "pow",
     "rad",
     "random",
     "randomseed",
     "sin",
-    "sinh",
     "sqrt",
     "tan",
-    "tanh",
+];
+/// Lua 5.1/5.2/LuaJIT compatibility functions removed or deprecated in 5.3.
+const MATH_51: &[&str] = &[
+    "atan2", "cosh", "frexp", "ldexp", "log10", "pow", "sinh", "tanh",
 ];
 const MATH_53: &[&str] = &["maxinteger", "mininteger", "tointeger", "type", "ult"];
 const MATH_LUAU: &[&str] = &[
@@ -155,7 +151,6 @@ const IO_COMMON: &[&str] = &[
     "close", "flush", "input", "lines", "open", "output", "popen", "read", "stderr", "stdin",
     "stdout", "tmpfile", "type", "write",
 ];
-const IO_SEEK: &[&str] = &["seek", "setvbuf"];
 
 const COROUTINE_51: &[&str] = &["create", "resume", "running", "status", "wrap", "yield"];
 const COROUTINE_53: &[&str] = &[
@@ -269,7 +264,17 @@ const PACKAGE_LUAJIT: &[&str] = &[
 ];
 
 const UTF8_53: &[&str] = &["char", "charpattern", "codepoint", "codes", "len", "offset"];
-const UTF8_LUAU: &[&str] = &["char", "charpattern", "codepoint", "codes", "len", "offset"];
+const UTF8_LUAU: &[&str] = &[
+    "char",
+    "charpattern",
+    "codepoint",
+    "codes",
+    "graphemes",
+    "len",
+    "nfcnormalize",
+    "nfdnormalize",
+    "offset",
+];
 
 const BIT32: &[&str] = &[
     "arshift", "band", "bnot", "bor", "btest", "bxor", "extract", "lrotate", "lshift", "replace",
@@ -383,7 +388,9 @@ fn member_in(table: &str, member: &str, dialect: Dialect) -> bool {
 fn concrete_member_in(table: &str, member: &str, dialect: Dialect) -> bool {
     match table {
         "math" => match dialect {
-            Dialect::Lua51 | Dialect::Lua52 | Dialect::LuaJit => contains(MATH_COMMON, member),
+            Dialect::Lua51 | Dialect::Lua52 | Dialect::LuaJit => {
+                contains(MATH_COMMON, member) || contains(MATH_51, member)
+            }
             Dialect::Lua53 | Dialect::Lua54 => {
                 contains(MATH_COMMON, member) || contains(MATH_53, member)
             }
@@ -414,10 +421,9 @@ fn concrete_member_in(table: &str, member: &str, dialect: Dialect) -> bool {
             Dialect::Default => false,
         },
         "io" => match dialect {
-            Dialect::Lua51 | Dialect::Lua52 | Dialect::Lua53 | Dialect::Lua54 => {
-                contains(IO_COMMON, member) || contains(IO_SEEK, member)
+            Dialect::Lua51 | Dialect::Lua52 | Dialect::Lua53 | Dialect::Lua54 | Dialect::LuaJit => {
+                contains(IO_COMMON, member)
             }
-            Dialect::LuaJit => contains(IO_COMMON, member),
             Dialect::Luau | Dialect::Default => false,
         },
         "coroutine" => match dialect {
@@ -648,16 +654,45 @@ mod test {
             member_kind("buffer", "readstring", Dialect::Luau),
             Some(MemberKind::Function)
         );
-        assert_eq!(member_kind("utf8", "graphemes", Dialect::Luau), None);
+        assert_eq!(
+            member_kind("utf8", "graphemes", Dialect::Luau),
+            Some(MemberKind::Function)
+        );
         assert_eq!(
             member_kind("io", "stdout", Dialect::Lua54),
             Some(MemberKind::Handle)
         );
-        assert_eq!(
-            member_kind("io", "seek", Dialect::Lua54),
-            Some(MemberKind::Function)
-        );
+        assert_eq!(member_kind("io", "seek", Dialect::Lua54), None);
         assert_eq!(member_kind("io", "seek", Dialect::LuaJit), None);
+        for removed in [
+            "atan2", "cosh", "frexp", "ldexp", "log10", "pow", "sinh", "tanh",
+        ] {
+            assert_eq!(
+                member_kind("math", removed, Dialect::Lua51),
+                Some(MemberKind::Function),
+                "Lua 5.1 keeps `math.{removed}`"
+            );
+            assert_eq!(
+                member_kind("math", removed, Dialect::Luau),
+                Some(MemberKind::Function),
+                "Luau keeps `math.{removed}`"
+            );
+            assert_eq!(
+                member_kind("math", removed, Dialect::Lua53),
+                None,
+                "Lua 5.3 removed `math.{removed}`"
+            );
+            assert_eq!(
+                member_kind("math", removed, Dialect::Lua54),
+                None,
+                "Lua 5.4 removed `math.{removed}`"
+            );
+            assert_eq!(
+                member_kind("math", removed, Dialect::Default),
+                None,
+                "Default only accepts members common to every dialect"
+            );
+        }
         assert_eq!(
             member_kind("vector", "zero", Dialect::Luau),
             Some(MemberKind::Value)
@@ -672,6 +707,7 @@ mod test {
     fn every_catalog_member_has_a_classification() {
         for (table, members, dialect) in [
             ("math", MATH_COMMON, Dialect::Lua51),
+            ("math", MATH_51, Dialect::Lua51),
             ("math", MATH_53, Dialect::Lua53),
             ("math", MATH_LUAU, Dialect::Luau),
             ("string", STRING_COMMON, Dialect::Lua51),
@@ -685,7 +721,6 @@ mod test {
             ("os", OS_COMMON, Dialect::Lua51),
             ("os", OS_LUAU, Dialect::Luau),
             ("io", IO_COMMON, Dialect::Lua51),
-            ("io", IO_SEEK, Dialect::Lua54),
             ("coroutine", COROUTINE_51, Dialect::Lua51),
             ("coroutine", COROUTINE_53, Dialect::Lua53),
             ("coroutine", COROUTINE_54, Dialect::Lua54),
@@ -733,6 +768,7 @@ mod test {
     fn every_catalog_is_sorted_and_unique() {
         for table in [
             MATH_COMMON,
+            MATH_51,
             MATH_53,
             MATH_LUAU,
             STRING_COMMON,
@@ -746,7 +782,6 @@ mod test {
             OS_COMMON,
             OS_LUAU,
             IO_COMMON,
-            IO_SEEK,
             COROUTINE_51,
             COROUTINE_53,
             COROUTINE_54,

@@ -1,10 +1,12 @@
-//! Naming-style formatting for candidates that pass the sanitizer.
+//! Naming-style formatting for open strings and closed exact specifications.
 //!
-//! The heuristic matchers extract raw `&str` values and delegate their safety
-//! checks to the pure [`sanitize`](super::super::sanitize) pipeline. This module
-//! owns the formatting half: it records the candidate's original spelling, its
-//! tokenization and separator style, then applies `NamingStyle`, compound
-//! joining and binding-identifier validity.
+//! The heuristic matchers extract raw `&str` values and delegate open-string
+//! safety checks to the pure [`sanitize`](super::super::sanitize) pipeline.
+//! Closed service/class/property spellings bypass the lexicon but still pass
+//! identifier, placeholder and conflict checks. This module owns the formatting
+//! half: it records the candidate's original spelling, its tokenization and
+//! separator style, then applies `NamingStyle`, compound joining and
+//! binding-identifier validity.
 
 use crate::nodes::{is_valid_binding_identifier, is_valid_identifier};
 
@@ -122,6 +124,11 @@ pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
 /// callback roles and caller-defined rules), so the spelling is already known.
 /// Only identifier legality and `NamingStyle` formatting are applied here.
 pub(crate) fn format_exact_text(input: &str, style: NamingStyle) -> Option<String> {
+    format_candidate(&exact_sanitized(input)?, style)
+}
+
+/// Validates an exact spelling without lexicon evidence checks.
+fn exact_sanitized(input: &str) -> Option<SanitizedName> {
     let original = input.trim();
     if original.is_empty()
         || !original.is_ascii()
@@ -148,14 +155,11 @@ pub(crate) fn format_exact_text(input: &str, style: NamingStyle) -> Option<Strin
     let separated = original
         .bytes()
         .any(|byte| matches!(byte, b' ' | b'_' | b'-'));
-    format_candidate(
-        &SanitizedName {
-            original: original.to_owned(),
-            tokens,
-            separated,
-        },
-        style,
-    )
+    Some(SanitizedName {
+        original: original.to_owned(),
+        tokens,
+        separated,
+    })
 }
 
 /// Formats a receiver and property as one identifier.
@@ -175,6 +179,53 @@ pub(crate) fn format_compound(
 ) -> Option<String> {
     let receiver = sanitize::inspect(receiver)?;
     let property = sanitize::inspect(property)?;
+    format_compound_parts(receiver, property, style)
+}
+
+/// Formats a compound whose receiver came from a closed exact catalog.
+///
+/// The receiver spelling is already audited, so neither half needs the
+/// open-string lexicon. Identifier legality and placeholder/conflict checks
+/// still apply.
+pub(crate) fn format_compound_exact(
+    receiver: &str,
+    property: &str,
+    style: NamingStyle,
+) -> Option<String> {
+    if !clean_receiver_exact(receiver) {
+        return None;
+    }
+    format_compound_parts(
+        exact_sanitized(receiver)?,
+        exact_sanitized(property)?,
+        style,
+    )
+}
+
+/// Formats an audited engine property on an open-string receiver.
+///
+/// The receiver still has to earn sanitizer acceptance; only the property
+/// spelling is fixed by the closed engine-property catalog.
+pub(crate) fn format_compound_exact_property(
+    receiver: &str,
+    property: &str,
+    style: NamingStyle,
+) -> Option<String> {
+    if !clean_receiver(receiver) {
+        return None;
+    }
+    format_compound_parts(
+        sanitize::inspect(receiver)?,
+        exact_sanitized(property)?,
+        style,
+    )
+}
+
+fn format_compound_parts(
+    receiver: SanitizedName,
+    property: SanitizedName,
+    style: NamingStyle,
+) -> Option<String> {
     let overlap = boundary_overlap(&receiver.tokens, &property.tokens);
     if overlap == property.tokens.len() {
         return None;
@@ -229,9 +280,16 @@ const PLACEHOLDER_RECEIVERS: &[&str] = &["obj", "inst", "data", "value", "self"]
 /// was itself named by an earlier heuristic line uses its semantic stem, so
 /// `v3.Health` is judged by the stem (`boss`, `humanoid`, ...), not by `v3`.
 pub(crate) fn clean_receiver(input: &str) -> bool {
+    clean_receiver_exact(input) && sanitize::inspect(input).is_some()
+}
+
+/// Like [`clean_receiver`], but for receivers whose spelling is exact.
+///
+/// The lexical evidence gate is skipped; identifier legality, placeholder and
+/// conflict-suffix checks still apply.
+pub(crate) fn clean_receiver_exact(input: &str) -> bool {
     is_valid_identifier(input)
         && !input.starts_with('_')
-        && sanitize::inspect(input).is_some()
         && !PLACEHOLDER_RECEIVERS.contains(&input)
         && !has_conflict_suffix(input)
 }
@@ -315,11 +373,17 @@ mod test {
             Some("MathHelpers")
         );
         assert_eq!(
-            format_text("A-Chassis Tune", NamingStyle::Preserve).as_deref(),
-            Some("A_Chassis_Tune")
+            format_text("A-Chassis Tune", NamingStyle::Preserve),
+            None,
+            "an arbitrary single-letter prefix must fail closed"
         );
         assert_eq!(
-            format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),
+            format_text("Chassis Tune", NamingStyle::Preserve).as_deref(),
+            Some("Chassis_Tune")
+        );
+        assert_eq!(
+            format_compound_exact_property("camera", "CFrame", NamingStyle::Conventional)
+                .as_deref(),
             Some("cameraCFrame")
         );
         for keyword in ["read", "write", "typeof"] {
@@ -391,9 +455,56 @@ mod test {
             "single-letter-only compounds fail closed"
         );
         assert_eq!(
-            format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),
+            format_compound_exact_property("camera", "CFrame", NamingStyle::Conventional)
+                .as_deref(),
             Some("cameraCFrame")
         );
+    }
+
+    #[test]
+    fn exact_receivers_and_engine_properties_bypass_the_open_lexicon() {
+        assert_eq!(
+            format_compound_exact("IXPService", "IXPConfig", NamingStyle::Conventional).as_deref(),
+            Some("ixpServiceConfig")
+        );
+        assert_eq!(
+            format_compound_exact("BillboardGui", "Adornee", NamingStyle::Conventional).as_deref(),
+            Some("billboardGuiAdornee")
+        );
+        assert_eq!(
+            format_compound_exact_property("camera", "CFrame", NamingStyle::Conventional)
+                .as_deref(),
+            Some("cameraCFrame")
+        );
+        assert_eq!(
+            format_compound_exact_property(
+                "basePart",
+                "AssemblyLinearVelocity",
+                NamingStyle::Conventional
+            )
+            .as_deref(),
+            Some("basePartAssemblyLinearVelocity")
+        );
+        assert_eq!(
+            format_compound_exact("obj", "Anything", NamingStyle::Conventional),
+            None,
+            "placeholder receivers still fail closed"
+        );
+        assert_eq!(
+            format_compound_exact("boss_2", "Anything", NamingStyle::Conventional),
+            None,
+            "conflict suffixes still fail closed"
+        );
+        assert_eq!(
+            format_compound_exact("_hidden", "Anything", NamingStyle::Conventional),
+            None,
+            "leading underscores still fail closed"
+        );
+        assert!(
+            clean_receiver_exact("IXPService"),
+            "the exact spelling bypasses the open lexicon"
+        );
+        assert!(!clean_receiver("IXPService"));
     }
 
     #[test]
