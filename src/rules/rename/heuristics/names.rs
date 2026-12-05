@@ -1,16 +1,13 @@
 //! Naming-style formatting for open strings and closed exact specifications.
 //!
-//! The heuristic matchers extract raw `&str` values and delegate open-string
-//! safety checks to the pure [`sanitize`](super::super::sanitize) pipeline.
-//! Closed service/class/property spellings bypass the lexicon but still pass
-//! identifier, placeholder and conflict checks. This module owns the formatting
-//! half: it records the candidate's original spelling, its tokenization and
-//! separator style, then applies `NamingStyle`, compound joining and
-//! binding-identifier validity.
+//! Closed specifications (`exact/`) bypass open-string lexicon evidence on the
+//! proven segment only: an `Exact` receiver exempts only the receiver while an
+//! open property still passes [`sanitize::inspect`](super::sanitize::inspect).
+//! Identifier legality and placeholder checks always apply.
 
 use crate::nodes::{is_valid_binding_identifier, is_valid_identifier};
 
-use super::super::sanitize::{self, SanitizedName};
+use super::sanitize::{self, SanitizedName};
 
 /// How a generated identifier is spelled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,22 +109,15 @@ fn format_candidate(candidate: &SanitizedName, style: NamingStyle) -> Option<Str
 }
 
 /// Formats one open user string with `style`.
-///
-/// Open strings must earn acceptance from the pure sanitizer and lexicon.
 pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
     format_candidate(&sanitize::inspect(input)?, style)
 }
 
 /// Formats a closed-specification name without lexicon evidence checks.
-///
-/// Exact names come from audited catalogs (services, classes, stdlib members,
-/// callback roles and caller-defined rules), so the spelling is already known.
-/// Only identifier legality and `NamingStyle` formatting are applied here.
 pub(crate) fn format_exact_text(input: &str, style: NamingStyle) -> Option<String> {
     format_candidate(&exact_sanitized(input)?, style)
 }
 
-/// Validates an exact spelling without lexicon evidence checks.
 fn exact_sanitized(input: &str) -> Option<SanitizedName> {
     let original = input.trim();
     if original.is_empty()
@@ -162,63 +152,34 @@ fn exact_sanitized(input: &str) -> Option<SanitizedName> {
     })
 }
 
-/// Formats a receiver and property as one identifier.
-///
-/// Overlapping case-insensitive boundary tokens collapse so `selectable` +
-/// `SelectableButton` becomes `selectableButton`, not
-/// `selectableSelectableButton`. When the property is entirely consumed by the
-/// overlap, the read adds no new suffix and is rejected instead of duplicating
-/// the receiver. A separated receiver uses `_` before the suffix, but the
-/// suffix keeps the property's own style: camelCase stays camelCase and a
-/// separated property keeps underscores. Space/hyphen receivers are normalized
-/// to underscores in their stem.
-pub(crate) fn format_compound(
+/// Formats a compound `(receiver, property)` candidate, exempting ONLY halves
+/// marked exact by their closed provenance.
+pub(crate) fn format_property_compound(
     receiver: &str,
+    receiver_exact: bool,
     property: &str,
+    property_exact: bool,
     style: NamingStyle,
 ) -> Option<String> {
-    let receiver = sanitize::inspect(receiver)?;
-    let property = sanitize::inspect(property)?;
-    format_compound_parts(receiver, property, style)
-}
-
-/// Formats a compound whose receiver came from a closed exact catalog.
-///
-/// The receiver spelling is already audited, so neither half needs the
-/// open-string lexicon. Identifier legality and placeholder/conflict checks
-/// still apply.
-pub(crate) fn format_compound_exact(
-    receiver: &str,
-    property: &str,
-    style: NamingStyle,
-) -> Option<String> {
-    if !clean_receiver_exact(receiver) {
+    let receiver_ok = if receiver_exact {
+        clean_receiver_exact(receiver)
+    } else {
+        clean_receiver(receiver)
+    };
+    if !receiver_ok {
         return None;
     }
-    format_compound_parts(
-        exact_sanitized(receiver)?,
-        exact_sanitized(property)?,
-        style,
-    )
-}
-
-/// Formats an audited engine property on an open-string receiver.
-///
-/// The receiver still has to earn sanitizer acceptance; only the property
-/// spelling is fixed by the closed engine-property catalog.
-pub(crate) fn format_compound_exact_property(
-    receiver: &str,
-    property: &str,
-    style: NamingStyle,
-) -> Option<String> {
-    if !clean_receiver(receiver) {
-        return None;
-    }
-    format_compound_parts(
-        sanitize::inspect(receiver)?,
-        exact_sanitized(property)?,
-        style,
-    )
+    let receiver_parts = if receiver_exact {
+        exact_sanitized(receiver)?
+    } else {
+        sanitize::inspect(receiver)?
+    };
+    let property_parts = if property_exact {
+        exact_sanitized(property)?
+    } else {
+        sanitize::inspect(property)?
+    };
+    format_compound_parts(receiver_parts, property_parts, style)
 }
 
 fn format_compound_parts(
@@ -254,7 +215,6 @@ fn format_compound_parts(
     format_candidate(&candidate, style)
 }
 
-/// Returns the longest case-insensitive suffix/prefix token overlap.
 fn boundary_overlap(receiver: &[String], property: &[String]) -> usize {
     let limit = receiver.len().min(property.len());
     for length in (1..=limit).rev() {
@@ -273,20 +233,12 @@ fn boundary_overlap(receiver: &[String], property: &[String]) -> usize {
 
 const PLACEHOLDER_RECEIVERS: &[&str] = &["obj", "inst", "data", "value", "self"];
 
-/// Returns whether a tracked receiver name is clean enough to seed a compound.
-///
-/// Placeholder names, one-letter names, numbered/dirty names, leading
-/// underscores and existing conflict suffixes are rejected. A receiver that
-/// was itself named by an earlier heuristic line uses its semantic stem, so
-/// `v3.Health` is judged by the stem (`boss`, `humanoid`, ...), not by `v3`.
+/// Returns whether an open receiver name is clean enough to seed a compound.
 pub(crate) fn clean_receiver(input: &str) -> bool {
     clean_receiver_exact(input) && sanitize::inspect(input).is_some()
 }
 
-/// Like [`clean_receiver`], but for receivers whose spelling is exact.
-///
-/// The lexical evidence gate is skipped; identifier legality, placeholder and
-/// conflict-suffix checks still apply.
+/// Like [`clean_receiver`], for receivers from a closed exact specification.
 pub(crate) fn clean_receiver_exact(input: &str) -> bool {
     is_valid_identifier(input)
         && !input.starts_with('_')
@@ -382,7 +334,7 @@ mod test {
             Some("Chassis_Tune")
         );
         assert_eq!(
-            format_compound_exact_property("camera", "CFrame", NamingStyle::Conventional)
+            format_property_compound("camera", false, "CFrame", true, NamingStyle::Conventional)
                 .as_deref(),
             Some("cameraCFrame")
         );
@@ -398,105 +350,173 @@ mod test {
     #[test]
     fn compound_boundaries_collapse_without_dropping_the_receiver() {
         assert_eq!(
-            format_compound("selectable", "SelectableButton", NamingStyle::Conventional).as_deref(),
+            format_property_compound(
+                "selectable",
+                false,
+                "SelectableButton",
+                false,
+                NamingStyle::Conventional
+            )
+            .as_deref(),
             Some("selectableButton")
         );
         assert_eq!(
-            format_compound("localPlayer", "PlayerScripts", NamingStyle::Conventional).as_deref(),
+            format_property_compound(
+                "localPlayer",
+                false,
+                "PlayerScripts",
+                false,
+                NamingStyle::Conventional
+            )
+            .as_deref(),
             Some("localPlayerScripts")
         );
         assert_eq!(
-            format_compound(
+            format_property_compound(
                 "localPlayerGui",
+                false,
                 "PlayerGuiScreen",
+                false,
                 NamingStyle::Conventional
             )
             .as_deref(),
             Some("localPlayerGuiScreen")
         );
         assert_eq!(
-            format_compound("mazeGeneratorPlugin", "Plugin", NamingStyle::Conventional),
+            format_property_compound(
+                "mazeGeneratorPlugin",
+                false,
+                "Plugin",
+                false,
+                NamingStyle::Conventional
+            ),
             None,
             "a property fully consumed by the overlap adds no new suffix"
         );
         assert_eq!(
-            format_compound("selectable", "SelectableButton", NamingStyle::Preserve).as_deref(),
+            format_property_compound(
+                "selectable",
+                false,
+                "SelectableButton",
+                false,
+                NamingStyle::Preserve
+            )
+            .as_deref(),
             Some("selectableButton")
         );
         assert_eq!(
-            format_compound("my_player", "PlayerScripts", NamingStyle::Preserve).as_deref(),
+            format_property_compound(
+                "my_player",
+                false,
+                "PlayerScripts",
+                false,
+                NamingStyle::Preserve
+            )
+            .as_deref(),
             Some("my_player_Scripts")
         );
         assert_eq!(
-            format_compound("my_player", "PlayerScripts", NamingStyle::Conventional).as_deref(),
+            format_property_compound(
+                "my_player",
+                false,
+                "PlayerScripts",
+                false,
+                NamingStyle::Conventional
+            )
+            .as_deref(),
             Some("myPlayerScripts")
         );
         assert_eq!(
-            format_compound("my_player", "WalkSpeed", NamingStyle::Preserve).as_deref(),
+            format_property_compound("my_player", false, "WalkSpeed", true, NamingStyle::Preserve)
+                .as_deref(),
             Some("my_player_WalkSpeed")
         );
         assert_eq!(
-            format_compound("my_player", "WalkSpeed", NamingStyle::Conventional).as_deref(),
+            format_property_compound(
+                "my_player",
+                false,
+                "WalkSpeed",
+                true,
+                NamingStyle::Conventional
+            )
+            .as_deref(),
             Some("myPlayerWalkSpeed")
         );
         assert_eq!(
-            format_compound("A-B", "WalkSpeed", NamingStyle::Preserve),
+            format_property_compound("A-B", false, "WalkSpeed", true, NamingStyle::Preserve),
             None,
             "an unanchored single-letter receiver fails closed"
         );
         assert_eq!(
-            format_compound("A-B", "B-C", NamingStyle::Preserve),
+            format_property_compound("A-B", false, "B-C", false, NamingStyle::Preserve),
             None,
             "single-letter-only compounds fail closed"
-        );
-        assert_eq!(
-            format_compound("A B", "B C", NamingStyle::Preserve),
-            None,
-            "single-letter-only compounds fail closed"
-        );
-        assert_eq!(
-            format_compound_exact_property("camera", "CFrame", NamingStyle::Conventional)
-                .as_deref(),
-            Some("cameraCFrame")
         );
     }
 
     #[test]
-    fn exact_receivers_and_engine_properties_bypass_the_open_lexicon() {
+    fn exact_receivers_exempt_only_the_receiver_not_open_properties() {
         assert_eq!(
-            format_compound_exact("IXPService", "XtpConfig", NamingStyle::Conventional).as_deref(),
-            Some("ixpServiceXtpConfig")
+            format_property_compound(
+                "IXPService",
+                true,
+                "XtpConfig",
+                false,
+                NamingStyle::Conventional
+            ),
+            None,
+            "open property `XtpConfig` must fail sanitize even on an exact receiver"
         );
         assert_eq!(
-            format_compound_exact("BillboardGui", "Adornee", NamingStyle::Conventional).as_deref(),
+            format_property_compound(
+                "BillboardGui",
+                true,
+                "Adornee",
+                true,
+                NamingStyle::Conventional
+            )
+            .as_deref(),
             Some("billboardGuiAdornee")
         );
         assert_eq!(
-            format_compound_exact_property("camera", "CFrame", NamingStyle::Conventional)
+            format_property_compound(
+                "HapticService",
+                true,
+                "VibrationEnabled",
+                false,
+                NamingStyle::Conventional
+            )
+            .as_deref(),
+            Some("hapticServiceVibrationEnabled")
+        );
+        assert_eq!(
+            format_property_compound("camera", false, "CFrame", true, NamingStyle::Conventional)
                 .as_deref(),
             Some("cameraCFrame")
         );
         assert_eq!(
-            format_compound_exact_property(
+            format_property_compound(
                 "basePart",
+                false,
                 "AssemblyLinearVelocity",
+                true,
                 NamingStyle::Conventional
             )
             .as_deref(),
             Some("basePartAssemblyLinearVelocity")
         );
         assert_eq!(
-            format_compound_exact("obj", "Anything", NamingStyle::Conventional),
+            format_property_compound("obj", true, "Adornee", true, NamingStyle::Conventional),
             None,
             "placeholder receivers still fail closed"
         );
         assert_eq!(
-            format_compound_exact("boss_2", "Anything", NamingStyle::Conventional),
+            format_property_compound("boss_2", true, "Adornee", true, NamingStyle::Conventional),
             None,
             "conflict suffixes still fail closed"
         );
         assert_eq!(
-            format_compound_exact("_hidden", "Anything", NamingStyle::Conventional),
+            format_property_compound("_hidden", true, "Adornee", true, NamingStyle::Conventional),
             None,
             "leading underscores still fail closed"
         );

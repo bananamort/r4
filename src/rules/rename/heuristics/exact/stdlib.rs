@@ -1,15 +1,10 @@
-//! Rule 7: uncalled standard-library aliases, before compound properties.
-//!
-//! Each table/member pair is validated against a closed per-dialect catalog.
-//! Scalar constants, constructors/allocators and mutable tables fail closed;
-//! callable members, verified singleton handles and non-scalar values remain
-//! eligible. `Default` accepts only members present in every supported dialect.
+//! Rule 7: uncalled standard-library aliases, validated per dialect.
 
 use crate::nodes::Expression;
 use crate::parser::Dialect;
 
-use super::support::{direct_identifier, unwrap_expression};
-use super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::support::{direct_identifier, unwrap_expression};
+use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 
 const STDLIB_TABLES: &[&str] = &[
     "math",
@@ -526,45 +521,42 @@ mod test {
 
     #[test]
     fn stdlib_expression_routing_covers_handles_and_tables() {
-        let (mut block, model) = Parser::default()
+        let (block, model) = Parser::default()
             .luau()
             .parse_analyzed("local a = math.floor\nlocal b = string.format")
             .expect("Luau function aliases must analyze");
-        let report = super::super::rename_by_heuristics(&mut block, &model)
-            .expect("Luau function aliases must rename");
+        let suggestions = crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .expect("Luau function aliases must suggest");
         assert!(
-            report
-                .renames
+            suggestions
                 .iter()
-                .any(|rename| rename.new_name == "floor"),
-            "{report:?}"
+                .any(|suggestion| suggestion.suggested_name == "floor"),
+            "{suggestions:?}"
         );
         assert!(
-            report
-                .renames
+            suggestions
                 .iter()
-                .any(|rename| rename.new_name == "format"),
-            "{report:?}"
+                .any(|suggestion| suggestion.suggested_name == "format"),
+            "{suggestions:?}"
         );
 
-        let (mut block, model) = Parser::default()
+        let (block, model) = Parser::default()
             .dialect(Dialect::LuaJit)
             .parse_analyzed("local a = io.stdout")
             .expect("LuaJIT handle program must analyze");
-        let report = super::super::rename_by_heuristics(&mut block, &model)
-            .expect("LuaJIT handle alias must rename");
-        assert!(report
-            .renames
+        let suggestions = crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .expect("LuaJIT handle alias must suggest");
+        assert!(suggestions
             .iter()
-            .any(|rename| rename.new_name == "stdout"));
+            .any(|suggestion| suggestion.suggested_name == "stdout"));
 
-        let (mut block, model) = Parser::default()
+        let (block, model) = Parser::default()
             .dialect(Dialect::Lua54)
             .parse_analyzed("local a = package.loaded")
             .expect("Lua 5.4 table program must analyze");
-        let report = super::super::rename_by_heuristics(&mut block, &model)
+        let suggestions = crate::rules::rename::heuristics::suggest_names(&block, &model)
             .expect("table member must fail closed");
-        assert!(report.is_empty(), "{report:?}");
+        assert!(suggestions.is_empty(), "{suggestions:?}");
     }
 
     #[test]

@@ -2,15 +2,16 @@
 //!
 //! `crate::modules::require_naming_path` preserves dots inside a component, so
 //! this rule distinguishes slash-less dotted Lua modules (`telescope.builtin`)
-//! from relative filenames (`./player.server.luau`, `./foo.bar`). Single bare
-//! third-party package hosts still fail closed.
+//! from relative filenames (`./player.server.luau`, `./foo.bar`, `./foo.v2`).
+//! Malformed relative segments (`..foo/`) and bare third-party package hosts
+//! fail closed.
 
 use crate::modules::require_naming_path_with_aliases;
 use crate::nodes::Expression;
 
-use super::catalog::is_roblox_service;
-use super::support::unwrap_expression;
-use super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::exact::catalog::is_roblox_service;
+use super::super::support::unwrap_expression;
+use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 
 /// Script suffixes and extensions stripped from the right of a leaf segment.
 const LEAF_SUFFIXES: &[&str] = &[
@@ -36,19 +37,23 @@ fn module_stem(path: &[String]) -> Option<String> {
         return None;
     }
     if path.len() == 1 {
-        if first == "." || first == ".." || first.starts_with("..") || first == "@self" {
+        if first == "." || first == ".." || first.starts_with('.') || first == "@self" {
             return None;
         }
         if first.contains('.') {
             return dotted_module_stem(first);
         }
-        // A single bare component without `/` or `.` is an open package host.
         return None;
     }
-    if !is_local_path(path) {
+    if has_invalid_dot_prefix_segment(path) || !is_local_path(path) {
         return None;
     }
     local_stem(path)
+}
+
+fn has_invalid_dot_prefix_segment(path: &[String]) -> bool {
+    path.iter()
+        .any(|segment| segment.starts_with('.') && segment != "." && segment != "..")
 }
 
 /// A slash-less dotted Lua module keeps only its final module stem.
@@ -114,11 +119,6 @@ fn is_structural_segment(segment: &str) -> bool {
     )
 }
 
-/// Rejects bare third-party package hosts.
-///
-/// Relative paths, `@self` paths, instance roots and multi-segment paths are
-/// local enough to infer a module stem. A single bare component such as
-/// `require("react")` is an open third-party host, so it fails closed.
 fn is_local_path(path: &[String]) -> bool {
     let Some(first) = path.first() else {
         return false;
@@ -178,11 +178,14 @@ mod test {
     }
 
     #[test]
-    fn bare_packages_and_structural_leaves_fail_closed() {
+    fn bare_packages_malformed_dots_and_structural_leaves_fail_closed() {
         for segments in [
             &["."][..],
             &[".."][..],
             &["..foo"][..],
+            &["..foo", "bar"][..],
+            &[".foo", "bar"][..],
+            &["..", "foo", "..bar"][..],
             &["react"][..],
             &["ffi"][..],
             &["telescope"][..],

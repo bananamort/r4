@@ -1,15 +1,13 @@
 //! Rule 1: closed Roblox services from `game`.
 //!
 //! `GetService`/`FindService` strings and immutable `game.<Service>` reads are
-//! validated against the audited engine Service catalog. A spelling outside
-//! that catalog is not a service, so the rule fails closed instead of trusting
-//! arbitrary user text.
+//! validated against the closed engine Service catalog.
 
 use crate::nodes::Expression;
 
+use super::super::support::{method_call_parts, single_string_argument, unwrap_expression};
+use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 use super::catalog::is_roblox_service;
-use super::support::{method_call_parts, single_string_argument, unwrap_expression};
-use super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
@@ -53,15 +51,13 @@ mod test {
     use super::*;
     use crate::rules::test_support::analyze_luau_with_tokens;
 
-    fn renamed_name(code: &str) -> Option<String> {
-        let (mut block, model) = analyze_luau_with_tokens(code);
-        let report = super::super::rename_by_heuristics(&mut block, &model)
-            .expect("the service test program must rename");
-        report
-            .renames
-            .iter()
-            .find(|rename| rename.old_name == "a")
-            .map(|rename| rename.new_name.clone())
+    fn suggested_name(code: &str) -> Option<String> {
+        let (block, model) = analyze_luau_with_tokens(code);
+        crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .expect("the service test program must analyze")
+            .into_iter()
+            .find(|suggestion| suggestion.current_name == "a")
+            .map(|suggestion| suggestion.suggested_name)
     }
 
     #[test]
@@ -103,7 +99,7 @@ mod test {
             ("local a = game.Chat", "Chat"),
             ("local g = game\nlocal a = g.GuiService", "GuiService"),
         ] {
-            assert_eq!(renamed_name(code).as_deref(), Some(expected), "`{code}`");
+            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
         }
         for code in [
             "local a = game:GetService(\"FakeService\")",
@@ -111,7 +107,7 @@ mod test {
             "local a = game.CharacterService",
             "local a = self:GetService(\"Players\")",
         ] {
-            assert_eq!(renamed_name(code), None, "`{code}` must fail closed");
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
     }
 }

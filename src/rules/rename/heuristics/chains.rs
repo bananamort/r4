@@ -1,4 +1,4 @@
-//! Rule 10: strict `or` fallback chains where every branch agrees.
+//! Strict `or` fallback chains where every branch agrees.
 
 use crate::nodes::{BinaryOperator, Expression};
 

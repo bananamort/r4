@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use r4::generator::{LuaGenerator, ReadableLuaGenerator, TokenBasedLuaGenerator};
 use r4::rules::canonicalize;
 use r4::rules::desugar_to_lua51;
-use r4::rules::rename::heuristics::rename_by_heuristics;
+use r4::rules::rename::heuristics::suggest_names;
 use r4::rules::rename::table_fields::rename_table_fields;
-use r4::rules::rename::variables::rename_variables;
+use r4::rules::rename::variables::{rename_symbol, rename_variables};
 use r4::semantic::SemanticAnalyzer;
 use r4::{Dialect, Parser};
 use rand::rngs::StdRng;
@@ -2427,6 +2427,23 @@ fn whole_file_renaming_keeps_behavior_in_lua_dialects() {
     }
 }
 
+fn apply_heuristic_suggestions(block: &mut r4::nodes::Block, dialect: Dialect) -> usize {
+    let mut applied = 0_usize;
+    loop {
+        let model = analyze_with_dialect(block, dialect);
+        let suggestions = suggest_names(block, &model).unwrap_or_else(|error| {
+            panic!("heuristic suggestion failed under {dialect:?}: {error}")
+        });
+        let Some(_) = suggestions.into_iter().find(|suggestion| {
+            rename_symbol(block, &model, suggestion.symbol, &suggestion.suggested_name).is_ok()
+        }) else {
+            break;
+        };
+        applied += 1;
+    }
+    applied
+}
+
 #[test]
 fn heuristic_renaming_keeps_behavior_in_luau() {
     let program = r#"
@@ -2457,16 +2474,12 @@ fn heuristic_renaming_keeps_behavior_in_luau() {
         return f(4.9), fmt("%s", "ok"), joined, huge, ctor
     "#;
 
-    let (mut block, model) = Parser::default()
+    let mut block = Parser::default()
         .luau()
-        .parse_analyzed(program)
-        .expect("the heuristic oracle program must analyze as Luau");
-    let report = rename_by_heuristics(&mut block, &model)
-        .expect("heuristic renaming the oracle program must succeed");
-    assert!(
-        report.len() >= 2,
-        "expected stdlib aliases to be renamed: {report:?}"
-    );
+        .parse(program)
+        .expect("the heuristic oracle program must parse as Luau");
+    let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
+    assert!(count >= 2, "expected stdlib aliases to be renamed: {count}");
 
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(&block);
@@ -2528,16 +2541,12 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
         return f(4.9), fmt("%s", "ok"), joined, huge
     "#;
 
-    let (mut block, model) = Parser::default()
+    let mut block = Parser::default()
         .luau()
-        .parse_analyzed(program)
-        .expect("the heuristic dialect oracle must analyze as Luau");
-    let report = rename_by_heuristics(&mut block, &model)
-        .expect("heuristic renaming the dialect oracle must succeed");
-    assert!(
-        report.len() >= 2,
-        "expected stdlib aliases to be renamed: {report:?}"
-    );
+        .parse(program)
+        .expect("the heuristic dialect oracle must parse as Luau");
+    let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
+    assert!(count >= 2, "expected stdlib aliases to be renamed: {count}");
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(&block);
     let luau_output = generator.into_string();
@@ -2580,13 +2589,10 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
                     dialect.name
                 )
             });
-        let model = analyze_with_dialect(&block, dialect.dialect);
-        let report = rename_by_heuristics(&mut block, &model).unwrap_or_else(|error| {
-            panic!("heuristic renaming failed under {}: {error}", dialect.name)
-        });
+        let count = apply_heuristic_suggestions(&mut block, dialect.dialect);
         assert!(
-            report.len() >= 2,
-            "expected aliases under {}: {report:?}",
+            count >= 2,
+            "expected aliases under {}: {count}",
             dialect.name
         );
         let mut generator = ReadableLuaGenerator::default();

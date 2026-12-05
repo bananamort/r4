@@ -5,9 +5,9 @@ use crate::nodes::{
     TypedIdentifier, Variable,
 };
 
-use super::support::{method_call_parts, unwrap_expression};
-use super::tracker::KnownInstance;
-use super::MatchContext;
+use super::super::support::{method_call_parts, unwrap_expression};
+use super::super::tracker::KnownInstance;
+use super::super::MatchContext;
 
 #[derive(Clone, Copy)]
 enum Arity {
@@ -378,7 +378,7 @@ const EVENTS: &[EventSpec] = &[
     },
 ];
 
-/// One parameter renamed by a callback rule.
+/// One parameter suggested by a callback rule.
 pub(crate) struct CallbackMatch {
     pub(crate) symbol: crate::semantic::SymbolId,
     pub(crate) text: String,
