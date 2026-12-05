@@ -505,13 +505,19 @@ fn callbacks_handle_function_statements_keyframes_and_methods() {
         );
     }
 
-    for code in [
-        "local remote: RemoteFunction = nil\nfunction remote:OnServerInvoke(a) return a end",
-        "local marker: KeyframeMarker = nil\nmarker.KeyframeReached:Connect(function(a) print(a) end)",
+    for (code, kept) in [
+        (
+            "local remote: RemoteFunction = nil\nfunction remote:OnServerInvoke(a) return a end",
+            "function remote:OnServerInvoke(a)",
+        ),
+        (
+            "local marker: KeyframeMarker = nil\nmarker.KeyframeReached:Connect(function(a) print(a) end)",
+            "function(a)",
+        ),
     ] {
         let (output, count) = rename(code);
         assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
-        assert!(output.contains("function(a"), "{output}");
+        assert!(output.contains(kept), "{output}");
     }
 }
 
