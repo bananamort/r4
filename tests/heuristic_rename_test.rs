@@ -205,8 +205,6 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ("local a = bit32.band", "local band = bit32.band"),
         ("local a = bit.band", "local band = bit.band"),
         ("local a = io.open", "local open = io.open"),
-        ("local a = ffi.new", "local new = ffi.new"),
-        ("local a = buffer.create", "local create = buffer.create"),
         ("local a = vector.zero", "local zero = vector.zero"),
         // Rule 8: typed compound properties.
         (
@@ -330,8 +328,11 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
             "local TweenService = game:GetService(\"TweenService\")\nlocal fadeOut = TweenService:Create(ui, info, goal)",
             "local fadeOut =",
         ),
-        // 5. OOP constructors.
+        // 5. OOP constructors and constructor-like standard-library members.
         ("local topMaid = Maid.new()", "local topMaid ="),
+        ("local a = ffi.new", "local a ="),
+        ("local a = buffer.create", "local a ="),
+        ("local a = table.clone", "local a ="),
         // 6. Value constructors.
         ("local spawnOffset = Vector3.new(0, 5, 0)", "local spawnOffset ="),
         // 7. Type annotations alone.
@@ -404,7 +405,7 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
             "local connection\nconnection = game:GetService(\"RunService\").Heartbeat:Connect(function() end)",
             "local connection",
         ),
-        // 16. `_` placeholders and failed-quality strings.
+        // 16. `_` placeholders and strings rejected by the sanitizer.
         (
             "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(_) end)",
             "function(_)",
@@ -452,6 +453,7 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
         ),
         ("local a = require(script.Parent)", "local a ="),
         ("local a = require(\"./init\")", "local a ="),
+        ("local a = require(\"react\")", "local a ="),
         ("local a = require(\"@jsdotlua/react\")", "local a ="),
     ];
 
@@ -1202,6 +1204,17 @@ fn stdlib_scalar_constants_are_not_function_aliases() {
         assert!(output.contains("local a = math."), "{output}");
     }
 
+    for code in [
+        "local a = ffi.new",
+        "local a = buffer.create",
+        "local a = table.clone",
+        "local a = vector.init",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must stay a constructor:\n{output}");
+        assert!(output.contains("local a ="), "{output}");
+    }
+
     for (code, expected) in [
         ("local a = math.floor", "local floor = math.floor"),
         ("local a = vector.zero", "local zero = vector.zero"),
@@ -1289,7 +1302,7 @@ fn compound_names_collapse_overlapping_boundaries() {
 }
 
 #[test]
-fn quality_gate_keeps_real_names_across_dialects() {
+fn sanitizer_keeps_real_names_across_dialects() {
     let cases: &[(&str, &str)] = &[
         (
             "local char: Model = nil\nlocal a = char:GetAttribute(\"MaxHealth\")",
@@ -1316,10 +1329,6 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local cfg = char:GetAttribute",
         ),
         (
-            "local char: Model = nil\nlocal a = char:GetAttribute(\"CPPCLS\")",
-            "local cppcls = char:GetAttribute",
-        ),
-        (
             "local a = game:GetService(\"DataStoreService\")",
             "local DataStoreService = game:GetService",
         ),
@@ -1338,10 +1347,6 @@ fn quality_gate_keeps_real_names_across_dialects() {
         (
             "local a = require(\"./myModule_helper\")",
             "local myModule_helper = require",
-        ),
-        (
-            "local a = require(\"./luaL_newstate\")",
-            "local luaL_newstate = require",
         ),
         ("local a = require(\"./ffi\")", "local ffi = require"),
         ("local a = require(\"./lfs\")", "local lfs = require"),
@@ -1478,14 +1483,6 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local avgpool = model:FindFirstChild",
         ),
         (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"cqueues\")",
-            "local cqueues = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"coxpcall\")",
-            "local coxpcall = model:FindFirstChild",
-        ),
-        (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromhex\")",
             "local fromhex = model:FindFirstChild",
         ),
@@ -1558,10 +1555,6 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local weekdays2 = model:FindFirstChild",
         ),
         (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"coxpcall1\")",
-            "local coxpcall1 = model:FindFirstChild",
-        ),
-        (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"leftknee0\")",
             "local leftknee0 = model:FindFirstChild",
         ),
@@ -1622,7 +1615,85 @@ fn quality_gate_keeps_real_names_across_dialects() {
 }
 
 #[test]
-fn quality_gate_rejects_junk_extracted_from_sources() {
+fn exact_open_string_and_none_contexts_are_distinct() {
+    // Exact: a closed specification fixes the role and spelling.
+    for (code, expected) in [
+        (
+            "local a = workspace.CurrentCamera",
+            "local camera = workspace.CurrentCamera",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(a) print(a) end)",
+            "function(player)",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nfor _, a in Players:GetPlayers() do print(a) end",
+            "for _, player in",
+        ),
+        ("local a = math.floor", "local floor = math.floor"),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "exact context `{code}` must rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "exact context `{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    // Open strings and paths: user text must earn acceptance from the lexicon.
+    for (code, expected) in [
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"MaxHealth\")",
+            "local maxHealth = model:FindFirstChild",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"HumanoidRootPart\")",
+            "local humanoidRootPart = char:GetAttribute",
+        ),
+        (
+            "local a = require(\"./utils/math_helpers\")",
+            "local math_helpers = require",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "open context `{code}` must rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "open context `{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    // None: abbreviations, constants, constructors, generic loops, ambiguous
+    // events, and third-party hosts all fail closed.
+    for code in [
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"plr\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"hum\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"controler\")",
+        "local a = math.huge",
+        "local a = math.floor(value)",
+        "local a = getOrigin()",
+        "local a = ffi.new",
+        "local a = buffer.create",
+        "local hitbox = Instance.new(\"Part\")",
+        "for slotIndex, itemData in pairs(bag) do print(slotIndex, itemData) end",
+        "local bus = {}\nbus.OnServerEvent:Connect(function(a) print(a) end)",
+        "local a = require(\"react\")",
+        "local a = self:GetService(\"CharacterService\")",
+        "local a = game:GetService(\"HttpService\"):JSONDecode(req.Body)",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+        assert!(
+            output.contains("local a =")
+                || output.contains("local hitbox =")
+                || output.contains("local bus =")
+                || output.contains("for slotIndex")
+        );
+    }
+}
+
+#[test]
+fn sanitizer_rejects_junk_extracted_from_sources() {
     let junk = [
         "faiwtlwexu",
         "asfgtqwafazfyiur",
@@ -1668,6 +1739,20 @@ fn quality_gate_rejects_junk_extracted_from_sources() {
         "L_16_forvar2",
         "ReactFiber.new",
         "fromClient-",
+        "plr",
+        "hum",
+        "controler",
+        "CPPCLS",
+        "SNDMSG",
+        "LPCSTR",
+        "luaL_newstate",
+        "luaK",
+        "TValue",
+        "CallInfo",
+        "GCObject",
+        "lua_State",
+        "cqueues",
+        "coxpcall",
     ];
 
     for source in junk {

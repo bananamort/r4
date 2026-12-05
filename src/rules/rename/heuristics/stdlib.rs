@@ -37,10 +37,21 @@ const SCALAR_CONSTANTS: &[(&str, &str)] = &[
     ("math", "nan"),
 ];
 
+/// Constructor-like members are not plain function aliases.
+///
+/// Renaming `local x = ffi.new` to `local new = ffi.new` hides that the value
+/// is a constructor and invites the same name for unrelated factories. The
+/// pass fails closed instead.
+const CONSTRUCTOR_MEMBERS: &[&str] = &["new", "create", "clone", "init"];
+
 fn is_scalar_constant(table: &str, field: &str) -> bool {
     SCALAR_CONSTANTS
         .iter()
         .any(|(constant_table, constant)| *constant_table == table && *constant == field)
+}
+
+fn is_constructor_member(field: &str) -> bool {
+    CONSTRUCTOR_MEMBERS.contains(&field)
 }
 
 pub(crate) fn match_expression(
@@ -60,8 +71,24 @@ pub(crate) fn match_expression(
         return None;
     }
     let field = field.get_field().get_name().as_str();
-    if is_scalar_constant(root, field) {
+    if is_scalar_constant(root, field) || is_constructor_member(field) {
         return None;
     }
     context.name(field, NameKind::Default)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn scalar_constants_and_constructors_are_not_aliases() {
+        for field in ["huge", "pi", "maxinteger", "mininteger", "nan"] {
+            assert!(is_scalar_constant("math", field));
+        }
+        for field in ["new", "create", "clone", "init"] {
+            assert!(is_constructor_member(field));
+        }
+        assert!(!is_constructor_member("floor"));
+    }
 }

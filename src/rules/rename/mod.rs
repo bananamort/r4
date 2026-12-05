@@ -14,8 +14,9 @@
 //! same soundness proof.
 
 mod conflicts;
+mod lexicon;
 mod name_generator;
-mod quality;
+mod sanitize;
 
 pub mod globals;
 pub mod heuristics;

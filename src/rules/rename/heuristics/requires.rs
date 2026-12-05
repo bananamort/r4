@@ -3,7 +3,7 @@
 use crate::modules::require_naming_path_with_aliases;
 use crate::nodes::Expression;
 
-use super::support::unwrap_expression;
+use super::support::{unwrap_expression, ROBLOX_SERVICES};
 use super::MatchContext;
 
 const STEPS_OVER: &[&str] = &["init", "index", "main", "module", "mod"];
@@ -16,8 +16,33 @@ pub(crate) fn match_expression(
         return None;
     };
     let path = require_naming_path_with_aliases(call, context.model, context.require_aliases)?;
+    if !is_local_path(&path) {
+        return None;
+    }
     let stem = stem_of(&path)?;
     context.module_name(stem)
+}
+
+/// Rejects bare third-party package hosts.
+///
+/// Relative paths, `@self` paths, instance roots and multi-segment paths are
+/// local enough to infer a module stem. A single bare component such as
+/// `require("react")` is an open third-party host, so it fails closed.
+fn is_local_path(path: &[String]) -> bool {
+    let Some(first) = path.first() else {
+        return false;
+    };
+    if first.starts_with('@') {
+        return first == "@self";
+    }
+    if matches!(
+        first.as_str(),
+        "." | ".." | "script" | "game" | "workspace" | "Workspace"
+    ) || ROBLOX_SERVICES.contains(&first.as_str())
+    {
+        return true;
+    }
+    path.len() > 1
 }
 
 /// Returns the meaningful leaf of a naming path.
@@ -40,8 +65,10 @@ pub(crate) fn stem_of(path: &[String]) -> Option<&str> {
         leaf = path[index].as_str();
     }
 
-    if matches!(leaf, "Parent" | "script" | "." | "..")
-        || leaf.starts_with('@')
+    if matches!(
+        leaf,
+        "Parent" | "script" | "game" | "workspace" | "Workspace" | "." | ".."
+    ) || leaf.starts_with('@')
         || leaf.chars().all(|character| character.is_ascii_digit())
     {
         return None;
@@ -71,7 +98,26 @@ mod test {
         );
         assert_eq!(stem_of(&path(&[".", "init"])), None);
         assert_eq!(stem_of(&path(&["script", "Parent"])), None);
+        assert_eq!(stem_of(&path(&["game"])), None);
+        assert_eq!(stem_of(&path(&["workspace"])), None);
         assert_eq!(stem_of(&path(&["@jsdotlua", "react"])), None);
         assert_eq!(stem_of(&path(&["script", "123"])), None);
+    }
+
+    #[test]
+    fn bare_package_hosts_are_not_local_paths() {
+        let path = |segments: &[&str]| segments.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(is_local_path(&path(&[".", "utils", "math_helpers"])));
+        assert!(is_local_path(&path(&["@self", "Modules", "Registry"])));
+        assert!(is_local_path(&path(&["script", "Parent", "Inventory"])));
+        assert!(is_local_path(&path(&[
+            "ReplicatedStorage",
+            "Shared",
+            "Config"
+        ])));
+        assert!(is_local_path(&path(&["utils", "math_helpers"])));
+        assert!(!is_local_path(&path(&["react"])));
+        assert!(!is_local_path(&path(&["ffi"])));
+        assert!(!is_local_path(&path(&["@jsdotlua", "react"])));
     }
 }
