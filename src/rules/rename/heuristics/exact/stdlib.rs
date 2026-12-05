@@ -1,6 +1,6 @@
 //! Rule 7: uncalled standard-library aliases, validated per dialect.
 
-use crate::nodes::{BINDING_KEYWORDS, Expression, Identifier};
+use crate::nodes::{Expression, Identifier, BINDING_KEYWORDS};
 use crate::parser::Dialect;
 use crate::rules::rename::globals::DEFAULT;
 
@@ -539,13 +539,7 @@ fn concrete_lua_global_in(name: &str, dialect: Dialect) -> bool {
         ),
         Dialect::Lua54 => !matches!(
             name,
-            "gcinfo"
-                | "getfenv"
-                | "loadstring"
-                | "module"
-                | "newproxy"
-                | "setfenv"
-                | "unpack"
+            "gcinfo" | "getfenv" | "loadstring" | "module" | "newproxy" | "setfenv" | "unpack"
         ),
         Dialect::Luau => !matches!(
             name,
@@ -584,7 +578,9 @@ fn bare_candidate(
     if BINDING_KEYWORDS.contains(&name) || !bare_global_in(name, context.model.dialect()) {
         return None;
     }
-    if !context.model.identifier_resolves_to_global(identifier, name)
+    if !context
+        .model
+        .identifier_resolves_to_global(identifier, name)
         || !context.model.global_binding_is_stable(name)
     {
         return None;
@@ -1010,7 +1006,11 @@ mod test {
             ("local a = io", Dialect::Luau, None),
             ("local a = wait", Dialect::Lua54, None),
             ("local a = wait", Dialect::Luau, Some("wait")),
-            ("local a = UserSettings", Dialect::Luau, Some("userSettings")),
+            (
+                "local a = UserSettings",
+                Dialect::Luau,
+                Some("userSettings"),
+            ),
             ("local a = typeof", Dialect::Luau, None),
             ("local a = Vector3", Dialect::Luau, None),
             ("local a = math", Dialect::Default, Some("math")),
@@ -1107,7 +1107,12 @@ mod test {
         for name in ["Vector3", "not_a_global"] {
             assert!(!lua_global_candidate(name), "`{name}`");
         }
-        for dialect in [Dialect::Lua51, Dialect::Lua52, Dialect::Lua53, Dialect::Lua54] {
+        for dialect in [
+            Dialect::Lua51,
+            Dialect::Lua52,
+            Dialect::Lua53,
+            Dialect::Lua54,
+        ] {
             for name in ["print", "rawlen", "warn", "unpack"] {
                 let _ = concrete_lua_global_in(name, dialect);
             }

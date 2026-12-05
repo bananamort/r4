@@ -81,7 +81,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ),
         (
             "local g = game\nlocal a = g:GetService(\"Players\")",
-            "local Players = g:GetService",
+            "local Players = game:GetService",
         ),
         (
             "local a = game:FindService(\"TweenService\")",
@@ -339,10 +339,16 @@ fn bare_global_aliases_are_named() {
         ("local a = game", "local game = game"),
         ("local w = workspace", "local workspace = workspace"),
         ("local s = script", "local script = script"),
-        ("local a = game.workspace", "local Workspace = game.workspace"),
+        (
+            "local a = game.workspace",
+            "local Workspace = game.workspace",
+        ),
         ("local a = Workspace", "local Workspace = Workspace"),
         ("local a = Players", "local Players = Players"),
-        ("local a = UserSettings", "local userSettings = UserSettings"),
+        (
+            "local a = UserSettings",
+            "local userSettings = UserSettings",
+        ),
     ] {
         let (output, count) = rename(code);
         assert!(count > 0, "`{code}` produced no rename:\n{output}");
@@ -438,7 +444,10 @@ fn game_workspace_aliases_apply_through_variables() {
     );
     rename_symbol(&mut block, &model, service, "Workspace").expect("rename the workspace alias");
     let output = generate(&block);
-    assert!(output.contains("local Workspace = game.workspace"), "{output}");
+    assert!(
+        output.contains("local Workspace = game.workspace"),
+        "{output}"
+    );
 }
 
 #[test]

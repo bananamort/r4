@@ -2648,7 +2648,10 @@ fn bare_global_heuristic_renaming_keeps_behavior_in_luau() {
         .parse(program)
         .expect("the bare-global oracle program must parse as Luau");
     let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
-    assert!(count >= 6, "expected bare global aliases to be renamed: {count}");
+    assert!(
+        count >= 6,
+        "expected bare global aliases to be renamed: {count}"
+    );
 
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(&block);
