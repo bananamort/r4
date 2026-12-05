@@ -1,10 +1,10 @@
-//! Rule 6: canonical singletons, service getters and known iterator roles.
+//! Rule 6: canonical singletons, service getters and known event waits.
 
 use crate::nodes::{Expression, FunctionCall, Prefix};
 
-use super::support::{method_call_parts, unwrap_expression};
-use super::tracker::KnownInstance;
-use super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::support::{method_call_parts, unwrap_expression};
+use super::super::tracker::KnownInstance;
+use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 
 #[derive(Clone, Copy)]
 enum Receiver {

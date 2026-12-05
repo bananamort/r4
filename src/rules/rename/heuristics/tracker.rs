@@ -1,4 +1,4 @@
-//! Instance/shape tracking for heuristic naming.
+//! Instance/shape tracking for heuristic name suggestion.
 //!
 //! Tracking only decides whether a matcher may suggest a name. It never mutates
 //! or renames anything, and it fails closed whenever the model cannot prove an
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::nodes::{Arguments, Expression, FieldExpression, FunctionCall, Prefix, Type};
 use crate::semantic::{SemanticModel, SymbolId};
 
-use super::catalog::{is_roblox_class, is_roblox_service};
+use super::exact::catalog::{is_roblox_class, is_roblox_service};
 use super::support::{first_string_argument, method_call_parts, single_string_argument};
 
 /// What the heuristic pass knows about a value.

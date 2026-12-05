@@ -1,4 +1,4 @@
-//! Shared expression helpers.
+//! Shared expression helpers for heuristic matching.
 
 use crate::nodes::{
     Arguments, BinaryOperator, Expression, FunctionCall, Identifier, Prefix, StringExpression,

@@ -173,22 +173,6 @@ fn fixed_targets_by_name(model: &SemanticModel) -> HashMap<String, Vec<SymbolId>
     targets
 }
 
-/// Applies an already conflict-checked symbol-to-name plan.
-///
-/// This is the shared rewrite hook for heuristic and other targeted naming
-/// passes. Identifiers are validated before the first mutation, so a stale or
-/// foreign model leaves the block untouched.
-pub(super) fn apply_renames(
-    block: &mut Block,
-    model: &SemanticModel,
-    renames: &HashMap<SymbolId, String>,
-) -> Result<(), RenameError> {
-    validate_identifiers(block, model)?;
-    let mut renamer = Renamer { model, renames };
-    DefaultVisitor::visit_block(block, &mut renamer);
-    Ok(())
-}
-
 /// Verifies that every identifier the renamer can rewrite is bound in the
 /// model, so a stale or foreign model is rejected before any mutation.
 ///
