@@ -1,13 +1,51 @@
 //! Rule 1: closed Roblox services from `game`.
 //!
-//! `GetService`/`FindService` strings and immutable `game.<Service>` reads are
-//! validated against the closed engine Service catalog.
+//! `GetService`/`FindService` strings, immutable `game.<Service>` reads, and
+//! immutable bare roots/services are validated against the closed engine
+//! Service catalog.
 
-use crate::nodes::Expression;
+use crate::nodes::{Expression, Identifier};
 
 use super::super::support::{method_call_parts, single_string_argument, unwrap_expression};
 use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
-use super::catalog::is_roblox_service;
+use super::catalog::{is_roblox_service, ROBLOX_SERVICES};
+
+const ROBLOX_ROOTS: &[&str] = &["game", "script", "workspace"];
+
+fn match_bare_identifier(
+    context: &MatchContext<'_, '_>,
+    identifier: &Identifier,
+) -> Option<CandidateMatch> {
+    for root in ROBLOX_ROOTS {
+        if context
+            .model
+            .identifier_resolves_to_global(identifier, root)
+            && context.model.global_binding_is_stable(root)
+        {
+            return Some(plain(
+                (*root).to_owned(),
+                CandidateOrigin::Exact,
+                NameKind::Default,
+            ));
+        }
+    }
+
+    for service in ROBLOX_SERVICES {
+        if context
+            .model
+            .identifier_resolves_to_global(identifier, service)
+            && context.model.global_binding_is_stable(service)
+        {
+            return Some(plain(
+                (*service).to_owned(),
+                CandidateOrigin::Exact,
+                NameKind::Service,
+            ));
+        }
+    }
+
+    None
+}
 
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
@@ -35,13 +73,19 @@ pub(crate) fn match_expression(
             if !receiver.is_data_model() {
                 return None;
             }
-            let service = field.get_field().get_name();
+            let service = field.get_field().get_name().as_str();
+            let service = if service == "workspace" {
+                "Workspace"
+            } else {
+                service
+            };
             is_roblox_service(service).then_some(plain(
                 service.to_owned(),
                 CandidateOrigin::Exact,
                 NameKind::Service,
             ))
         }
+        Expression::Identifier(identifier) => match_bare_identifier(context, identifier),
         _ => None,
     }
 }
@@ -109,5 +153,77 @@ mod test {
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
+    }
+
+    #[test]
+    fn bare_roots_services_and_game_workspace_are_exact() {
+        for (code, expected) in [
+            ("local a = game", "game"),
+            ("local a = workspace", "workspace"),
+            ("local a = script", "script"),
+            ("local a = Workspace", "Workspace"),
+            ("local a = Players", "Players"),
+            ("local a = ReplicatedStorage", "ReplicatedStorage"),
+            ("local a = game.workspace", "Workspace"),
+            ("local a = game.Workspace", "Workspace"),
+        ] {
+            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
+        }
+        for code in [
+            "local a = Vector3",
+            "local a = FakeService",
+            "local a = script.Parent",
+            "local a = self",
+            "local a = game:GetService(\"FakeService\")",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
+
+    #[test]
+    fn bare_roots_follow_immutable_alias_chains() {
+        for (code, expected) in [
+            ("local g = game\nlocal a = g", "game"),
+            ("local w = workspace\nlocal a = w", "workspace"),
+            ("local s = script\nlocal a = s", "script"),
+            ("local p = Players\nlocal a = p", "Players"),
+        ] {
+            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
+        }
+    }
+
+    #[test]
+    fn bare_roots_fail_closed_when_unstable() {
+        for code in [
+            "local game = {}\nlocal a = game",
+            "game = {}\nlocal a = game",
+            "load('return 1')\nlocal a = game",
+            "local workspace = {}\nlocal a = workspace",
+            "workspace = {}\nlocal a = workspace",
+            "local script = {}\nlocal a = script",
+            "local Players = {}\nlocal a = Players",
+            "Players = {}\nlocal a = Players",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
+
+    #[test]
+    fn game_workspace_tracks_the_workspace_class_for_chains() {
+        let (block, model) = analyze_luau_with_tokens(
+            "local w = game.workspace\nlocal a = w.CurrentCamera\nreturn w, a",
+        );
+        let suggestions = crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .expect("the workspace chain must suggest");
+        let w = suggestions
+            .iter()
+            .find(|suggestion| suggestion.current_name == "w")
+            .map(|suggestion| suggestion.suggested_name.as_str());
+        let a = suggestions
+            .iter()
+            .find(|suggestion| suggestion.current_name == "a")
+            .map(|suggestion| suggestion.suggested_name.as_str());
+        assert_eq!(w, Some("Workspace"));
+        assert_eq!(a, Some("camera"));
     }
 }

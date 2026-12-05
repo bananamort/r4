@@ -323,6 +323,125 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
 }
 
 #[test]
+fn bare_global_aliases_are_named() {
+    for (code, expected) in [
+        ("local a = pcall", "local pcall = pcall"),
+        ("local m = math", "local math = math"),
+        ("local a = rawlen", "local rawlen = rawlen"),
+        ("local a = warn", "local warn = warn"),
+        ("local a = wait", "local wait = wait"),
+        ("local a = task", "local task = task"),
+        ("local a = coroutine.close", "local close = coroutine.close"),
+        (
+            "local a = debug.getmemorycategory",
+            "local getmemorycategory = debug.getmemorycategory",
+        ),
+        ("local a = game", "local game = game"),
+        ("local w = workspace", "local workspace = workspace"),
+        ("local s = script", "local script = script"),
+        ("local a = game.workspace", "local Workspace = game.workspace"),
+        ("local a = Workspace", "local Workspace = Workspace"),
+        ("local a = Players", "local Players = Players"),
+        ("local a = UserSettings", "local userSettings = UserSettings"),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn bare_global_aliases_reject_unknown_constructors_and_keywords() {
+    for code in [
+        "local a = Vector3",
+        "local a = Instance",
+        "local a = typeof",
+        "local a = FakeService",
+        "local a = io",
+        "local a = bit",
+        "local Package = script.Parent",
+        "local a = math.huge",
+        "local a = game:GetService(\"FakeService\")",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+    }
+}
+
+#[test]
+fn bare_global_aliases_fail_closed_when_unstable() {
+    for code in [
+        "local pcall = {}\nlocal a = pcall",
+        "pcall = {}\nlocal a = pcall",
+        "local math = {}\nlocal a = math",
+        "math = {}\nlocal a = math",
+        "load(\"return 1\")\nlocal a = math",
+        "setfenv(1, {})\nlocal a = math",
+        "local game = {}\nlocal a = game",
+        "game = {}\nlocal a = game",
+        "local Players = {}\nlocal a = Players",
+        "Players = {}\nlocal a = Players",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+    }
+}
+
+#[test]
+fn bare_global_alias_chains_apply_through_variables() {
+    let code = "local source = pcall\nlocal copy = source\nreturn copy";
+    let (mut block, model) = analyze(code);
+    let source = local_symbol(&model, "source");
+    let copy = local_symbol(&model, "copy");
+    assert_eq!(
+        suggest_symbol_name(&block, &model, source).expect("source suggestion"),
+        Some("pcall".to_owned())
+    );
+    assert_eq!(
+        suggest_symbol_name(&block, &model, copy).expect("copy suggestion"),
+        Some("pcall".to_owned())
+    );
+    rename_symbol(&mut block, &model, source, "pcall").expect("rename the alias source");
+    let output = generate(&block);
+    assert!(output.contains("local pcall = pcall"), "{output}");
+    assert!(output.contains("local copy = pcall"), "{output}");
+
+    let (mut block, model) = analyze("local value = rawlen\nreturn value");
+    let value = local_symbol(&model, "value");
+    let suggested = suggest_symbol_name(&block, &model, value)
+        .expect("suggest rawlen")
+        .expect("rawlen is covered");
+    assert_eq!(suggested, "rawlen");
+    let mut options = RenameOptions::default();
+    options.reserved_names.push("rawlen".to_owned());
+    assert_eq!(
+        rename_symbol_with_options(&mut block, &model, value, &suggested, &options),
+        Err(RenameSymbolError::Conflict {
+            name: "rawlen".to_owned()
+        })
+    );
+    rename_symbol(&mut block, &model, value, &suggested).expect("variables rename");
+    let output = generate(&block);
+    assert!(output.contains("local rawlen = rawlen"), "{output}");
+}
+
+#[test]
+fn game_workspace_aliases_apply_through_variables() {
+    let (mut block, model) = analyze("local service = game.workspace\nreturn service");
+    let service = local_symbol(&model, "service");
+    assert_eq!(
+        suggest_symbol_name(&block, &model, service).expect("workspace suggestion"),
+        Some("Workspace".to_owned())
+    );
+    rename_symbol(&mut block, &model, service, "Workspace").expect("rename the workspace alias");
+    let output = generate(&block);
+    assert!(output.contains("local Workspace = game.workspace"), "{output}");
+}
+
+#[test]
 fn left_hand_side_names_are_never_judged() {
     let (output, _) = rename("local DumbAssVariable = game:GetService(\"Players\")");
     assert!(

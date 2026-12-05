@@ -2627,6 +2627,131 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
 }
 
 #[test]
+fn bare_global_heuristic_renaming_keeps_behavior_in_luau() {
+    let program = r#"
+        local p = pcall
+        local m = math
+        local s = string
+        local t = table
+        local r = rawlen
+        local w = warn
+        local ok, value = p(function() return m.floor(2.9) end)
+        local text = s.format("%s:%d", s.upper("ok"), value)
+        local list = { 3, 1, 2 }
+        t.sort(list)
+        print(ok, text, t.concat(list, ","), r(list), type(r), type(w))
+        return ok, text, list, r(list)
+    "#;
+
+    let mut block = Parser::default()
+        .luau()
+        .parse(program)
+        .expect("the bare-global oracle program must parse as Luau");
+    let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
+    assert!(count >= 6, "expected bare global aliases to be renamed: {count}");
+
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let output = generator.into_string();
+    for renamed in [
+        "local pcall = pcall",
+        "local math = math",
+        "local string = string",
+        "local table = table",
+        "local rawlen = rawlen",
+        "local warn = warn",
+    ] {
+        assert!(output.contains(renamed), "missing `{renamed}`:\n{output}");
+    }
+    assert_eq!(
+        observe(program),
+        observe(&output),
+        "bare-global heuristic renaming changed Luau behavior:\n{output}"
+    );
+}
+
+#[test]
+fn bare_global_suggestions_follow_dialect_bounds() {
+    for (dialect, code, expected) in [
+        (Dialect::Lua51, "local a = rawlen", None),
+        (Dialect::Lua52, "local a = rawlen", Some("rawlen")),
+        (Dialect::Lua53, "local a = warn", None),
+        (Dialect::Lua54, "local a = warn", Some("warn")),
+        (Dialect::LuaJit, "local a = bit", Some("bit")),
+        (Dialect::LuaJit, "local a = rawlen", None),
+        (Dialect::Luau, "local a = task", Some("task")),
+        (Dialect::Luau, "local a = io", None),
+        (Dialect::Luau, "local a = typeof", None),
+        (Dialect::Luau, "local a = wait", Some("wait")),
+        (Dialect::Default, "local a = math", Some("math")),
+        (Dialect::Default, "local a = io", None),
+        (Dialect::Default, "local a = rawlen", None),
+    ] {
+        let block = Parser::default()
+            .dialect(dialect)
+            .parse(code)
+            .unwrap_or_else(|error| panic!("`{code}` must parse as {dialect:?}: {error}"));
+        let model = analyze_with_dialect(&block, dialect);
+        let suggestions = suggest_names(&block, &model)
+            .unwrap_or_else(|error| panic!("`{code}` must suggest as {dialect:?}: {error}"));
+        let actual = suggestions
+            .iter()
+            .find(|suggestion| suggestion.current_name == "a")
+            .map(|suggestion| suggestion.suggested_name.as_str());
+        assert_eq!(actual, expected, "`{code}` as {dialect:?}");
+    }
+}
+
+#[test]
+fn bare_global_alias_chains_rename_through_variables() {
+    let program = "local source = pcall\nlocal copy = source\nreturn copy";
+    let mut block = Parser::default()
+        .luau()
+        .parse(program)
+        .expect("the alias-chain oracle program must parse as Luau");
+    let model = analyze_with_dialect(&block, Dialect::Luau);
+    let suggestions = suggest_names(&block, &model).expect("the alias chain must suggest");
+    assert_eq!(suggestions.len(), 2, "{suggestions:?}");
+    assert_eq!(suggestions[0].current_name, "source");
+    assert_eq!(suggestions[0].suggested_name, "pcall");
+    assert_eq!(suggestions[1].current_name, "copy");
+    assert_eq!(suggestions[1].suggested_name, "pcall");
+
+    let source = suggestions[0].symbol;
+    rename_symbol(&mut block, &model, source, "pcall").expect("rename through variables");
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let output = generator.into_string();
+    assert!(output.contains("local pcall = pcall"), "{output}");
+    assert!(output.contains("local copy = pcall"), "{output}");
+}
+
+#[test]
+fn bare_global_suggestions_refuse_shadowed_and_open_environments() {
+    for code in [
+        "local math = {}\nlocal a = math",
+        "math = {}\nlocal a = math",
+        "load('return 1')\nlocal a = math",
+        "local game = {}\nlocal a = game",
+        "game = {}\nlocal a = game",
+        "local a = typeof",
+        "local a = Vector3",
+    ] {
+        let block = Parser::default()
+            .luau()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("`{code}` must parse as Luau: {error}"));
+        let model = analyze_with_dialect(&block, Dialect::Luau);
+        let suggestions = suggest_names(&block, &model)
+            .unwrap_or_else(|error| panic!("`{code}` must suggest as Luau: {error}"));
+        assert!(
+            suggestions.is_empty(),
+            "`{code}` must fail closed: {suggestions:?}"
+        );
+    }
+}
+
+#[test]
 fn fuzzed_programs_keep_identical_behavior_in_lua_dialects() {
     let dialects = selected_lua_dialects();
     if dialects.is_empty() {
