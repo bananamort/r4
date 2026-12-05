@@ -495,7 +495,7 @@ fn is_bare_package(value: &str) -> bool {
         return true;
     }
     let parts: Vec<&str> = value
-        .split(|character| character == '/' || character == '.')
+        .split(['/', '.'])
         .filter(|part| !part.is_empty())
         .collect();
     parts.len() == 1

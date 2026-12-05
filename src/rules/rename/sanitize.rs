@@ -120,6 +120,13 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
             continue;
         }
         for raw in tokenize(segment) {
+            if is_ascii_digits(&raw) {
+                tokens.push(raw);
+                continue;
+            }
+            if is_hex_word(&raw.to_ascii_lowercase()) {
+                return None;
+            }
             tokens.extend(lexicon::decode(&raw)?);
         }
     }
@@ -392,10 +399,9 @@ fn is_engine_internal(input: &str) -> bool {
         if rest.starts_with('_') {
             return true;
         }
-        let mut characters = rest.chars();
-        if let Some(first) = characters.next() {
+        if let Some(first) = rest.chars().next() {
             if first.is_ascii_uppercase()
-                && (characters.next().is_none() || characters.as_str().starts_with('_'))
+                && (rest.len() == 1 || rest.as_bytes().get(1) == Some(&b'_'))
             {
                 return true;
             }

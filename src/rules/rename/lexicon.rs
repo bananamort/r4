@@ -176,6 +176,7 @@ const GOOD_WORDS: &[&str] = &[
     "ceil",
     "cell",
     "center",
+    "cframe",
     "chain",
     "chair",
     "challenge",

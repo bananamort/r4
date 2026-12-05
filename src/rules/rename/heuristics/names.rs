@@ -272,6 +272,14 @@ mod test {
             format_exact_text("custom value", NamingStyle::Conventional).as_deref(),
             Some("customValue")
         );
+        assert_eq!(
+            format_exact_text("floor", NamingStyle::Conventional).as_deref(),
+            Some("floor")
+        );
+        assert_eq!(
+            format_exact_text("format", NamingStyle::Conventional).as_deref(),
+            Some("format")
+        );
         assert_eq!(format_exact_text("_bad", NamingStyle::Preserve), None);
         assert_eq!(format_exact_text("", NamingStyle::Preserve), None);
         assert_eq!(format_exact_text("a--b", NamingStyle::Preserve), None);

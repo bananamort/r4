@@ -521,6 +521,21 @@ mod test {
     #[test]
     fn stdlib_expression_routing_covers_handles_and_tables() {
         let (mut block, model) = Parser::default()
+            .luau()
+            .parse_analyzed("local a = math.floor\nlocal b = string.format")
+            .expect("Luau function aliases must analyze");
+        let report = super::super::rename_by_heuristics(&mut block, &model)
+            .expect("Luau function aliases must rename");
+        assert!(report
+            .renames
+            .iter()
+            .any(|rename| rename.new_name == "floor"));
+        assert!(report
+            .renames
+            .iter()
+            .any(|rename| rename.new_name == "format"));
+
+        let (mut block, model) = Parser::default()
             .dialect(Dialect::LuaJit)
             .parse_analyzed("local a = io.stdout")
             .expect("LuaJIT handle program must analyze");
