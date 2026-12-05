@@ -467,6 +467,13 @@ impl ImmutableProcessor for Collector<'_> {
                 };
                 self.collect_callbacks(matches);
             }
+            Statement::Function(function) => {
+                let matches = {
+                    let context = self.context();
+                    callbacks::match_function(&context, function)
+                };
+                self.collect_callbacks(matches);
+            }
             _ => {}
         }
     }
@@ -527,14 +534,19 @@ fn format_candidate_name(
     }
 }
 
-fn exact_receiver_symbols(candidates: &[Candidate]) -> HashSet<SymbolId> {
+fn exact_receiver_names(
+    candidates: &[Candidate],
+    options: &HeuristicOptions,
+) -> HashMap<SymbolId, String> {
     candidates
         .iter()
         .filter_map(|candidate| match &candidate.kind {
             CandidateKind::Name {
+                text,
                 origin: CandidateOrigin::Exact,
-                ..
-            } => Some(candidate.symbol),
+                kind,
+            } => format_candidate_name(text, CandidateOrigin::Exact, *kind, options)
+                .map(|name| (candidate.symbol, name)),
             _ => None,
         })
         .collect()
@@ -543,7 +555,7 @@ fn exact_receiver_symbols(candidates: &[Candidate]) -> HashSet<SymbolId> {
 fn candidate_preferred_name(
     candidate: &Candidate,
     suggested: &HashMap<SymbolId, String>,
-    exact_receivers: &HashSet<SymbolId>,
+    exact_receivers: &HashMap<SymbolId, String>,
     model: &SemanticModel,
     options: &HeuristicOptions,
 ) -> Option<String> {
@@ -556,7 +568,9 @@ fn candidate_preferred_name(
                 .get(&property.receiver)
                 .cloned()
                 .unwrap_or_else(|| model.symbol(property.receiver).name.clone());
-            let receiver_exact = exact_receivers.contains(&property.receiver);
+            let receiver_exact = exact_receivers
+                .get(&property.receiver)
+                .is_some_and(|exact| receiver_name == exact.as_str());
             names::format_property_compound(
                 &receiver_name,
                 receiver_exact,
@@ -586,7 +600,7 @@ pub fn suggest_names_with_options(
 ) -> Result<Vec<NameSuggestion>, HeuristicError> {
     validate_identifiers(block, model)?;
     let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_symbols(&candidates);
+    let exact_receivers = exact_receiver_names(&candidates, options);
     let mut suggested_by_symbol = HashMap::new();
     let mut suggestions = Vec::new();
 
@@ -636,7 +650,7 @@ pub fn suggest_symbol_name_with_options(
     validate_identifiers(block, model)?;
 
     let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_symbols(&candidates);
+    let exact_receivers = exact_receiver_names(&candidates, options);
     let Some(candidate) = candidates
         .iter()
         .find(|candidate| candidate.symbol == symbol)
@@ -667,6 +681,15 @@ mod test {
                 }
             }
         }
+    }
+
+    fn named(model: &SemanticModel, name: &str) -> SymbolId {
+        model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == name)
+            .unwrap_or_else(|| panic!("no symbol named `{name}`"))
+            .id
     }
 
     #[test]
@@ -722,6 +745,38 @@ mod test {
         assert_eq!(
             by_name.get("goodGui").map(String::as_str),
             Some("billboardGuiAdornee")
+        );
+    }
+
+    #[test]
+    fn single_symbol_exact_receivers_require_their_finalized_name() {
+        let (block, model) = analyze_luau_with_tokens(
+            r#"
+                local a = workspace:FindFirstChildOfClass("BillboardGui")
+                local b = a.Adornee
+                local IXPService = game:GetService("IXPService")
+                local c = IXPService.Adornee
+                local source = workspace:FindFirstChild("Boss")
+                local d = source.Health
+                return a, b, IXPService, c, source, d
+            "#,
+        );
+        let b = named(&model, "b");
+        let c = named(&model, "c");
+        let d = named(&model, "d");
+
+        assert_eq!(
+            suggest_symbol_name(&block, &model, b).expect("single-symbol suggestion"),
+            None,
+            "an unrenamed non-exact receiver must not be exempted"
+        );
+        assert_eq!(
+            suggest_symbol_name(&block, &model, c).expect("single-symbol suggestion"),
+            Some("ixpServiceAdornee".to_owned())
+        );
+        assert_eq!(
+            suggest_symbol_name(&block, &model, d).expect("single-symbol suggestion"),
+            Some("sourceHealth".to_owned())
         );
     }
 }
