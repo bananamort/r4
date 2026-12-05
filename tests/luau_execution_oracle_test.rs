@@ -2433,12 +2433,13 @@ fn heuristic_renaming_keeps_behavior_in_luau() {
         local f = math.floor
         local fmt = string.format
         local huge = math.huge
+        local ctor = table.clone
         local total = 0
         for _, value in ipairs({ 1.9, 2.1, 3.4 }) do
             total = total + f(value)
         end
-        print(fmt("%d", total), huge > 0)
-        return f(4.9), fmt("%s", "ok"), huge
+        print(fmt("%d", total), huge > 0, type(ctor))
+        return f(4.9), fmt("%s", "ok"), huge, ctor
     "#;
 
     let (mut block, model) = Parser::default()
@@ -2452,11 +2453,90 @@ fn heuristic_renaming_keeps_behavior_in_luau() {
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(&block);
     let output = generator.into_string();
+    assert!(
+        output.contains("local huge = math.huge"),
+        "the scalar constant must fail closed:\n{output}"
+    );
+    assert!(
+        output.contains("local ctor = table.clone"),
+        "the constructor alias must fail closed:\n{output}"
+    );
     assert_eq!(
         observe(program),
         observe(&output),
         "heuristic renaming changed Luau behavior:\n{output}"
     );
+}
+
+#[test]
+fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
+    let program = r#"
+        local f = math.floor
+        local fmt = string.format
+        local huge = math.huge
+        local total = 0
+        for _, value in ipairs({ 1.9, 2.1, 3.4 }) do
+            total = total + f(value)
+        end
+        print(fmt("%d", total), huge > 0)
+        return f(4.9), fmt("%s", "ok"), huge
+    "#;
+
+    let (mut block, model) = Parser::default()
+        .luau()
+        .parse_analyzed(program)
+        .expect("the heuristic dialect oracle must analyze as Luau");
+    let report = rename_by_heuristics(&mut block, &model)
+        .expect("heuristic renaming the dialect oracle must succeed");
+    assert!(report.len() >= 2, "expected stdlib aliases to be renamed");
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_block(&block);
+    let luau_output = generator.into_string();
+    assert!(luau_output.contains("local huge = math.huge"));
+    assert_eq!(
+        observe(program),
+        observe(&luau_output),
+        "heuristic renaming changed Luau behavior:\n{luau_output}"
+    );
+
+    let dialects = selected_lua_dialects();
+    if dialects.is_empty() {
+        eprintln!("skipping the external Lua oracle: set R4_LUA_DIALECTS to run it");
+        return;
+    }
+    for dialect in dialects {
+        let binary = required_lua_dialect(dialect);
+        let mut block = Parser::default()
+            .dialect(dialect.dialect)
+            .parse(program)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the heuristic dialect oracle must parse as {}: {error}",
+                    dialect.name
+                )
+            });
+        let model = analyze_with_dialect(&block, dialect.dialect);
+        let report = rename_by_heuristics(&mut block, &model).unwrap_or_else(|error| {
+            panic!("heuristic renaming failed under {}: {error}", dialect.name)
+        });
+        assert!(report.len() >= 2, "expected aliases under {}", dialect.name);
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(&block);
+        let output = generator.into_string();
+        assert!(
+            output.contains("local huge = math.huge"),
+            "the scalar constant must fail closed under {}:\n{output}",
+            dialect.name
+        );
+
+        let before = observe_with(&binary, program);
+        let after = observe_with(&binary, &output);
+        assert_eq!(
+            before, after,
+            "heuristic renaming changed behavior under {}:\n{output}",
+            dialect.name
+        );
+    }
 }
 
 #[test]

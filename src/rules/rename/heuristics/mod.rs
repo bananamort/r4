@@ -4,8 +4,9 @@
 //! It matches covered Lua/Luau syntax patterns, extracts a candidate, then
 //! delegates every safety decision to the existing
 //! [`variables`](super::variables) and [`conflicts`](super::conflicts) proofs.
-//! Extracted strings pass through the standalone `quality` gate before
-//! formatting.
+//! Extracted strings pass through the pure
+//! [`sanitize`](super::sanitize) pipeline before formatting. Each candidate
+//! records whether a closed specification or an open user string supplied it.
 
 mod callbacks;
 mod chains;
@@ -191,10 +192,31 @@ pub(crate) enum NameKind {
     Service,
 }
 
+/// Where a candidate's source text came from.
+///
+/// `Exact` means a closed specification fixed the role and spelling (callback
+/// parameter names, getter names, iterator roles, standard-library aliases, or
+/// caller-defined rules). `OpenString` means the text is a user-supplied child,
+/// attribute, service, property, or module path that must earn acceptance from
+/// the pure sanitizer. Both kinds still pass the same fail-closed gate; the
+/// origin records why the extractor believes the text is meaningful.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CandidateOrigin {
+    Exact,
+    OpenString,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateMatch {
-    Plain(String),
+    Plain {
+        name: String,
+        origin: CandidateOrigin,
+    },
     Property(properties::PropertyMatch),
+}
+
+fn plain(name: String, origin: CandidateOrigin) -> CandidateMatch {
+    CandidateMatch::Plain { name, origin }
 }
 
 pub(crate) struct MatchContext<'a, 'm> {
@@ -227,20 +249,35 @@ impl MatchContext<'_, '_> {
     pub(crate) fn match_candidate(&self, expression: &Expression) -> Option<CandidateMatch> {
         let expression = support::unwrap_expression(expression);
         self.match_plain_core(expression)
-            .map(CandidateMatch::Plain)
             .or_else(|| {
                 properties::match_expression(self, expression).map(CandidateMatch::Property)
             })
             .or_else(|| chains::match_expression(self, expression))
     }
 
-    fn match_plain_core(&self, expression: &Expression) -> Option<String> {
+    fn match_plain_core(&self, expression: &Expression) -> Option<CandidateMatch> {
         self.match_custom(expression)
-            .or_else(|| services::match_expression(self, expression))
-            .or_else(|| lookups::match_expression(self, expression))
-            .or_else(|| requires::match_expression(self, expression))
-            .or_else(|| getters::match_expression(self, expression))
-            .or_else(|| stdlib::match_expression(self, expression))
+            .map(|name| plain(name, CandidateOrigin::Exact))
+            .or_else(|| {
+                services::match_expression(self, expression)
+                    .map(|name| plain(name, CandidateOrigin::OpenString))
+            })
+            .or_else(|| {
+                lookups::match_expression(self, expression)
+                    .map(|name| plain(name, CandidateOrigin::OpenString))
+            })
+            .or_else(|| {
+                requires::match_expression(self, expression)
+                    .map(|name| plain(name, CandidateOrigin::OpenString))
+            })
+            .or_else(|| {
+                getters::match_expression(self, expression)
+                    .map(|name| plain(name, CandidateOrigin::Exact))
+            })
+            .or_else(|| {
+                stdlib::match_expression(self, expression)
+                    .map(|name| plain(name, CandidateOrigin::Exact))
+            })
     }
 
     /// Matches one branch of an `or` chain without formatting a compound name.
@@ -249,11 +286,9 @@ impl MatchContext<'_, '_> {
     /// until the plan resolves the receiver's finalized name.
     pub(crate) fn match_core_candidate(&self, expression: &Expression) -> Option<CandidateMatch> {
         let expression = support::unwrap_expression(expression);
-        self.match_plain_core(expression)
-            .map(CandidateMatch::Plain)
-            .or_else(|| {
-                properties::match_expression(self, expression).map(CandidateMatch::Property)
-            })
+        self.match_plain_core(expression).or_else(|| {
+            properties::match_expression(self, expression).map(CandidateMatch::Property)
+        })
     }
 
     fn match_custom(&self, expression: &Expression) -> Option<String> {
@@ -300,14 +335,19 @@ impl CustomHeuristicRule {
     }
 }
 
+#[derive(Debug)]
 enum CandidateKind {
-    Name(String),
+    Name {
+        name: String,
+        origin: CandidateOrigin,
+    },
     Property {
         receiver: SymbolId,
         property: String,
     },
 }
 
+#[derive(Debug)]
 struct Candidate {
     symbol: SymbolId,
     old_name: String,
@@ -356,7 +396,7 @@ impl<'a> Collector<'a> {
             && info.name != ENVIRONMENT_NAME
     }
 
-    fn push_candidate(&mut self, symbol: SymbolId, new_name: String) {
+    fn push_candidate(&mut self, symbol: SymbolId, new_name: String, origin: CandidateOrigin) {
         if !self.seen.insert(symbol) {
             return;
         }
@@ -365,7 +405,10 @@ impl<'a> Collector<'a> {
             self.candidates.push(Candidate {
                 symbol,
                 old_name,
-                kind: CandidateKind::Name(new_name),
+                kind: CandidateKind::Name {
+                    name: new_name,
+                    origin,
+                },
             });
         }
     }
@@ -400,9 +443,11 @@ impl<'a> Collector<'a> {
                 context.match_candidate(value)
             };
             match matched {
-                Some(CandidateMatch::Plain(name)) => self.push_candidate(symbol, name),
+                Some(CandidateMatch::Plain { name, origin }) => {
+                    self.push_candidate(symbol, name, origin);
+                }
                 Some(CandidateMatch::Property(property)) => {
-                    self.push_property_candidate(symbol, property.receiver, property.property)
+                    self.push_property_candidate(symbol, property.receiver, property.property);
                 }
                 None => {}
             }
@@ -433,7 +478,7 @@ impl<'a> Collector<'a> {
 
         let candidate = self.context().name(role, NameKind::Default);
         if let Some(name) = candidate {
-            self.push_candidate(symbol, name);
+            self.push_candidate(symbol, name, CandidateOrigin::Exact);
         }
         if role == "player" {
             self.tracker
@@ -477,7 +522,7 @@ impl<'a> Collector<'a> {
 
     fn collect_callbacks(&mut self, matches: Vec<callbacks::CallbackMatch>) {
         for callback in matches {
-            self.push_candidate(callback.symbol, callback.name);
+            self.push_candidate(callback.symbol, callback.name, CandidateOrigin::Exact);
             if let Some(instance) = callback.instance {
                 self.tracker.track(callback.symbol, instance);
             }
@@ -576,7 +621,13 @@ fn candidate_preferred_name(
     options: &HeuristicRenameOptions,
 ) -> Option<String> {
     match &candidate.kind {
-        CandidateKind::Name(name) => Some(name.clone()),
+        CandidateKind::Name { name, origin } => {
+            debug_assert!(matches!(
+                *origin,
+                CandidateOrigin::Exact | CandidateOrigin::OpenString
+            ));
+            Some(name.clone())
+        }
         CandidateKind::Property { receiver, property } => {
             let receiver_name = plan
                 .get(receiver)
@@ -783,4 +834,47 @@ pub fn rename_symbol_by_heuristics_with_options(
     plan.insert(symbol, name.clone());
     apply_renames(block, model, &plan)?;
     Ok(Some(name))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::rules::test_support::analyze_luau_with_tokens;
+
+    fn origin(candidate: &Candidate) -> CandidateOrigin {
+        match &candidate.kind {
+            CandidateKind::Name { origin, .. } => *origin,
+            CandidateKind::Property { .. } => CandidateOrigin::OpenString,
+        }
+    }
+
+    #[test]
+    fn candidates_record_exact_and_open_string_origins() {
+        let (block, model) = analyze_luau_with_tokens(
+            r#"
+                local a = math.floor
+                local source: Model = nil
+                local b = source:FindFirstChild("MaxHealth")
+                local Players = game:GetService("Players")
+                Players.PlayerAdded:Connect(function(p) print(p) end)
+                local constant = math.huge
+                local constructor = ffi.new
+                return a, b, Players, constant, constructor
+            "#,
+        );
+        let candidates = collect(&block, &model, &HeuristicRenameOptions::default());
+        let origins: Vec<_> = candidates.iter().map(origin).collect();
+        assert!(origins.contains(&CandidateOrigin::Exact), "{candidates:?}");
+        assert!(
+            origins.contains(&CandidateOrigin::OpenString),
+            "{candidates:?}"
+        );
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.old_name != "constant"
+                    && candidate.old_name != "constructor"),
+            "constants and constructors must not produce candidates: {candidates:?}"
+        );
+    }
 }

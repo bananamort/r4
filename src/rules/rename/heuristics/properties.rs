@@ -7,6 +7,7 @@ use super::support::{direct_identifier, unwrap_expression};
 use super::MatchContext;
 
 const STRUCTURAL_PROPERTIES: &[&str] = &["Parent", "Name", "ClassName"];
+const CONSTRUCTOR_PROPERTIES: &[&str] = &["new", "create", "clone", "init"];
 const UI_PROPERTIES: &[&str] = &[
     "BackgroundColor3",
     "BackgroundTransparency",
@@ -48,7 +49,7 @@ pub(crate) fn match_expression(
     }
 
     let property = field.get_field().get_name().as_str();
-    if property == "new"
+    if CONSTRUCTOR_PROPERTIES.contains(&property)
         || STRUCTURAL_PROPERTIES.contains(&property)
         || UI_PROPERTIES.contains(&property)
         || is_all_caps(property)

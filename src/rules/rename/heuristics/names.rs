@@ -1,14 +1,14 @@
-//! Naming-style formatting for candidates that pass the quality gate.
+//! Naming-style formatting for candidates that pass the sanitizer.
 //!
 //! The heuristic matchers extract raw `&str` values and delegate their safety
-//! checks to the standalone `quality` module. This module owns the formatting
-//! half of the pipeline: it records the candidate's original spelling, its
+//! checks to the pure [`sanitize`](super::super::sanitize) pipeline. This module
+//! owns the formatting half: it records the candidate's original spelling, its
 //! tokenization and separator style, then applies `NamingStyle`, compound
 //! joining and binding-identifier validity.
 
 use crate::nodes::{is_valid_binding_identifier, is_valid_identifier};
 
-use super::super::quality::{self, QualityName};
+use super::super::sanitize::{self, SanitizedName};
 
 /// How a generated identifier is spelled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,7 +88,7 @@ fn snake_case(tokens: &[String]) -> String {
         .join("_")
 }
 
-fn preserve(candidate: &QualityName) -> String {
+fn preserve(candidate: &SanitizedName) -> String {
     if is_valid_identifier(&candidate.original) {
         return candidate.original.clone();
     }
@@ -99,7 +99,7 @@ fn preserve(candidate: &QualityName) -> String {
     }
 }
 
-fn format_candidate(candidate: &QualityName, style: NamingStyle) -> Option<String> {
+fn format_candidate(candidate: &SanitizedName, style: NamingStyle) -> Option<String> {
     let name = match style {
         NamingStyle::Conventional | NamingStyle::CamelCase => camel_case(&candidate.tokens),
         NamingStyle::Preserve => preserve(candidate),
@@ -111,7 +111,7 @@ fn format_candidate(candidate: &QualityName, style: NamingStyle) -> Option<Strin
 
 /// Formats one source string with `style`.
 pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
-    format_candidate(&quality::inspect(input)?, style)
+    format_candidate(&sanitize::inspect(input)?, style)
 }
 
 /// Formats a receiver and property as one identifier.
@@ -129,8 +129,8 @@ pub(crate) fn format_compound(
     property: &str,
     style: NamingStyle,
 ) -> Option<String> {
-    let receiver = quality::inspect(receiver)?;
-    let property = quality::inspect(property)?;
+    let receiver = sanitize::inspect(receiver)?;
+    let property = sanitize::inspect(property)?;
     let overlap = boundary_overlap(&receiver.tokens, &property.tokens);
     if overlap == property.tokens.len() {
         return None;
@@ -151,7 +151,7 @@ pub(crate) fn format_compound(
     let original = format!("{receiver_stem}{separator}{boundary_suffix}");
     let mut tokens = receiver.tokens;
     tokens.extend(property.tokens.into_iter().skip(overlap));
-    let candidate = QualityName {
+    let candidate = SanitizedName {
         tokens,
         original,
         separated,
@@ -186,7 +186,7 @@ const PLACEHOLDER_RECEIVERS: &[&str] = &["obj", "inst", "data", "value", "self"]
 /// `v3.Health` is judged by the stem (`boss`, `humanoid`, ...), not by `v3`.
 pub(crate) fn clean_receiver(input: &str) -> bool {
     is_valid_identifier(input)
-        && quality::inspect(input).is_some()
+        && sanitize::inspect(input).is_some()
         && !PLACEHOLDER_RECEIVERS.contains(&input)
         && !has_conflict_suffix(input)
 }
@@ -301,16 +301,19 @@ mod test {
             Some("myPlayerWalkSpeed")
         );
         assert_eq!(
-            format_compound("A-B", "WalkSpeed", NamingStyle::Preserve).as_deref(),
-            Some("A_B_WalkSpeed")
+            format_compound("A-B", "WalkSpeed", NamingStyle::Preserve),
+            None,
+            "an unanchored single-letter receiver fails closed"
         );
         assert_eq!(
-            format_compound("A-B", "B-C", NamingStyle::Preserve).as_deref(),
-            Some("A_B_C")
+            format_compound("A-B", "B-C", NamingStyle::Preserve),
+            None,
+            "single-letter-only compounds fail closed"
         );
         assert_eq!(
-            format_compound("A B", "B C", NamingStyle::Preserve).as_deref(),
-            Some("A_B_C")
+            format_compound("A B", "B C", NamingStyle::Preserve),
+            None,
+            "single-letter-only compounds fail closed"
         );
         assert_eq!(
             format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),
