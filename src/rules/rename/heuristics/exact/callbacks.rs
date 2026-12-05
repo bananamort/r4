@@ -1,8 +1,8 @@
 //! Rule 9: fixed-signature event and callback parameters.
 
 use crate::nodes::{
-    AssignStatement, Expression, FunctionCall, FunctionExpression, Identifier, Prefix,
-    TypedIdentifier, Variable,
+    AssignStatement, Expression, FieldExpression, FunctionCall, FunctionExpression,
+    FunctionStatement, Identifier, Prefix, TypedIdentifier, Variable,
 };
 
 use super::super::support::{method_call_parts, unwrap_expression};
@@ -52,8 +52,23 @@ fn class_matches(actual: Option<&str>, expected: &str) -> bool {
         return false;
     };
     actual == expected
-        || (expected == "BasePart" && matches!(actual, "Part" | "MeshPart" | "UnionOperation"))
-        || (expected == "Model" && actual == "Character")
+        || (expected == "BasePart"
+            && matches!(
+                actual,
+                "Seat"
+                    | "VehicleSeat"
+                    | "SpawnLocation"
+                    | "WedgePart"
+                    | "CornerWedgePart"
+                    | "TrussPart"
+                    | "PartOperation"
+                    | "NegateOperation"
+                    | "IntersectOperation"
+                    | "Terrain"
+                    | "Part"
+                    | "MeshPart"
+                    | "UnionOperation"
+            ))
 }
 
 struct EventSpec {
@@ -325,7 +340,7 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         event: "KeyframeReached",
         arity: Arity::Exact(1),
-        receiver: ReceiverRule::Class("KeyframeMarker"),
+        receiver: ReceiverRule::Class("AnimationTrack"),
         names: &["keyframeName"],
     },
     EventSpec {
@@ -448,6 +463,28 @@ pub(crate) fn match_assign(
     matches
 }
 
+pub(crate) fn match_function(
+    context: &MatchContext<'_, '_>,
+    function: &FunctionStatement,
+) -> Vec<CallbackMatch> {
+    let name = function.get_name();
+    if name.has_method() {
+        return Vec::new();
+    }
+    let Some((event, parents)) = name.get_field_names().split_last() else {
+        return Vec::new();
+    };
+    let mut base = Prefix::Identifier(name.get_name().clone());
+    for field in parents {
+        base = Prefix::Field(Box::new(FieldExpression::new(base, field.clone())));
+    }
+    let spec = find_spec(context, event.get_name(), function.parameters_count(), Some(&base));
+    spec.map_or_else(Vec::new, |spec| {
+        let parameters: Vec<_> = function.iter_parameters().collect();
+        build_parameters(context, spec, &parameters)
+    })
+}
+
 struct CallbackReceiver<'a> {
     event: &'a Identifier,
     base: Option<&'a Prefix>,
@@ -498,6 +535,14 @@ fn build(
     function: &FunctionExpression,
 ) -> Vec<CallbackMatch> {
     let parameters: Vec<&TypedIdentifier> = function.iter_parameters().collect();
+    build_parameters(context, spec, &parameters)
+}
+
+fn build_parameters(
+    context: &MatchContext<'_, '_>,
+    spec: &EventSpec,
+    parameters: &[&TypedIdentifier],
+) -> Vec<CallbackMatch> {
     let mut matches = Vec::new();
     for (index, name) in spec.names.iter().enumerate() {
         let Some(parameter) = parameters.get(index) else {
@@ -540,6 +585,16 @@ fn instance_for_parameter(name: &str) -> Option<KnownInstance> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::rules::test_support::analyze_luau_with_tokens;
+
+    fn suggested_name(code: &str) -> Option<String> {
+        let (block, model) = analyze_luau_with_tokens(code);
+        crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .expect("the callback test program must analyze")
+            .into_iter()
+            .find(|suggestion| suggestion.current_name == "a")
+            .map(|suggestion| suggestion.suggested_name)
+    }
 
     #[test]
     fn arity_and_class_shapes_are_checked() {
@@ -549,11 +604,56 @@ mod test {
         assert!(!Arity::AtLeast(2).matches(1));
 
         assert!(class_matches(Some("Player"), "Player"));
-        assert!(class_matches(Some("Part"), "BasePart"));
-        assert!(class_matches(Some("MeshPart"), "BasePart"));
-        assert!(class_matches(Some("Character"), "Model"));
+        for class in [
+            "Seat",
+            "VehicleSeat",
+            "SpawnLocation",
+            "WedgePart",
+            "CornerWedgePart",
+            "TrussPart",
+            "PartOperation",
+            "NegateOperation",
+            "IntersectOperation",
+            "Terrain",
+            "Part",
+            "MeshPart",
+            "UnionOperation",
+        ] {
+            assert!(class_matches(Some(class), "BasePart"), "`{class}`");
+        }
+        assert!(!class_matches(Some("Character"), "Model"));
         assert!(!class_matches(Some("Model"), "Player"));
         assert!(!class_matches(None, "Player"));
+    }
+
+    #[test]
+    fn function_statements_and_keyframe_events_use_the_callback_catalog() {
+        for (code, expected) in [
+            (
+                "local track: AnimationTrack = nil\ntrack.KeyframeReached:Connect(function(a) print(a) end)",
+                "keyframeName",
+            ),
+            (
+                "local remote: RemoteFunction = nil\nfunction remote.OnServerInvoke(a, item) return a, item end",
+                "player",
+            ),
+            (
+                "local MarketplaceService = game:GetService(\"MarketplaceService\")\nfunction MarketplaceService.ProcessReceipt(a) return a end",
+                "receiptInfo",
+            ),
+        ] {
+            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
+        }
+
+        for code in [
+            "local marker: KeyframeMarker = nil\nmarker.KeyframeReached:Connect(function(a) print(a) end)",
+            "local remote: RemoteFunction = nil\nfunction remote:OnServerInvoke(a) return a end",
+            "local remote = {}\nfunction remote.OnServerInvoke(a) return a end",
+            "function global_callback(a) return a end",
+            "local obj = {}\nfunction obj.Sub.OnServerInvoke(a) return a end",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
     }
 
     #[test]

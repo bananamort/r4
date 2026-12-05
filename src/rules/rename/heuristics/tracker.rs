@@ -174,6 +174,12 @@ impl<'a> Tracker<'a> {
             "workspace" | "Workspace" if receiver.is_data_model() => {
                 Some(KnownInstance::Instance("Workspace".to_owned()))
             }
+            "Terrain" if receiver.is_class("Workspace") => {
+                Some(KnownInstance::Instance("Terrain".to_owned()))
+            }
+            "PrimaryPart" if receiver.is_class("Model") || receiver.is_class("WorldModel") => {
+                Some(KnownInstance::Instance("BasePart".to_owned()))
+            }
             service if receiver.is_data_model() && is_roblox_service(service) => {
                 Some(KnownInstance::Service(service.to_owned()))
             }
@@ -212,12 +218,10 @@ impl<'a> Tracker<'a> {
                 "GetDataStore" | "GetOrderedDataStore" | "GetGlobalDataStore" => receiver
                     .filter(|receiver| receiver.is_service("DataStoreService"))
                     .map(|_| KnownInstance::Instance("DataStore".to_owned())),
-                "GetGroupInfoAsync" => receiver
-                    .filter(|receiver| receiver.is_service("GroupService"))
-                    .map(|_| KnownInstance::Instance("GroupInfo".to_owned())),
-                "GetProductInfo" => receiver
-                    .filter(|receiver| receiver.is_service("MarketplaceService"))
-                    .map(|_| KnownInstance::Instance("ProductInfo".to_owned())),
+                "Clone" => receiver.filter(KnownInstance::is_any_instance),
+                "Create" => receiver
+                    .filter(|receiver| receiver.is_service("TweenService"))
+                    .map(|_| KnownInstance::Instance("Tween".to_owned())),
                 "Wait" => {
                     let Prefix::Field(event) = prefix else {
                         return None;
@@ -280,4 +284,60 @@ fn unify(instances: impl Iterator<Item = KnownInstance>) -> Option<KnownInstance
         }
     }
     result
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::nodes::Statement;
+    use crate::Parser;
+
+    fn infer_first_local_value(code: &str) -> Option<KnownInstance> {
+        let (block, model) = Parser::default()
+            .luau()
+            .parse_analyzed(code)
+            .unwrap_or_else(|error| panic!("`{code}` must analyze: {error}"));
+        let value = block.iter_statements().find_map(|statement| match statement {
+            Statement::LocalAssign(assignment) => assignment.iter_values().next().cloned(),
+            _ => None,
+        })?;
+        Tracker::new(&model).infer_expression(&value)
+    }
+
+    fn instance(class: &str) -> Option<KnownInstance> {
+        Some(KnownInstance::Instance(class.to_owned()))
+    }
+
+    #[test]
+    fn tracks_workspace_terrain_primary_parts_clones_and_tweens() {
+        for (code, expected) in [
+            ("local probe = game.workspace", instance("Workspace")),
+            ("local probe = workspace.Terrain", instance("Terrain")),
+            (
+                "local probe = game:GetService(\"Workspace\"):FindFirstChildOfClass(\"Model\").PrimaryPart",
+                instance("BasePart"),
+            ),
+            (
+                "local probe = game:GetService(\"Workspace\"):FindFirstChildOfClass(\"WorldModel\").PrimaryPart",
+                instance("BasePart"),
+            ),
+            ("local probe = workspace:Clone()", instance("Workspace")),
+            (
+                "local probe = game:GetService(\"TweenService\"):Create(ui, info, goal)",
+                instance("Tween"),
+            ),
+        ] {
+            assert_eq!(infer_first_local_value(code), expected, "`{code}`");
+        }
+    }
+
+    #[test]
+    fn plain_group_and_product_tables_are_not_tracked() {
+        for code in [
+            "local probe = game:GetService(\"GroupService\"):GetGroupInfoAsync(group)",
+            "local probe = game:GetService(\"MarketplaceService\"):GetProductInfo(id)",
+        ] {
+            assert_eq!(infer_first_local_value(code), None, "`{code}`");
+        }
+    }
 }
