@@ -1,17 +1,22 @@
 //! Rule 5: `require(...)` stems resolved through `crate::modules`.
+//!
+//! Dotted module paths (`telescope.builtin`, `cjson.safe`) and dotted file stems
+//! (`./foo.bar`) are resolved by the naming-path splitter before this rule sees
+//! the segments. Single bare third-party package hosts still fail closed.
 
 use crate::modules::require_naming_path_with_aliases;
 use crate::nodes::Expression;
 
-use super::support::{unwrap_expression, ROBLOX_SERVICES};
-use super::MatchContext;
+use super::catalog::is_roblox_service;
+use super::support::unwrap_expression;
+use super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 
-const STEPS_OVER: &[&str] = &["init", "index", "main", "module", "mod"];
+const STEPS_OVER: &[&str] = &["init", "index", "main", "module", "mod", "lua", "luau"];
 
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
     expression: &Expression,
-) -> Option<String> {
+) -> Option<CandidateMatch> {
     let Expression::Call(call) = unwrap_expression(expression) else {
         return None;
     };
@@ -20,7 +25,11 @@ pub(crate) fn match_expression(
         return None;
     }
     let stem = stem_of(&path)?;
-    context.module_name(stem)
+    Some(plain(
+        stem.to_owned(),
+        CandidateOrigin::OpenString,
+        NameKind::Module,
+    ))
 }
 
 /// Rejects bare third-party package hosts.
@@ -38,7 +47,7 @@ fn is_local_path(path: &[String]) -> bool {
     if matches!(
         first.as_str(),
         "." | ".." | "script" | "game" | "workspace" | "Workspace"
-    ) || ROBLOX_SERVICES.contains(&first.as_str())
+    ) || is_roblox_service(first)
     {
         return true;
     }
@@ -47,9 +56,9 @@ fn is_local_path(path: &[String]) -> bool {
 
 /// Returns the meaningful leaf of a naming path.
 ///
-/// `init`/`index`/`main`/`module`/`mod` step back to the containing folder.
-/// Structural leaves (`Parent`, `script`, `.`, `..`), numeric identifiers and
-/// external package scopes are rejected.
+/// `init`/`index`/`main`/`module`/`mod` step back to the containing folder, as
+/// do `.lua`/`.luau` file extensions. Structural leaves (`Parent`, `script`,
+/// `.`, `..`), numeric identifiers and external package scopes are rejected.
 pub(crate) fn stem_of(path: &[String]) -> Option<&str> {
     if path
         .first()
@@ -81,13 +90,14 @@ mod test {
     use super::*;
 
     #[test]
-    fn stems_step_over_module_entry_points() {
+    fn stems_step_over_module_entry_points_and_extensions() {
         let path = |segments: &[&str]| segments.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             stem_of(&path(&[".", "utils", "math_helpers"])),
             Some("math_helpers")
         );
         assert_eq!(stem_of(&path(&[".", "utils", "init"])), Some("utils"));
+        assert_eq!(stem_of(&path(&[".", "foo", "lua"])), Some("foo"));
         assert_eq!(
             stem_of(&path(&["@self", "Modules", "Registry"])),
             Some("Registry")
@@ -116,6 +126,7 @@ mod test {
             "Config"
         ])));
         assert!(is_local_path(&path(&["utils", "math_helpers"])));
+        assert!(is_local_path(&path(&["Debris", "Child"])));
         assert!(!is_local_path(&path(&["react"])));
         assert!(!is_local_path(&path(&["ffi"])));
         assert!(!is_local_path(&path(&["@jsdotlua", "react"])));

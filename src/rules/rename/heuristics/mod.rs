@@ -4,11 +4,13 @@
 //! It matches covered Lua/Luau syntax patterns, extracts a candidate, then
 //! delegates every safety decision to the existing
 //! [`variables`](super::variables) and [`conflicts`](super::conflicts) proofs.
-//! Extracted strings pass through the pure
-//! [`sanitize`](super::sanitize) pipeline before formatting. Each candidate
-//! records whether a closed specification or an open user string supplied it.
+//! Open user strings pass through the pure [`sanitize`](super::sanitize)
+//! pipeline and scored vocabulary decoder before formatting. Exact candidates
+//! from audited closed catalogs bypass that evidence gate and are formatted
+//! directly. Each candidate records which provenance supplied it.
 
 mod callbacks;
+mod catalog;
 mod chains;
 mod getters;
 mod lookups;
@@ -186,20 +188,21 @@ impl From<RenameError> for HeuristicRenameError {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NameKind {
     Default,
     Service,
+    Module,
 }
 
 /// Where a candidate's source text came from.
 ///
 /// `Exact` means a closed specification fixed the role and spelling (callback
-/// parameter names, getter names, iterator roles, standard-library aliases, or
-/// caller-defined rules). `OpenString` means the text is a user-supplied child,
-/// attribute, service, property, or module path that must earn acceptance from
-/// the pure sanitizer. Both kinds still pass the same fail-closed gate; the
-/// origin records why the extractor believes the text is meaningful.
+/// parameter names, getter names, iterator roles, audited service/class and
+/// standard-library catalogs, or caller-defined rules). Exact text bypasses the
+/// open-string sanitizer and lexicon. `OpenString` means the text is a
+/// user-supplied child, attribute, property, or module path that must earn
+/// acceptance from the pure sanitizer and scored vocabulary decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateOrigin {
     Exact,
@@ -209,14 +212,15 @@ pub(crate) enum CandidateOrigin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateMatch {
     Plain {
-        name: String,
+        text: String,
         origin: CandidateOrigin,
+        kind: NameKind,
     },
     Property(properties::PropertyMatch),
 }
 
-fn plain(name: String, origin: CandidateOrigin) -> CandidateMatch {
-    CandidateMatch::Plain { name, origin }
+pub(crate) fn plain(text: String, origin: CandidateOrigin, kind: NameKind) -> CandidateMatch {
+    CandidateMatch::Plain { text, origin, kind }
 }
 
 pub(crate) struct MatchContext<'a, 'm> {
@@ -227,25 +231,6 @@ pub(crate) struct MatchContext<'a, 'm> {
 }
 
 impl MatchContext<'_, '_> {
-    pub(crate) fn name(&self, text: &str, kind: NameKind) -> Option<String> {
-        let style = match self.options.naming_style {
-            NamingStyle::Conventional => match kind {
-                NameKind::Service => NamingStyle::PascalCase,
-                NameKind::Default => NamingStyle::CamelCase,
-            },
-            style => style,
-        };
-        names::format_text(text, style)
-    }
-
-    pub(crate) fn module_name(&self, text: &str) -> Option<String> {
-        let style = match self.options.module_style {
-            NamingStyle::Conventional => NamingStyle::Preserve,
-            style => style,
-        };
-        names::format_text(text, style)
-    }
-
     pub(crate) fn match_candidate(&self, expression: &Expression) -> Option<CandidateMatch> {
         let expression = support::unwrap_expression(expression);
         self.match_plain_core(expression)
@@ -255,29 +240,23 @@ impl MatchContext<'_, '_> {
             .or_else(|| chains::match_expression(self, expression))
     }
 
+    /// Formats a plain match for chain-agreement checks.
+    pub(crate) fn format_match(&self, candidate: &CandidateMatch) -> Option<String> {
+        match candidate {
+            CandidateMatch::Plain { text, origin, kind } => {
+                format_candidate_name(text, *origin, *kind, self.options)
+            }
+            CandidateMatch::Property(_) => None,
+        }
+    }
+
     fn match_plain_core(&self, expression: &Expression) -> Option<CandidateMatch> {
         self.match_custom(expression)
-            .map(|name| plain(name, CandidateOrigin::Exact))
-            .or_else(|| {
-                services::match_expression(self, expression)
-                    .map(|name| plain(name, CandidateOrigin::OpenString))
-            })
-            .or_else(|| {
-                lookups::match_expression(self, expression)
-                    .map(|name| plain(name, CandidateOrigin::OpenString))
-            })
-            .or_else(|| {
-                requires::match_expression(self, expression)
-                    .map(|name| plain(name, CandidateOrigin::OpenString))
-            })
-            .or_else(|| {
-                getters::match_expression(self, expression)
-                    .map(|name| plain(name, CandidateOrigin::Exact))
-            })
-            .or_else(|| {
-                stdlib::match_expression(self, expression)
-                    .map(|name| plain(name, CandidateOrigin::Exact))
-            })
+            .or_else(|| services::match_expression(self, expression))
+            .or_else(|| lookups::match_expression(self, expression))
+            .or_else(|| requires::match_expression(self, expression))
+            .or_else(|| getters::match_expression(self, expression))
+            .or_else(|| stdlib::match_expression(self, expression))
     }
 
     /// Matches one branch of an `or` chain without formatting a compound name.
@@ -291,10 +270,14 @@ impl MatchContext<'_, '_> {
         })
     }
 
-    fn match_custom(&self, expression: &Expression) -> Option<String> {
+    fn match_custom(&self, expression: &Expression) -> Option<CandidateMatch> {
         for rule in &self.options.custom_rules {
             if rule.matches(self, expression) {
-                return self.name(&rule.name, NameKind::Default);
+                return Some(plain(
+                    rule.name.clone(),
+                    CandidateOrigin::Exact,
+                    NameKind::Default,
+                ));
             }
         }
         None
@@ -338,8 +321,9 @@ impl CustomHeuristicRule {
 #[derive(Debug)]
 enum CandidateKind {
     Name {
-        name: String,
+        text: String,
         origin: CandidateOrigin,
+        kind: NameKind,
     },
     Property {
         receiver: SymbolId,
@@ -396,21 +380,22 @@ impl<'a> Collector<'a> {
             && info.name != ENVIRONMENT_NAME
     }
 
-    fn push_candidate(&mut self, symbol: SymbolId, new_name: String, origin: CandidateOrigin) {
+    fn push_candidate(
+        &mut self,
+        symbol: SymbolId,
+        text: String,
+        origin: CandidateOrigin,
+        kind: NameKind,
+    ) {
         if !self.seen.insert(symbol) {
             return;
         }
         let old_name = self.model.symbol(symbol).name.clone();
-        if new_name != old_name {
-            self.candidates.push(Candidate {
-                symbol,
-                old_name,
-                kind: CandidateKind::Name {
-                    name: new_name,
-                    origin,
-                },
-            });
-        }
+        self.candidates.push(Candidate {
+            symbol,
+            old_name,
+            kind: CandidateKind::Name { text, origin, kind },
+        });
     }
 
     fn push_property_candidate(&mut self, symbol: SymbolId, receiver: SymbolId, property: String) {
@@ -443,8 +428,8 @@ impl<'a> Collector<'a> {
                 context.match_candidate(value)
             };
             match matched {
-                Some(CandidateMatch::Plain { name, origin }) => {
-                    self.push_candidate(symbol, name, origin);
+                Some(CandidateMatch::Plain { text, origin, kind }) => {
+                    self.push_candidate(symbol, text, origin, kind);
                 }
                 Some(CandidateMatch::Property(property)) => {
                     self.push_property_candidate(symbol, property.receiver, property.property);
@@ -476,10 +461,12 @@ impl<'a> Collector<'a> {
             return;
         }
 
-        let candidate = self.context().name(role, NameKind::Default);
-        if let Some(name) = candidate {
-            self.push_candidate(symbol, name, CandidateOrigin::Exact);
-        }
+        self.push_candidate(
+            symbol,
+            role.to_owned(),
+            CandidateOrigin::Exact,
+            NameKind::Default,
+        );
         if role == "player" {
             self.tracker
                 .track(symbol, KnownInstance::Instance("Player".to_owned()));
@@ -522,7 +509,12 @@ impl<'a> Collector<'a> {
 
     fn collect_callbacks(&mut self, matches: Vec<callbacks::CallbackMatch>) {
         for callback in matches {
-            self.push_candidate(callback.symbol, callback.name, CandidateOrigin::Exact);
+            self.push_candidate(
+                callback.symbol,
+                callback.text,
+                CandidateOrigin::Exact,
+                NameKind::Default,
+            );
             if let Some(instance) = callback.instance {
                 self.tracker.track(callback.symbol, instance);
             }
@@ -612,6 +604,32 @@ fn compound_name(
     names::format_compound(receiver, property, style)
 }
 
+fn format_candidate_name(
+    text: &str,
+    origin: CandidateOrigin,
+    kind: NameKind,
+    options: &HeuristicRenameOptions,
+) -> Option<String> {
+    let style = match kind {
+        NameKind::Module => match options.module_style {
+            NamingStyle::Conventional => NamingStyle::Preserve,
+            style => style,
+        },
+        NameKind::Service => match options.naming_style {
+            NamingStyle::Conventional => NamingStyle::PascalCase,
+            style => style,
+        },
+        NameKind::Default => match options.naming_style {
+            NamingStyle::Conventional => NamingStyle::CamelCase,
+            style => style,
+        },
+    };
+    match origin {
+        CandidateOrigin::Exact => names::format_exact_text(text, style),
+        CandidateOrigin::OpenString => names::format_text(text, style),
+    }
+}
+
 /// Computes a candidate's final preferred name from the receiver's finalized
 /// name in `plan`, or its unchanged name when no rename was planned.
 fn candidate_preferred_name(
@@ -621,12 +639,8 @@ fn candidate_preferred_name(
     options: &HeuristicRenameOptions,
 ) -> Option<String> {
     match &candidate.kind {
-        CandidateKind::Name { name, origin } => {
-            debug_assert!(matches!(
-                *origin,
-                CandidateOrigin::Exact | CandidateOrigin::OpenString
-            ));
-            Some(name.clone())
+        CandidateKind::Name { text, origin, kind } => {
+            format_candidate_name(text, *origin, *kind, options)
         }
         CandidateKind::Property { receiver, property } => {
             let receiver_name = plan

@@ -4,7 +4,7 @@ use crate::nodes::{Expression, FunctionCall, Prefix};
 
 use super::support::{method_call_parts, unwrap_expression};
 use super::tracker::KnownInstance;
-use super::{MatchContext, NameKind};
+use super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
 
 #[derive(Clone, Copy)]
 enum Receiver {
@@ -198,14 +198,18 @@ const METHODS: &[MethodSpec] = &[
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
     expression: &Expression,
-) -> Option<String> {
+) -> Option<CandidateMatch> {
     match unwrap_expression(expression) {
         Expression::Field(field) => {
             let receiver = context.tracker.infer_prefix(field.get_prefix())?;
             let property = field.get_field().get_name().as_str();
             PROPERTIES.iter().find_map(|spec| {
                 if spec.property == property && spec.receiver.matches(&receiver) {
-                    context.name(spec.name, NameKind::Default)
+                    Some(plain(
+                        spec.name.to_owned(),
+                        CandidateOrigin::Exact,
+                        NameKind::Default,
+                    ))
                 } else {
                     None
                 }
@@ -216,7 +220,7 @@ pub(crate) fn match_expression(
     }
 }
 
-fn match_method(context: &MatchContext<'_, '_>, call: &FunctionCall) -> Option<String> {
+fn match_method(context: &MatchContext<'_, '_>, call: &FunctionCall) -> Option<CandidateMatch> {
     let (method, prefix) = method_call_parts(call)?;
     if method.get_name() == "Wait" {
         return match_character_added_wait(context, prefix);
@@ -225,14 +229,21 @@ fn match_method(context: &MatchContext<'_, '_>, call: &FunctionCall) -> Option<S
     let receiver = context.tracker.infer_prefix(prefix)?;
     METHODS.iter().find_map(|spec| {
         if spec.method == method.get_name().as_str() && spec.receiver.matches(&receiver) {
-            context.name(spec.name, NameKind::Default)
+            Some(plain(
+                spec.name.to_owned(),
+                CandidateOrigin::Exact,
+                NameKind::Default,
+            ))
         } else {
             None
         }
     })
 }
 
-fn match_character_added_wait(context: &MatchContext<'_, '_>, prefix: &Prefix) -> Option<String> {
+fn match_character_added_wait(
+    context: &MatchContext<'_, '_>,
+    prefix: &Prefix,
+) -> Option<CandidateMatch> {
     let Prefix::Field(event) = prefix else {
         return None;
     };
@@ -243,5 +254,9 @@ fn match_character_added_wait(context: &MatchContext<'_, '_>, prefix: &Prefix) -
         .tracker
         .infer_prefix(event.get_prefix())
         .filter(|receiver| receiver.is_class("Player"))?;
-    context.name("character", NameKind::Default)
+    Some(plain(
+        "character".to_owned(),
+        CandidateOrigin::Exact,
+        NameKind::Default,
+    ))
 }

@@ -26,12 +26,28 @@ pub(crate) fn match_expression(
     for branch in branches {
         let candidate = context.match_core_candidate(branch)?;
         match &agreed {
-            Some(existing) if existing != &candidate => return None,
+            Some(existing) if !branches_agree(context, &candidate, existing) => return None,
             Some(_) => {}
             None => agreed = Some(candidate),
         }
     }
     agreed
+}
+
+fn branches_agree(
+    context: &MatchContext<'_, '_>,
+    candidate: &CandidateMatch,
+    existing: &CandidateMatch,
+) -> bool {
+    match (candidate, existing) {
+        (CandidateMatch::Property(left), CandidateMatch::Property(right)) => left == right,
+        (CandidateMatch::Plain { .. }, CandidateMatch::Plain { .. }) => {
+            let left = context.format_match(candidate);
+            let right = context.format_match(existing);
+            left.is_some() && left == right
+        }
+        _ => false,
+    }
 }
 
 fn flatten<'a>(expression: &'a Expression, branches: &mut Vec<&'a Expression>) {

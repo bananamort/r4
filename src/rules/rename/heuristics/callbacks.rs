@@ -7,7 +7,7 @@ use crate::nodes::{
 
 use super::support::{method_call_parts, unwrap_expression};
 use super::tracker::KnownInstance;
-use super::{MatchContext, NameKind};
+use super::MatchContext;
 
 #[derive(Clone, Copy)]
 enum Arity {
@@ -381,7 +381,7 @@ const EVENTS: &[EventSpec] = &[
 /// One parameter renamed by a callback rule.
 pub(crate) struct CallbackMatch {
     pub(crate) symbol: crate::semantic::SymbolId,
-    pub(crate) name: String,
+    pub(crate) text: String,
     pub(crate) instance: Option<KnownInstance>,
 }
 
@@ -514,13 +514,10 @@ fn build(
         {
             continue;
         }
-        let Some(name) = context.name(name, NameKind::Default) else {
-            continue;
-        };
         matches.push(CallbackMatch {
             symbol,
-            instance: instance_for_parameter(&name),
-            name,
+            instance: instance_for_parameter(name),
+            text: (*name).to_owned(),
         });
     }
     matches

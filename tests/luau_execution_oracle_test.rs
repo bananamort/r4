@@ -2448,7 +2448,10 @@ fn heuristic_renaming_keeps_behavior_in_luau() {
         .expect("the heuristic oracle program must analyze as Luau");
     let report = rename_by_heuristics(&mut block, &model)
         .expect("heuristic renaming the oracle program must succeed");
-    assert!(report.len() >= 2, "expected stdlib aliases to be renamed");
+    assert!(
+        report.len() >= 2,
+        "expected stdlib aliases to be renamed: {report:?}"
+    );
 
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(&block);
@@ -2488,7 +2491,10 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
         .expect("the heuristic dialect oracle must analyze as Luau");
     let report = rename_by_heuristics(&mut block, &model)
         .expect("heuristic renaming the dialect oracle must succeed");
-    assert!(report.len() >= 2, "expected stdlib aliases to be renamed");
+    assert!(
+        report.len() >= 2,
+        "expected stdlib aliases to be renamed: {report:?}"
+    );
     let mut generator = ReadableLuaGenerator::default();
     generator.write_block(&block);
     let luau_output = generator.into_string();
@@ -2519,7 +2525,11 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
         let report = rename_by_heuristics(&mut block, &model).unwrap_or_else(|error| {
             panic!("heuristic renaming failed under {}: {error}", dialect.name)
         });
-        assert!(report.len() >= 2, "expected aliases under {}", dialect.name);
+        assert!(
+            report.len() >= 2,
+            "expected aliases under {}: {report:?}",
+            dialect.name
+        );
         let mut generator = ReadableLuaGenerator::default();
         generator.write_block(&block);
         let output = generator.into_string();
