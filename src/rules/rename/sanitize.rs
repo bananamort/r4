@@ -212,9 +212,6 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
         if !axis && !version {
             return None;
         }
-        if !tokens.iter().any(|token| is_strong_piece(token)) {
-            return None;
-        }
         if axis {
             // A coordinate axis is only meaningful when it is attached to a
             // strong word (`xOffset`, `offsetX`), not an arbitrary single-letter
