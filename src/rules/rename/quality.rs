@@ -948,6 +948,9 @@ fn segment_is_plausible(segment: &Segment<'_>) -> bool {
     {
         return false;
     }
+    if has_excess_single_letter_tokens(&segment.tokens) {
+        return false;
+    }
 
     let letters = &segment.letters;
     if letters.len() < NGRAM_MIN_LETTERS {
@@ -968,6 +971,18 @@ fn segment_is_plausible(segment: &Segment<'_>) -> bool {
         return true;
     }
     compound_is_plausible(letters)
+}
+
+/// Returns whether a segment is split into too many one-letter case runs.
+///
+/// Three or more single-letter alphabetic tokens indicate an artificial mixed
+/// case slash such as `aBDataC` rather than a normal identifier fragment.
+fn has_excess_single_letter_tokens(tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .filter(|piece| piece.len() == 1 && piece.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        .count()
+        >= 3
 }
 
 /// Splits case boundaries, spaces, underscores and hyphens into words.
@@ -1044,6 +1059,7 @@ fn camel_pieces_are_plausible(pieces: &[String]) -> bool {
             continue;
         }
         if is_acronym(piece) {
+            meaningful += 1;
             continue;
         }
         if piece.len() < 3 {
@@ -1065,20 +1081,28 @@ fn camel_pieces_are_plausible(pieces: &[String]) -> bool {
     short <= 1 || alphabetic <= 3 || meaningful >= 2
 }
 
-/// Returns whether an all-caps piece is an ordinary short acronym.
+/// Returns whether an all-caps piece is a validated short acronym.
 ///
-/// Two-letter acronyms are always allowed. Three/four-letter acronyms may carry
-/// limited rare letters, which preserves `UI`, `ID`, `RGB` and `XRAY` while
-/// rejecting rare-letter mashes such as `XQZV`.
+/// The acronym must be a known two-letter corpus fragment or a known corpus
+/// piece of three/four letters, with limited rare letters. This preserves `UI`,
+/// `ID`, `SDK`, `RGB` and `HTTP` while rejecting rare-letter mashes such as
+/// `XQZV` and random one-letter splits.
 fn is_acronym(piece: &str) -> bool {
-    if piece.len() > 4 || !piece.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    let length = piece.len();
+    if !(2..=4).contains(&length) || !piece.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return false;
     }
-    if piece.len() <= 2 {
-        return true;
+    if length > 2 {
+        let rare = rare_letter_count(piece);
+        if rare > if length == 3 { 2 } else { 1 } {
+            return false;
+        }
     }
-    let rare = rare_letter_count(piece);
-    rare <= if piece.len() == 3 { 2 } else { 1 }
+    if length == 2 {
+        return is_common_short_piece(piece);
+    }
+    let lower = piece.to_ascii_lowercase();
+    is_common_piece(&lower)
 }
 
 /// Returns whether a lower-case CamelCase piece is a known fragment or word.
@@ -1567,6 +1591,9 @@ mod tests {
             "A-Chassis Tune",
             "Left Arm",
             "ID",
+            "SDK",
+            "RGB",
+            "HTTP",
             "Facade_12",
             "Decade_12",
             "powertype",
@@ -1619,6 +1646,8 @@ mod tests {
             "XOFFSET",
             "cmdArgs",
             "plrArgs",
+            "goToUIView",
+            "setToIDMap",
             "maxFuel",
             "maxSizePixelX",
             "smImgOffset",
@@ -1755,6 +1784,7 @@ mod tests {
             "XkqzVmpq",
             "RealXQZV",
             "DataXQZVBar",
+            "aBDataC",
             "dGVzdGluZzEyMw",
             "bkdfghpmtr",
             "asfgtqwafazfyiur",
@@ -1807,11 +1837,19 @@ mod tests {
         assert!(!piece_is_plausible("faiwt"));
         assert!(is_acronym("UI"));
         assert!(is_acronym("ID"));
-        assert!(is_acronym("XRAY"));
+        assert!(is_acronym("SDK"));
+        assert!(is_acronym("RGB"));
+        assert!(is_acronym("HTTP"));
+        assert!(!is_acronym("Q"));
         assert!(!is_acronym("XQZV"));
         assert!(camel_pieces_are_plausible(&tokenize("onKeyUp")));
         assert!(camel_pieces_are_plausible(&tokenize("getById")));
         assert!(camel_pieces_are_plausible(&tokenize("addToUi")));
+        assert!(camel_pieces_are_plausible(&tokenize("goToUIView")));
+        assert!(camel_pieces_are_plausible(&tokenize("setToIDMap")));
+        assert!(!camel_pieces_are_plausible(&tokenize("aBDataC")));
+        assert!(has_excess_single_letter_tokens(&tokenize("aBDataC")));
+        assert!(!has_excess_single_letter_tokens(&tokenize("GetCVar")));
         assert!(!camel_pieces_are_plausible(&tokenize("RealXQZV")));
         assert!(!camel_pieces_are_plausible(&tokenize("DataXQZVBar")));
         assert!(compound_is_plausible("xoffset"));
