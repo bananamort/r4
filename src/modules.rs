@@ -575,13 +575,14 @@ pub enum RequireCall {
 /// A naming-usable path resolved from a `require(...)` argument.
 ///
 /// Each element is one non-empty path component in root-to-leaf order. String
-/// literals are split on `/` with empty components discarded; a literal with no
-/// non-empty component has no naming path. An instance path starts with the
-/// global root name and is followed by every resolved field, static string
-/// index, or lookup-method name. For example,
-/// `require(script.Parent.InventoryManager)` yields
-/// `["script", "Parent", "InventoryManager"]`, while
-/// `require("./utils/init")` yields `[".", "utils", "init"]`.
+/// literals are split on `/` and `.` with empty components discarded; `.` and
+/// `..` relative markers are preserved. A literal with no non-empty component
+/// has no naming path. An instance path starts with the global root name and is
+/// followed by every resolved field, static string index, or lookup-method
+/// name. For example, `require(script.Parent.InventoryManager)` yields
+/// `["script", "Parent", "InventoryManager"]`,
+/// `require("./utils/init")` yields `[".", "utils", "init"]`, and
+/// `require("telescope.builtin")` yields `["telescope", "builtin"]`.
 pub type RequireNamingPath = Vec<String>;
 
 /// Immutable local aliases that can root a [`require_naming_path`] instance
@@ -626,8 +627,8 @@ impl RequireNamingAliases {
 /// `require`, a method call such as `obj:require(...)`, a dynamic expression,
 /// or a call with zero or multiple arguments returns `None`.
 ///
-/// String literals are split on `/` with empty components discarded; a literal
-/// with no non-empty component returns `None`. Instance paths support `script`,
+/// String literals are split on `/` and `.` with empty components discarded; a
+/// literal with no non-empty component returns `None`. Instance paths support `script`,
 /// `game` services (including `:GetService "Name"` and `:FindService "Name"`),
 /// the common Roblox roots, field and static string-index segments,
 /// parenthesized prefixes, and `FindFirstChild`, `WaitForChild`, and
@@ -753,11 +754,7 @@ fn require_naming_path_inner(
     match single_require_argument(call)? {
         RequireArgument::String(string) => {
             let path = path_of_string(string)?;
-            let segments: RequireNamingPath = path
-                .split('/')
-                .filter(|segment| !segment.is_empty())
-                .map(str::to_owned)
-                .collect();
+            let segments = split_naming_path(&path);
             (!segments.is_empty()).then_some(segments)
         }
         RequireArgument::Value(expression) => {
@@ -1095,6 +1092,53 @@ fn path_of_string(string: &StringExpression) -> Option<String> {
     std::str::from_utf8(string.get_value())
         .ok()
         .map(str::to_owned)
+}
+
+/// Splits a naming-path string on `/` and `.`, preserving `.`/`..` markers.
+///
+/// The strict bundler path keeps dots inside file names; this splitter is only
+/// for naming, where `telescope.builtin` and `./foo.bar` are module segments.
+fn split_naming_path(path: &str) -> Vec<String> {
+    let bytes = path.as_bytes();
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'/' => {
+                if !current.is_empty() {
+                    segments.push(std::mem::take(&mut current));
+                }
+                index += 1;
+            }
+            b'.' => {
+                if current.is_empty() {
+                    if bytes.get(index + 1) == Some(&b'/') {
+                        current.push('.');
+                        index += 1;
+                        continue;
+                    }
+                    if bytes.get(index + 1) == Some(&b'.') {
+                        current.push_str("..");
+                        index += 2;
+                        continue;
+                    }
+                }
+                if !current.is_empty() {
+                    segments.push(std::mem::take(&mut current));
+                }
+                index += 1;
+            }
+            byte => {
+                current.push(char::from(byte));
+                index += 1;
+            }
+        }
+    }
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    segments
 }
 
 /// Returns the source line of a `require` call's prefix, when token data is
@@ -1764,7 +1808,19 @@ mod test {
     #[test]
     fn naming_paths_cover_string_requires() {
         for (code, expected) in [
-            ("local x = require(\"a.b\")", naming_path(&["a.b"])),
+            ("local x = require(\"a.b\")", naming_path(&["a", "b"])),
+            (
+                "local x = require(\"telescope.builtin\")",
+                naming_path(&["telescope", "builtin"]),
+            ),
+            (
+                "local x = require(\"cjson.safe\")",
+                naming_path(&["cjson", "safe"]),
+            ),
+            (
+                "local x = require(\"./foo.bar\")",
+                naming_path(&[".", "foo", "bar"]),
+            ),
             (
                 "local x = require \"./utils/math_helpers\"",
                 naming_path(&[".", "utils", "math_helpers"]),

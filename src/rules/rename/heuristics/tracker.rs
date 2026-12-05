@@ -9,10 +9,8 @@ use std::collections::HashMap;
 use crate::nodes::{Arguments, Expression, FieldExpression, FunctionCall, Prefix, Type};
 use crate::semantic::{SemanticModel, SymbolId};
 
-use super::support::{
-    first_string_argument, method_call_parts, single_string_argument, ROBLOX_INSTANCE_TYPES,
-    ROBLOX_SERVICES,
-};
+use super::catalog::{is_roblox_class, is_roblox_service};
+use super::support::{first_string_argument, method_call_parts, single_string_argument};
 
 /// What the heuristic pass knows about a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,9 +131,7 @@ impl<'a> Tracker<'a> {
             "game" => Some(KnownInstance::Instance("DataModel".to_owned())),
             "workspace" | "Workspace" => Some(KnownInstance::Instance("Workspace".to_owned())),
             "script" => Some(KnownInstance::Instance("Script".to_owned())),
-            name if ROBLOX_SERVICES.contains(&name) => {
-                Some(KnownInstance::Service(name.to_owned()))
-            }
+            name if is_roblox_service(name) => Some(KnownInstance::Service(name.to_owned())),
             _ => None,
         }
     }
@@ -182,7 +178,7 @@ impl<'a> Tracker<'a> {
             "Workspace" if receiver.is_data_model() => {
                 Some(KnownInstance::Instance("Workspace".to_owned()))
             }
-            service if receiver.is_data_model() && ROBLOX_SERVICES.contains(&service) => {
+            service if receiver.is_data_model() && is_roblox_service(service) => {
                 Some(KnownInstance::Service(service.to_owned()))
             }
             _ => None,
@@ -197,16 +193,19 @@ impl<'a> Tracker<'a> {
                 "GetService" | "FindService" => receiver
                     .filter(KnownInstance::is_data_model)
                     .and_then(|_| single_string_argument(call))
+                    .filter(|service| is_roblox_service(service))
                     .map(KnownInstance::Service),
-                "FindFirstChild"
-                | "WaitForChild"
-                | "FindFirstAncestor"
-                | "FindFirstChildOfClass"
+                "FindFirstChild" | "WaitForChild" | "FindFirstAncestor" => receiver
+                    .filter(KnownInstance::is_any_instance)
+                    .and_then(|_| first_string_argument(call))
+                    .map(|_| KnownInstance::Instance("Instance".to_owned())),
+                "FindFirstChildOfClass"
                 | "FindFirstChildWhichIsA"
                 | "FindFirstAncestorOfClass"
                 | "FindFirstAncestorWhichIsA" => receiver
                     .filter(KnownInstance::is_any_instance)
                     .and_then(|_| first_string_argument(call))
+                    .filter(|class| is_roblox_class(class))
                     .map(KnownInstance::Instance),
                 "GetPlayerFromCharacter" | "GetPlayerByUserId" => receiver
                     .filter(|receiver| receiver.is_service("Players"))
@@ -261,7 +260,9 @@ impl<'a> Tracker<'a> {
                     .model
                     .identifier_resolves_to_global(namespace, "Instance")
             {
-                return single_string_argument(call).map(KnownInstance::Instance);
+                return single_string_argument(call)
+                    .filter(|class| is_roblox_class(class))
+                    .map(KnownInstance::Instance);
             }
         }
 
@@ -270,11 +271,7 @@ impl<'a> Tracker<'a> {
 }
 
 fn known_class(name: &str) -> Option<KnownInstance> {
-    if ROBLOX_INSTANCE_TYPES.contains(&name) {
-        Some(KnownInstance::Instance(name.to_owned()))
-    } else {
-        None
-    }
+    is_roblox_class(name).then_some(KnownInstance::Instance(name.to_owned()))
 }
 
 fn unify(instances: impl Iterator<Item = KnownInstance>) -> Option<KnownInstance> {

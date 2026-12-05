@@ -1486,7 +1486,19 @@ fn require_naming_path_covers_public_shapes() {
     use r4::modules::require_naming_path;
 
     for (code, expected) in [
-        ("local x = require(\"a.b\")", naming_path(&["a.b"])),
+        ("local x = require(\"a.b\")", naming_path(&["a", "b"])),
+        (
+            "local x = require(\"telescope.builtin\")",
+            naming_path(&["telescope", "builtin"]),
+        ),
+        (
+            "local x = require(\"cjson.safe\")",
+            naming_path(&["cjson", "safe"]),
+        ),
+        (
+            "local x = require(\"./foo.bar\")",
+            naming_path(&[".", "foo", "bar"]),
+        ),
         (
             "local x = require \"./utils/math_helpers\"",
             naming_path(&[".", "utils", "math_helpers"]),

@@ -109,9 +109,53 @@ fn format_candidate(candidate: &SanitizedName, style: NamingStyle) -> Option<Str
     is_valid_binding_identifier(&name).then_some(name)
 }
 
-/// Formats one source string with `style`.
+/// Formats one open user string with `style`.
+///
+/// Open strings must earn acceptance from the pure sanitizer and lexicon.
 pub(crate) fn format_text(input: &str, style: NamingStyle) -> Option<String> {
     format_candidate(&sanitize::inspect(input)?, style)
+}
+
+/// Formats a closed-specification name without lexicon evidence checks.
+///
+/// Exact names come from audited catalogs (services, classes, stdlib members,
+/// callback roles and caller-defined rules), so the spelling is already known.
+/// Only identifier legality and `NamingStyle` formatting are applied here.
+pub(crate) fn format_exact_text(input: &str, style: NamingStyle) -> Option<String> {
+    let original = input.trim();
+    if original.is_empty()
+        || !original.is_ascii()
+        || original.len() > 64
+        || original.contains("__")
+        || original.contains("--")
+        || original.contains("  ")
+    {
+        return None;
+    }
+    let bytes = original.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'_' | b'-'))
+    {
+        return None;
+    }
+    let tokens = sanitize::tokenize(original);
+    if tokens.is_empty() {
+        return None;
+    }
+    let separated = original
+        .bytes()
+        .any(|byte| matches!(byte, b' ' | b'_' | b'-'));
+    format_candidate(
+        &SanitizedName {
+            original: original.to_owned(),
+            tokens,
+            separated,
+        },
+        style,
+    )
 }
 
 /// Formats a receiver and property as one identifier.
@@ -186,6 +230,7 @@ const PLACEHOLDER_RECEIVERS: &[&str] = &["obj", "inst", "data", "value", "self"]
 /// `v3.Health` is judged by the stem (`boss`, `humanoid`, ...), not by `v3`.
 pub(crate) fn clean_receiver(input: &str) -> bool {
     is_valid_identifier(input)
+        && !input.starts_with('_')
         && sanitize::inspect(input).is_some()
         && !PLACEHOLDER_RECEIVERS.contains(&input)
         && !has_conflict_suffix(input)
@@ -212,12 +257,30 @@ mod test {
             Some("UIListLayout")
         );
         assert_eq!(
-            format_text("VRService", NamingStyle::PascalCase).as_deref(),
+            format_exact_text("VRService", NamingStyle::PascalCase).as_deref(),
             Some("VRService")
         );
         assert_eq!(
-            format_text("IXPService", NamingStyle::PascalCase).as_deref(),
+            format_exact_text("IXPService", NamingStyle::PascalCase).as_deref(),
             Some("IXPService")
+        );
+        assert_eq!(
+            format_exact_text("UIGradient", NamingStyle::Conventional).as_deref(),
+            Some("uiGradient")
+        );
+        assert_eq!(
+            format_exact_text("custom value", NamingStyle::Conventional).as_deref(),
+            Some("customValue")
+        );
+        assert_eq!(format_exact_text("_bad", NamingStyle::Preserve), None);
+        assert_eq!(format_exact_text("", NamingStyle::Preserve), None);
+        assert_eq!(format_exact_text("a--b", NamingStyle::Preserve), None);
+        assert_eq!(format_exact_text("-a", NamingStyle::Preserve), None);
+        assert_eq!(format_exact_text("a.b", NamingStyle::Preserve), None);
+        assert_eq!(format_exact_text("123", NamingStyle::Preserve), None);
+        assert_eq!(
+            format_exact_text(&"a".repeat(65), NamingStyle::Preserve),
+            None
         );
         assert_eq!(
             format_text("ID", NamingStyle::PascalCase).as_deref(),
@@ -242,6 +305,10 @@ mod test {
         assert_eq!(
             format_text("math_helpers", NamingStyle::PascalCase).as_deref(),
             Some("MathHelpers")
+        );
+        assert_eq!(
+            format_text("A-Chassis Tune", NamingStyle::Preserve).as_deref(),
+            Some("A_Chassis_Tune")
         );
         assert_eq!(
             format_compound("camera", "CFrame", NamingStyle::Conventional).as_deref(),

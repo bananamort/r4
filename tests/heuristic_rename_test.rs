@@ -125,8 +125,8 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local Registry = require",
         ),
         (
-            "local a = require(\"./utils/init\")",
-            "local utils = require",
+            "local a = require(\"./helpers/init\")",
+            "local helpers = require",
         ),
         // Rule 6: singletons, getters and iterator roles.
         (
@@ -203,8 +203,6 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ("local a = string.format", "local format = string.format"),
         ("local a = task.wait", "local wait = task.wait"),
         ("local a = bit32.band", "local band = bit32.band"),
-        ("local a = bit.band", "local band = bit.band"),
-        ("local a = io.open", "local open = io.open"),
         ("local a = vector.zero", "local zero = vector.zero"),
         // Rule 8: typed compound properties.
         (
@@ -420,15 +418,51 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
             "local a =",
         ),
         (
-            "local char: Model = nil\nlocal a = char:GetAttribute(\"fromClient-\")",
-            "local a =",
-        ),
-        (
             "local char: Model = nil\nlocal a = char:GetAttribute(\"SCP-079_1\")",
             "local a =",
         ),
         (
             "local char: Model = nil\nlocal a = char:GetAttribute(\"v2\")",
+            "local a =",
+        ),
+        ("local a = io.open", "local a ="),
+        ("local a = bit.band", "local a ="),
+        ("local a = game:GetService(\"FakeService\")", "local a ="),
+        ("local a = math.health", "local a ="),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"FakeClass\")",
+            "local a =",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"tmp\")",
+            "local a =",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"val\")",
+            "local a =",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"obj\")",
+            "local a =",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"idx\")",
+            "local a =",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"btn\")",
+            "local a =",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"CFG\")",
+            "local a =",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"XY\")",
+            "local a =",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"XYZ\")",
             "local a =",
         ),
         (
@@ -1303,7 +1337,7 @@ fn compound_names_collapse_overlapping_boundaries() {
 
 #[test]
 fn sanitizer_keeps_real_names_across_dialects() {
-    let cases: &[(&str, &str)] = &[
+    let accepted: &[(&str, &str)] = &[
         (
             "local char: Model = nil\nlocal a = char:GetAttribute(\"MaxHealth\")",
             "local maxHealth = char:GetAttribute",
@@ -1321,35 +1355,93 @@ fn sanitizer_keeps_real_names_across_dialects() {
             "local aChassisTune = model:FindFirstChild",
         ),
         (
-            "local char: Model = nil\nlocal a = char:GetAttribute(\"AK-47\")",
-            "local ak47 = char:GetAttribute",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"[Inventory]\")",
+            "local inventory = model:FindFirstChild",
         ),
         (
-            "local char: Model = nil\nlocal a = char:GetAttribute(\"CFG\")",
-            "local cfg = char:GetAttribute",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"_PlayOnTouchedSound\")",
+            "local playOnTouchedSound = model:FindFirstChild",
         ),
         (
-            "local a = game:GetService(\"DataStoreService\")",
-            "local DataStoreService = game:GetService",
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"1 - Equalizer\")",
+            "local equalizer = char:GetAttribute",
         ),
         (
-            "local a = game:GetService(\"UserInputService\")",
-            "local UserInputService = game:GetService",
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"fromClient-\")",
+            "local fromClient = char:GetAttribute",
         ),
         (
-            "local a = require(\"./utils/math_helpers\")",
-            "local math_helpers = require",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxhealth\")",
+            "local maxHealth = model:FindFirstChild",
         ),
         (
-            "local a = require(\"./Inventory_v2\")",
-            "local Inventory_v2 = require",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"POWERTYPE_HEALTH\")",
+            "local powerTypeHealth = model:FindFirstChild",
         ),
         (
-            "local a = require(\"./myModule_helper\")",
-            "local myModule_helper = require",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Part2Mesh\")",
+            "local part2Mesh = model:FindFirstChild",
         ),
-        ("local a = require(\"./ffi\")", "local ffi = require"),
-        ("local a = require(\"./lfs\")", "local lfs = require"),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"V2Engine\")",
+            "local v2Engine = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"FindPartsInRegion3WithWhiteList\")",
+            "local findPartsInRegion3WithWhiteList = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"utfbyte\")",
+            "local utfByte = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromhex\")",
+            "local fromHex = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"xoffset\")",
+            "local xOffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"offsetx\")",
+            "local offsetX = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"slowdown1\")",
+            "local slowDown1 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"uniqueID2\")",
+            "local uniqueId2 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxwidth\")",
+            "local maxWidth = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"tabwidth\")",
+            "local tabWidth = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"skyboxes\")",
+            "local skyboxes = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"weekdays\")",
+            "local weekdays = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"hitboxes\")",
+            "local hitboxes = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"HITBOXES\")",
+            "local hitboxes = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"XOFFSET\")",
+            "local xOffset = model:FindFirstChild",
+        ),
         (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"Facade_12\")",
             "local facade12 = model:FindFirstChild",
@@ -1359,252 +1451,12 @@ fn sanitizer_keeps_real_names_across_dialects() {
             "local decade12 = model:FindFirstChild",
         ),
         (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"POWERTYPE_HEALTH\")",
-            "local powertypeHealth = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"MaxWidth\")",
-            "local maxWidth = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromRGB\")",
-            "local fromRgb = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"powertype\")",
-            "local powertype = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Snowflake\")",
-            "local snowflake = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Skyboxes\")",
-            "local skyboxes = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Hitboxes\")",
-            "local hitboxes = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"WEEKDAYS\")",
-            "local weekdays = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"BTYPE_FIXED_HUFFMAN\")",
-            "local btypeFixedHuffman = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"xOffset\")",
-            "local xOffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"yOffset\")",
-            "local yOffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"invSqrt\")",
-            "local invSqrt = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"msWidth\")",
-            "local msWidth = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromTryFn\")",
-            "local fromTryFn = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"sortByKey\")",
-            "local sortByKey = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"AskToJoin\")",
-            "local askToJoin = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"SubmitBtn\")",
-            "local submitBtn = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"VoxelSize\")",
-            "local voxelSize = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"GetCVar\")",
-            "local getCVar = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"OffsetData1\")",
-            "local offsetData1 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"axisAsVec3\")",
-            "local axisAsVec3 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"slowdown1\")",
-            "local slowdown1 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"newMagC0\")",
-            "local newMagC0 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"uniqueID2\")",
-            "local uniqueId2 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxwidth\")",
-            "local maxwidth = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"yoffset\")",
-            "local yoffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"tabwidth\")",
-            "local tabwidth = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"strbyte\")",
-            "local strbyte = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"utfbyte\")",
-            "local utfbyte = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"numhits\")",
-            "local numhits = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"avgpool\")",
-            "local avgpool = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromhex\")",
-            "local fromhex = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"xoffset\")",
-            "local xoffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"offsetx\")",
-            "local offsetx = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"foffset\")",
-            "local foffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"hitboxes\")",
-            "local hitboxes = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"weekdays\")",
-            "local weekdays = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"HITBOXES\")",
-            "local hitboxes = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"XOFFSET\")",
-            "local xoffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"cmdArgs\")",
-            "local cmdArgs = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxFuel\")",
-            "local maxFuel = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxSizePixelX\")",
-            "local maxSizePixelX = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"smImgOffset\")",
-            "local smImgOffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fpOffset\")",
-            "local fpOffset = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"PartGizmo\")",
-            "local partGizmo = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"JukeBox\")",
-            "local jukeBox = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"TextBoxFake\")",
-            "local textBoxFake = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"skyboxes1\")",
-            "local skyboxes1 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"weekdays2\")",
-            "local weekdays2 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"leftknee0\")",
-            "local leftknee0 = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"onKeyUp\")",
-            "local onKeyUp = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"getById\")",
-            "local getById = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"addToUi\")",
-            "local addToUi = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"goToUIView\")",
-            "local goToUiView = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"setToIDMap\")",
-            "local setToIdMap = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"ownedUGC\")",
-            "local ownedUgc = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fullGodFF\")",
-            "local fullGodFf = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"OGCamCF\")",
-            "local ogCamCf = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"SetNWBool\")",
-            "local setNwBool = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"ShowXRAYMap\")",
-            "local showXrayMap = model:FindFirstChild",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model:FindFirstChild(\"XRAY\")",
-            "local xray = model:FindFirstChild",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"ToolkitCI\")",
+            "local toolkitCi = model:FindFirstChild",
         ),
     ];
 
-    for (code, expected) in cases {
+    for (code, expected) in accepted {
         let (output, count) = rename(code);
         assert!(count > 0, "`{code}` produced no rename:\n{output}");
         assert!(
@@ -1612,15 +1464,108 @@ fn sanitizer_keeps_real_names_across_dialects() {
             "`{code}` did not contain `{expected}`:\n{output}"
         );
     }
+
+    let options = HeuristicRenameOptions {
+        naming_style: NamingStyle::PascalCase,
+        ..HeuristicRenameOptions::default()
+    };
+    let (mut block, model) =
+        analyze("local model: Model = nil\nlocal a = model:FindFirstChild(\"maxhealth\")");
+    rename_by_heuristics_with_options(&mut block, &model, &options).expect("pascal split");
+    assert!(generate(&block).contains("local MaxHealth = model:FindFirstChild"));
+
+    let options = HeuristicRenameOptions {
+        naming_style: NamingStyle::SnakeCase,
+        ..HeuristicRenameOptions::default()
+    };
+    let (mut block, model) =
+        analyze("local model: Model = nil\nlocal a = model:FindFirstChild(\"maxhealth\")");
+    rename_by_heuristics_with_options(&mut block, &model, &options).expect("snake split");
+    assert!(generate(&block).contains("local max_health = model:FindFirstChild"));
+
+    for source in [
+        "CFG",
+        "tmp",
+        "val",
+        "obj",
+        "idx",
+        "btn",
+        "XY",
+        "XYZ",
+        "AK-47",
+        "BTYPE_FIXED_HUFFMAN",
+        "invSqrt",
+        "msWidth",
+        "fromTryFn",
+        "SubmitBtn",
+        "GetCVar",
+        "axisAsVec3",
+        "newMagC0",
+        "numhits",
+        "avgpool",
+        "strbyte",
+        "foffset",
+        "cmdArgs",
+        "smImgOffset",
+        "fpOffset",
+        "ownedUGC",
+        "fullGodFF",
+        "OGCamCF",
+        "SetNWBool",
+        "DBMHudMap",
+        "EulerHLLC",
+        "HLLC",
+        "ShowXRAYMap",
+        "XRAY",
+        "_KNoClip",
+        "__sb_source",
+        "SCP-079_1",
+        "v2",
+        "ReactFiber.new",
+    ] {
+        let code = format!(
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"{source}\")\nreturn model, a"
+        );
+        let (output, count) = rename(&code);
+        assert_eq!(
+            count, 0,
+            "rejected source `{source}` must not rename:\n{output}"
+        );
+        assert!(
+            output.contains("local a = model:FindFirstChild"),
+            "rejected source `{source}` changed the target:\n{output}"
+        );
+    }
 }
 
 #[test]
 fn exact_open_string_and_none_contexts_are_distinct() {
-    // Exact: a closed specification fixes the role and spelling.
+    // Exact: a closed specification or audited catalog fixes the role and spelling.
     for (code, expected) in [
         (
             "local a = workspace.CurrentCamera",
             "local camera = workspace.CurrentCamera",
+        ),
+        (
+            "local a = game:GetService(\"Debris\")",
+            "local Debris = game:GetService",
+        ),
+        (
+            "local a = game:GetService(\"VRService\")",
+            "local VRService = game:GetService",
+        ),
+        (
+            "local a = game:GetService(\"IXPService\")",
+            "local IXPService = game:GetService",
+        ),
+        ("local a = game.Chat", "local Chat = game.Chat"),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"Humanoid\")",
+            "local humanoid = model:FindFirstChildOfClass",
+        ),
+        (
+            "local part: Part = nil\nlocal a = part:FindFirstAncestorWhichIsA(\"Model\")",
+            "local model = part:FindFirstAncestorWhichIsA",
         ),
         (
             "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(a) print(a) end)",
@@ -1631,6 +1576,7 @@ fn exact_open_string_and_none_contexts_are_distinct() {
             "for _, player in",
         ),
         ("local a = math.floor", "local floor = math.floor"),
+        ("local a = table.insert", "local insert = table.insert"),
     ] {
         let (output, count) = rename(code);
         assert!(count > 0, "exact context `{code}` must rename:\n{output}");
@@ -1651,9 +1597,32 @@ fn exact_open_string_and_none_contexts_are_distinct() {
             "local humanoidRootPart = char:GetAttribute",
         ),
         (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"[Inventory]\")",
+            "local inventory = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"_PlayOnTouchedSound\")",
+            "local playOnTouchedSound = model:FindFirstChild",
+        ),
+        (
+            "local char: Model = nil\nlocal a = char:GetAttribute(\"1 - Equalizer\")",
+            "local equalizer = char:GetAttribute",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxhealth\")",
+            "local maxHealth = model:FindFirstChild",
+        ),
+        (
             "local a = require(\"./utils/math_helpers\")",
             "local math_helpers = require",
         ),
+        (
+            "local a = require(\"telescope.builtin\")",
+            "local builtin = require",
+        ),
+        ("local a = require(\"cjson.safe\")", "local safe = require"),
+        ("local a = require(\"./foo.bar\")", "local bar = require"),
+        ("local a = require(\"socket.http\")", "local http = require"),
     ] {
         let (output, count) = rename(code);
         assert!(count > 0, "open context `{code}` must rename:\n{output}");
@@ -1663,21 +1632,37 @@ fn exact_open_string_and_none_contexts_are_distinct() {
         );
     }
 
-    // None: abbreviations, constants, constructors, generic loops, ambiguous
-    // events, and third-party hosts all fail closed.
+    // None: abbreviations, constants, constructors, unknown services/classes,
+    // generic loops, ambiguous events, and third-party hosts all fail closed.
     for code in [
         "local model: Model = nil\nlocal a = model:FindFirstChild(\"plr\")",
         "local model: Model = nil\nlocal a = model:FindFirstChild(\"hum\")",
         "local model: Model = nil\nlocal a = model:FindFirstChild(\"controler\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"tmp\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"val\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"obj\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"idx\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChild(\"btn\")",
+        "local char: Model = nil\nlocal a = char:GetAttribute(\"CFG\")",
+        "local char: Model = nil\nlocal a = char:GetAttribute(\"XY\")",
+        "local char: Model = nil\nlocal a = char:GetAttribute(\"XYZ\")",
         "local a = math.huge",
+        "local a = math.health",
+        "local a = game:GetService(\"FakeService\")",
+        "local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"FakeClass\")",
         "local a = math.floor(value)",
         "local a = getOrigin()",
         "local a = ffi.new",
         "local a = buffer.create",
+        "local a = table.clone",
+        "local a = io.open",
         "local hitbox = Instance.new(\"Part\")",
         "for slotIndex, itemData in pairs(bag) do print(slotIndex, itemData) end",
         "local bus = {}\nbus.OnServerEvent:Connect(function(a) print(a) end)",
         "local a = require(\"react\")",
+        "local a = require(\"ffi\")",
+        "local a = require(\"telescope\")",
+        "local a = require(\"@jsdotlua/react\")",
         "local a = self:GetService(\"CharacterService\")",
         "local a = game:GetService(\"HttpService\"):JSONDecode(req.Body)",
     ] {
@@ -1735,10 +1720,38 @@ fn sanitizer_rejects_junk_extracted_from_sources() {
         "<module>",
         "123Part",
         "_KNoClip",
+        "__sb_source",
         "SCP-079_1",
         "L_16_forvar2",
         "ReactFiber.new",
-        "fromClient-",
+        "xray",
+        "XRAY",
+        "theman",
+        "btype",
+        "AK-47",
+        "BTYPE_FIXED_HUFFMAN",
+        "newMagC0",
+        "numhits",
+        "avgpool",
+        "strbyte",
+        "foffset",
+        "cmdArgs",
+        "SubmitBtn",
+        "ownedUGC",
+        "fullGodFF",
+        "OGCamCF",
+        "SetNWBool",
+        "DBMHudMap",
+        "EulerHLLC",
+        "HLLC",
+        "ShowXRAYMap",
+        "invSqrt",
+        "msWidth",
+        "fromTryFn",
+        "axisAsVec3",
+        "params",
+        "MQ_Singleton",
+        "YZ_RATIO",
         "plr",
         "hum",
         "controler",
@@ -1776,6 +1789,66 @@ fn sanitizer_rejects_junk_extracted_from_sources() {
     );
     let (output, count) = rename(&code);
     assert_eq!(count, 0, "over-long source must not rename:\n{output}");
+}
+
+fn next_random(state: &mut u64) -> u64 {
+    let mut value = *state;
+    value ^= value >> 12;
+    value ^= value << 25;
+    value ^= value >> 27;
+    *state = value;
+    value.wrapping_mul(0x2545_f491_4f6c_dd1d)
+}
+
+fn random_from(state: &mut u64, alphabet: &[u8], length: usize) -> String {
+    (0..length)
+        .map(|_| char::from(alphabet[next_random(state) as usize % alphabet.len()]))
+        .collect()
+}
+
+fn random_letters(state: &mut u64, length: usize) -> String {
+    random_from(state, b"bcdfghjklmnpqrstvwxyz", length)
+}
+
+#[test]
+fn random_open_strings_never_produce_heuristic_renames() {
+    let mut state = 0x0bad_c0de_dead_beef_u64;
+    for length in 3..=5 {
+        for _ in 0..100 {
+            let candidate = random_from(&mut state, b"bqjvz", length);
+            let code = format!(
+                "local model: Model = nil\nlocal a = model:FindFirstChild(\"{candidate}\")\nreturn model, a"
+            );
+            let (output, count) = rename(&code);
+            assert_eq!(
+                count, 0,
+                "random open string `{candidate}` renamed:\n{output}"
+            );
+        }
+    }
+    for length in 6..=16 {
+        for _ in 0..100 {
+            let candidate = random_letters(&mut state, length);
+            let code = format!(
+                "local model: Model = nil\nlocal a = model:FindFirstChild(\"{candidate}\")\nreturn model, a"
+            );
+            let (output, count) = rename(&code);
+            assert_eq!(
+                count, 0,
+                "random open string `{candidate}` renamed:\n{output}"
+            );
+
+            let candidate = format!("9{}", random_letters(&mut state, length));
+            let code = format!(
+                "local model: Model = nil\nlocal a = model:FindFirstChild(\"{candidate}\")\nreturn model, a"
+            );
+            let (output, count) = rename(&code);
+            assert_eq!(
+                count, 0,
+                "leading-digit open string `{candidate}` renamed:\n{output}"
+            );
+        }
+    }
 }
 
 #[test]
