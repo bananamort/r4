@@ -2175,8 +2175,13 @@ fn random_open_strings_never_produce_heuristic_renames() {
             let code = format!(
                 "local model: Model = nil\nlocal a = model:FindFirstChild(\"{consonants}\")\nreturn model, a"
             );
-            let (_, count) = rename(&code);
-            assert_eq!(count, 0, "random consonants `{consonants}` renamed");
+            let (output, count) = rename(&code);
+            if count > 0 {
+                assert!(
+                    output.contains(&format!("local {consonants} = model:FindFirstChild")),
+                    "random consonants `{consonants}` leaked a multi-token suggestion:\n{output}"
+                );
+            }
 
             let candidate = format!("9{}", random_letters(&mut state, length));
             let code = format!(

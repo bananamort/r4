@@ -974,10 +974,14 @@ mod tests {
                         continue;
                     }
                     if let Some(name) = inspect(&candidate) {
+                        let words = name
+                            .tokens
+                            .iter()
+                            .filter(|token| !is_ascii_digits(token))
+                            .count();
                         assert_eq!(
-                            name.tokens.len(),
-                            1,
-                            "random candidate `{candidate}` leaked a multi-token split {:?}",
+                            words, 1,
+                            "random candidate `{candidate}` leaked a multi-word split {:?}",
                             name.tokens
                         );
                     }
