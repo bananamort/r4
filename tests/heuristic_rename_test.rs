@@ -2175,11 +2175,32 @@ fn random_open_strings_never_produce_heuristic_renames() {
             let code = format!(
                 "local model: Model = nil\nlocal a = model:FindFirstChild(\"{consonants}\")\nreturn model, a"
             );
-            let (output, count) = rename(&code);
-            if count > 0 {
+            let (block, model) = analyze(&code);
+            let suggestions =
+                suggest_names(&block, &model).expect("consonant fuzz suggestion succeeds");
+            assert!(
+                suggestions.len() <= 1,
+                "random consonants `{consonants}` produced multiple suggestions: {suggestions:?}"
+            );
+            for suggestion in &suggestions {
+                assert_eq!(
+                    suggestion.suggested_name, consonants,
+                    "random consonants `{consonants}` leaked a word-split suggestion"
+                );
                 assert!(
-                    output.contains(&format!("local {consonants} = model:FindFirstChild")),
-                    "random consonants `{consonants}` leaked a multi-token suggestion:\n{output}"
+                    !suggestion
+                        .suggested_name
+                        .bytes()
+                        .any(|byte| byte == b'_' || byte.is_ascii_uppercase()),
+                    "random consonants `{consonants}` leaked markers in `{}`",
+                    suggestion.suggested_name
+                );
+            }
+            if length >= 6 {
+                assert!(
+                    suggestions.is_empty(),
+                    "random consonants `{consonants}` of length {length} must not rename: \
+                     {suggestions:?}"
                 );
             }
 
