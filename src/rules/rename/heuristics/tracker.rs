@@ -171,7 +171,7 @@ impl<'a> Tracker<'a> {
             "Parent" if receiver.is_any_instance() => {
                 Some(KnownInstance::Instance("Instance".to_owned()))
             }
-            "Workspace" if receiver.is_data_model() => {
+            "workspace" | "Workspace" if receiver.is_data_model() => {
                 Some(KnownInstance::Instance("Workspace".to_owned()))
             }
             service if receiver.is_data_model() && is_roblox_service(service) => {

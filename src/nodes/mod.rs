@@ -28,7 +28,7 @@ pub use expressions::*;
 pub use function_body::*;
 pub use function_call::*;
 pub use identifier::*;
-pub(crate) use lexical::{is_valid_binding_identifier, is_valid_identifier};
+pub(crate) use lexical::{is_valid_binding_identifier, is_valid_identifier, BINDING_KEYWORDS};
 pub use literal_expression::*;
 pub(crate) use statement_tokens::first_statement_token;
 pub use statements::*;
