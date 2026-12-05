@@ -1549,6 +1549,34 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"TextBoxFake\")",
             "local textBoxFake = model:FindFirstChild",
         ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"skyboxes1\")",
+            "local skyboxes1 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"weekdays2\")",
+            "local weekdays2 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"coxpcall1\")",
+            "local coxpcall1 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"leftknee0\")",
+            "local leftknee0 = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"onKeyUp\")",
+            "local onKeyUp = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"getById\")",
+            "local getById = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"addToUi\")",
+            "local addToUi = model:FindFirstChild",
+        ),
     ];
 
     for (code, expected) in cases {
@@ -1582,6 +1610,8 @@ fn quality_gate_rejects_junk_extracted_from_sources() {
         "9f86_d081",
         "FaiwtLwexu",
         "XkqzVmpq",
+        "RealXQZV",
+        "DataXQZVBar",
         "dGVzdGluZzEyMw",
         "bkdfghpmtr",
         "IlIlIlIl",
