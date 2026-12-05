@@ -486,11 +486,11 @@ fn callbacks_handle_function_statements_keyframes_and_methods() {
     for (code, expected) in [
         (
             "local remote: RemoteFunction = nil\nfunction remote.OnServerInvoke(a, item) return a, item end",
-            "function(player, item)",
+            "function remote.OnServerInvoke(player, item)",
         ),
         (
             "local MarketplaceService = game:GetService(\"MarketplaceService\")\nfunction MarketplaceService.ProcessReceipt(a) return a end",
-            "function(receiptInfo)",
+            "function MarketplaceService.ProcessReceipt(receiptInfo)",
         ),
         (
             "local track: AnimationTrack = nil\ntrack.KeyframeReached:Connect(function(a) print(a) end)",
@@ -562,8 +562,14 @@ fn clone_and_tween_create_results_are_tracked_but_not_renamed() {
     "#;
     let (output, count) = rename(code);
     assert!(count > 0, "{output}");
-    assert!(output.contains("local clone = template:Clone()"), "{output}");
-    assert!(output.contains("local cloneHealth = clone.Health"), "{output}");
+    assert!(
+        output.contains("local clone = template:Clone()"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local cloneHealth = clone.Health"),
+        "{output}"
+    );
 
     let code = r#"
         local TweenService = game:GetService("TweenService")
@@ -573,7 +579,10 @@ fn clone_and_tween_create_results_are_tracked_but_not_renamed() {
     "#;
     let (output, count) = rename(code);
     assert!(count > 0, "{output}");
-    assert!(output.contains("local fadeOut = TweenService:Create"), "{output}");
+    assert!(
+        output.contains("local fadeOut = TweenService:Create"),
+        "{output}"
+    );
     assert!(output.contains("function(playbackState)"), "{output}");
 }
 
@@ -599,28 +608,34 @@ fn plain_group_and_product_results_are_not_tracked_as_instances() {
 fn workspace_terrain_and_model_primary_part_track_their_result_shapes() {
     let code = r#"
         local terrain = workspace.Terrain
-        local a = terrain.Position
+        local a = terrain:GetMass()
         return terrain, a
     "#;
     let (output, count) = rename(code);
     assert!(count > 0, "{output}");
-    assert!(output.contains("local workspaceTerrain = workspace.Terrain"), "{output}");
     assert!(
-        output.contains("local workspaceTerrainPosition = workspaceTerrain.Position"),
+        output.contains("local workspaceTerrain = workspace.Terrain"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local mass = workspaceTerrain:GetMass()"),
         "{output}"
     );
 
     let code = r#"
         local model: Model = nil
         local primary = model.PrimaryPart
-        local a = primary.Position
+        local a = primary:GetMass()
         return model, primary, a
     "#;
     let (output, count) = rename(code);
     assert!(count > 0, "{output}");
-    assert!(output.contains("local modelPrimaryPart = model.PrimaryPart"), "{output}");
     assert!(
-        output.contains("local modelPrimaryPartPosition = modelPrimaryPart.Position"),
+        output.contains("local modelPrimaryPart = model.PrimaryPart"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local mass = modelPrimaryPart:GetMass()"),
         "{output}"
     );
 }

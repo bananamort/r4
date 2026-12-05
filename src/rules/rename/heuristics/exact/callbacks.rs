@@ -478,7 +478,12 @@ pub(crate) fn match_function(
     for field in parents {
         base = Prefix::Field(Box::new(FieldExpression::new(base, field.clone())));
     }
-    let spec = find_spec(context, event.get_name(), function.parameters_count(), Some(&base));
+    let spec = find_spec(
+        context,
+        event.get_name(),
+        function.parameters_count(),
+        Some(&base),
+    );
     spec.map_or_else(Vec::new, |spec| {
         let parameters: Vec<_> = function.iter_parameters().collect();
         build_parameters(context, spec, &parameters)

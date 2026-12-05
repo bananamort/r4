@@ -297,10 +297,12 @@ mod test {
             .luau()
             .parse_analyzed(code)
             .unwrap_or_else(|error| panic!("`{code}` must analyze: {error}"));
-        let value = block.iter_statements().find_map(|statement| match statement {
-            Statement::LocalAssign(assignment) => assignment.iter_values().next().cloned(),
-            _ => None,
-        })?;
+        let value = block
+            .iter_statements()
+            .find_map(|statement| match statement {
+                Statement::LocalAssign(assignment) => assignment.iter_values().next().cloned(),
+                _ => None,
+            })?;
         Tracker::new(&model).infer_expression(&value)
     }
 

@@ -322,11 +322,19 @@ mod test {
         for (method, args, expected) in [
             ("Raycast", "origin, direction, params", "raycastResult"),
             ("GetPartBoundsInBox", "cf, size, params", "partsInBox"),
-            ("GetPartBoundsInRadius", "cf, radius, params", "partsInRadius"),
+            (
+                "GetPartBoundsInRadius",
+                "cf, radius, params",
+                "partsInRadius",
+            ),
             ("GetPartsInPart", "part, params", "partsInPart"),
         ] {
             let code = format!("local world: WorldModel = nil\nlocal a = world:{method}({args})");
-            assert_eq!(suggested_name(&code).as_deref(), Some(expected), "WorldModel:{method}");
+            assert_eq!(
+                suggested_name(&code).as_deref(),
+                Some(expected),
+                "WorldModel:{method}"
+            );
         }
 
         for code in [
