@@ -1585,6 +1585,30 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"setToIDMap\")",
             "local setToIdMap = model:FindFirstChild",
         ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"ownedUGC\")",
+            "local ownedUgc = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fullGodFF\")",
+            "local fullGodFf = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"OGCamCF\")",
+            "local ogCamCf = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"SetNWBool\")",
+            "local setNwBool = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"ShowXRAYMap\")",
+            "local showXrayMap = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"XRAY\")",
+            "local xray = model:FindFirstChild",
+        ),
     ];
 
     for (code, expected) in cases {

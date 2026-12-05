@@ -1040,13 +1040,15 @@ fn token_is_plausible(token: &str) -> bool {
 
 /// Requires every meaningful CamelCase piece to be a known fragment.
 ///
-/// Pieces may be a corpus-common identifier fragment or an English word. Up to
-/// two short prefixes/subwords are allowed when backed by meaningful pieces:
-/// three-token verb phrases such as `onKeyUp`, `getById` and `addToUi`, or
-/// longer forms with at least two valid meaningful words. Acronyms are kept
-/// only when they are short and not rare-letter mashes. The tokens were
-/// produced once by `split_segments`, so this function never re-tokenizes the
-/// segment.
+/// Pieces may be a corpus-common identifier fragment or an English word.
+/// Validated acronyms such as `UI` and `ID` count as meaningful pieces. An
+/// unindexed but plausible ALLCAPS acronym such as `UGC`, `XRAY` or `HLLC` is
+/// tolerated as one short piece when the remaining pieces carry a meaningful
+/// word; it never becomes meaningful by itself. Up to two short
+/// prefixes/subwords are allowed when backed by meaningful pieces: three-token
+/// verb phrases such as `onKeyUp`, `getById` and `addToUi`, or longer forms
+/// with at least two valid meaningful words. The tokens were produced once by
+/// `split_segments`, so this function never re-tokenizes the segment.
 fn camel_pieces_are_plausible(pieces: &[String]) -> bool {
     let alphabetic = pieces
         .iter()
@@ -1054,6 +1056,7 @@ fn camel_pieces_are_plausible(pieces: &[String]) -> bool {
         .count();
     let mut meaningful = 0_usize;
     let mut short = 0_usize;
+    let mut has_unindexed_acronym = false;
     for piece in pieces {
         if is_ascii_digits(piece) {
             continue;
@@ -1063,19 +1066,33 @@ fn camel_pieces_are_plausible(pieces: &[String]) -> bool {
             continue;
         }
         if piece.len() < 3 {
+            if is_unindexed_acronym(piece) {
+                short += 1;
+                has_unindexed_acronym = true;
+                continue;
+            }
             short += 1;
             if piece.len() == 2 && !is_common_short_piece(piece) {
                 return false;
             }
             continue;
         }
-        meaningful += 1;
         let lower = piece.to_ascii_lowercase();
-        if !piece_is_plausible(&lower) {
-            return false;
+        if piece_is_plausible(&lower) {
+            meaningful += 1;
+            continue;
         }
+        if is_unindexed_acronym(piece) {
+            short += 1;
+            has_unindexed_acronym = true;
+            continue;
+        }
+        return false;
     }
     if meaningful == 0 || short > 2 {
+        return false;
+    }
+    if has_unindexed_acronym && short > 1 {
         return false;
     }
     short <= 1 || alphabetic <= 3 || meaningful >= 2
@@ -1103,6 +1120,31 @@ fn is_acronym(piece: &str) -> bool {
     }
     let lower = piece.to_ascii_lowercase();
     is_common_piece(&lower)
+}
+
+/// Returns whether an all-caps piece is a plausible unindexed acronym.
+///
+/// Real identifiers contain niche domain acronyms such as `UGC`, `DBM`, `CNN`,
+/// `HLLC` and `XRAY` that are absent from the corpus piece table. They are
+/// tolerated only as short pieces next to validated words, so they can never
+/// carry a CamelCase name by themselves. Rare-letter and degenerate-shape
+/// checks still reject mashes such as `XQZV`, while two-letter acronyms such as
+/// `EO`, `FF` and `NW` remain available.
+fn is_unindexed_acronym(piece: &str) -> bool {
+    let length = piece.len();
+    if !(2..=4).contains(&length) || !piece.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return false;
+    }
+    if rare_letter_count(piece) > if length == 3 { 2 } else { 1 } {
+        return false;
+    }
+    if length > 2 {
+        let first = piece.as_bytes()[0];
+        if !piece.bytes().any(|byte| byte != first) {
+            return false;
+        }
+    }
+    !is_acronym(piece)
 }
 
 /// Returns whether a lower-case CamelCase piece is a known fragment or word.
@@ -1707,6 +1749,48 @@ mod tests {
         ] {
             assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
         }
+    }
+
+    #[test]
+    fn recovers_unindexed_real_acronyms() {
+        // Real identifiers from the three local corpora. Their niche 2-4
+        // letter ALLCAPS chunks are absent from the corpus piece table but are
+        // anchored by ordinary words.
+        for accepted in [
+            "ownedUGC",
+            "newEOBrun",
+            "fullGodFF",
+            "OGCamCF",
+            "SetNWBool",
+            "DBMHudMap",
+            "HybridCNNLong",
+            "EulerHLLC",
+            "ShowXRAYMap",
+            "ToolkitCI",
+            "XRAY",
+        ] {
+            assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
+        }
+
+        assert!(is_acronym("UI"));
+        assert!(is_acronym("ID"));
+        assert!(!is_acronym("UGC"));
+        assert!(!is_acronym("XRAY"));
+        assert!(is_unindexed_acronym("UGC"));
+        assert!(is_unindexed_acronym("EO"));
+        assert!(is_unindexed_acronym("FF"));
+        assert!(is_unindexed_acronym("XRAY"));
+        assert!(is_unindexed_acronym("HLLC"));
+        assert!(!is_unindexed_acronym("UI"));
+        assert!(!is_unindexed_acronym("ID"));
+        assert!(!is_unindexed_acronym("AAA"));
+        assert!(!is_unindexed_acronym("XQZ"));
+        assert!(!is_unindexed_acronym("XQZV"));
+        assert!(camel_pieces_are_plausible(&tokenize("ownedUGC")));
+        assert!(camel_pieces_are_plausible(&tokenize("ShowXRAYMap")));
+        assert!(!camel_pieces_are_plausible(&tokenize("RealXQZV")));
+        assert!(!camel_pieces_are_plausible(&tokenize("DataXQZVBar")));
+        assert!(!camel_pieces_are_plausible(&tokenize("aBDataC")));
     }
 
     #[test]
