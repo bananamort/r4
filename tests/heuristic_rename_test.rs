@@ -1489,6 +1489,66 @@ fn quality_gate_keeps_real_names_across_dialects() {
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"fromhex\")",
             "local fromhex = model:FindFirstChild",
         ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"xoffset\")",
+            "local xoffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"offsetx\")",
+            "local offsetx = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"foffset\")",
+            "local foffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"hitboxes\")",
+            "local hitboxes = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"weekdays\")",
+            "local weekdays = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"HITBOXES\")",
+            "local hitboxes = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"XOFFSET\")",
+            "local xoffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"cmdArgs\")",
+            "local cmdArgs = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxFuel\")",
+            "local maxFuel = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxSizePixelX\")",
+            "local maxSizePixelX = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"smImgOffset\")",
+            "local smImgOffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"fpOffset\")",
+            "local fpOffset = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"PartGizmo\")",
+            "local partGizmo = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"JukeBox\")",
+            "local jukeBox = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"TextBoxFake\")",
+            "local textBoxFake = model:FindFirstChild",
+        ),
     ];
 
     for (code, expected) in cases {
