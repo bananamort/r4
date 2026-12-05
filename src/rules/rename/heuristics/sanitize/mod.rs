@@ -998,10 +998,21 @@ mod tests {
                 );
 
                 let candidate = make_random(&mut state, consonant_alphabet, length, length);
-                assert!(
-                    inspect(&candidate).is_none(),
-                    "consonant candidate `{candidate}` must fail closed"
-                );
+                if let Some(name) = inspect(&candidate) {
+                    assert_eq!(
+                        name.tokens.len(),
+                        1,
+                        "consonant candidate `{candidate}` leaked a split {:?}",
+                        name.tokens
+                    );
+                    assert!(
+                        lexicon::is_word(&candidate)
+                            || lexicon::is_acronym(&candidate)
+                            || lexicon::is_connector(&candidate),
+                        "consonant candidate `{candidate}` must fail closed unless it is a \
+                         curated vocabulary entry"
+                    );
+                }
 
                 if length >= 6 {
                     let candidate = make_random(&mut state, barcode_alphabet, length, length);
