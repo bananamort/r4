@@ -65,10 +65,19 @@ fn dotted_module_stem(specifier: &str) -> Option<String> {
     if parts.iter().any(|part| part.is_empty()) {
         return None;
     }
-    while matches!(parts.last().copied(), Some("lua" | "luau")) {
+    while parts
+        .last()
+        .is_some_and(|part| matches_ignore_ascii_case(part, &["lua", "luau"]))
+    {
         parts.pop();
     }
     valid_stem(parts.last().copied()?)
+}
+
+fn matches_ignore_ascii_case(value: &str, candidates: &[&str]) -> bool {
+    candidates
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(value))
 }
 
 /// Resolves a slashed, relative or instance path, stepping to the parent only
@@ -86,7 +95,7 @@ fn local_stem(path: &[String]) -> Option<String> {
         }
         while parts
             .last()
-            .is_some_and(|part| LEAF_SUFFIXES.contains(part))
+            .is_some_and(|part| matches_ignore_ascii_case(part, LEAF_SUFFIXES))
         {
             parts.pop();
         }
@@ -153,6 +162,13 @@ mod test {
             (&[".", "player.server.luau"][..], "player"),
             (&[".", "hud.client.luau"][..], "hud"),
             (&[".", "utils", "init.luau"][..], "utils"),
+            (&[".", "Utils", "Init.luau"][..], "Utils"),
+            (&[".", "Utils", "Init.Lua"][..], "Utils"),
+            (&[".", "Hud", "Index.LUAU"][..], "Hud"),
+            (&[".", "foo.Luau"][..], "foo"),
+            (&[".", "foo.LUA"][..], "foo"),
+            (&[".", "player.Server.Luau"][..], "player"),
+            (&[".", "hud.Client.LUA"][..], "hud"),
             (&[".", "foo.bar"][..], "foo_bar"),
             (&[".", "foo.v2"][..], "foo_v2"),
             (&[".", "foo.bar.luau"][..], "foo_bar"),
@@ -160,6 +176,7 @@ mod test {
             (&[".", "foo.lua"][..], "foo"),
             (&[".", "utils", "init"][..], "utils"),
             (&["telescope.builtin"][..], "builtin"),
+            (&["telescope.Builtin.LUAU"][..], "Builtin"),
             (&["cjson.safe"][..], "safe"),
             (&["socket.http"][..], "http"),
             (&[".", "utils", "math_helpers"][..], "math_helpers"),

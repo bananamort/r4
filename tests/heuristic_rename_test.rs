@@ -1033,6 +1033,58 @@ fn dotted_require_names_respect_module_style() {
 }
 
 #[test]
+fn require_suffix_stripping_is_case_insensitive() {
+    let options = HeuristicOptions {
+        module_style: NamingStyle::CamelCase,
+        ..HeuristicOptions::default()
+    };
+    for (path, expected) in [
+        ("./Utils/Init.luau", "utils"),
+        ("./Utils/Init.Lua", "utils"),
+        ("./Hud/Client.LUAU", "hud"),
+        ("./Player.Server.Luau", "player"),
+        ("./Utils/INDEX.luau", "utils"),
+    ] {
+        let code = format!("local a = require(\"{path}\")");
+        let (output, count) = rename_with_options(&code, &options);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {expected} = require")),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    let (output, count) = rename("local a = require(\"./Utils/Init.luau\")");
+    assert!(count > 0, "the preserved stem must still rename:\n{output}");
+    assert!(
+        output.contains("local Utils = require"),
+        "preserve keeps the audited directory spelling:\n{output}"
+    );
+}
+
+#[test]
+fn preserve_keeps_underscored_exact_property_spelling() {
+    let options = HeuristicOptions {
+        naming_style: NamingStyle::Preserve,
+        ..HeuristicOptions::default()
+    };
+    let code = "local lighting: Lighting = nil\nlocal a = lighting.ColorShift_Bottom";
+    let (output, count) = rename_with_options(code, &options);
+    assert_eq!(count, 1);
+    assert!(
+        output.contains("local lighting_ColorShift_Bottom = lighting.ColorShift_Bottom"),
+        "exact underscored properties must stay unsplit under preserve:\n{output}"
+    );
+
+    let (output, count) = rename(code);
+    assert_eq!(count, 1);
+    assert!(
+        output.contains("local lightingColorShiftBottom = lighting.ColorShift_Bottom"),
+        "the conventional compound style still normalizes the property:\n{output}"
+    );
+}
+
+#[test]
 fn custom_rules_take_precedence_and_still_format_safely() {
     let options = HeuristicOptions {
         custom_rules: vec![
@@ -2054,6 +2106,58 @@ fn sanitizer_keeps_real_names_across_dialects() {
         (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"ToolkitCI\")",
             "local toolkitCi = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Neck\")",
+            "local neck = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Right Shoulder\")",
+            "local rightShoulder = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Left Hip\")",
+            "local leftHip = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Terrain\")",
+            "local terrain = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Shirt\")",
+            "local shirt = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Configuration\")",
+            "local configuration = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Grip\")",
+            "local grip = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"leaderstats\")",
+            "local leaderstats = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Thumbnail\")",
+            "local thumbnail = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Framework\")",
+            "local framework = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Library\")",
+            "local library = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"rightshoulder\")",
+            "local rightShoulder = model:FindFirstChild",
+        ),
+        (
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"workspaceterrain\")",
+            "local workspaceTerrain = model:FindFirstChild",
         ),
     ];
 
