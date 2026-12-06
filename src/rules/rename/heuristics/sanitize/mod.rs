@@ -538,6 +538,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn calibrated_words_do_not_unlock_unrelated_spans() {
+        for rejected in [
+            "neckqq",
+            "shoulderqq",
+            "hipqq",
+            "terrainqq",
+            "shirtqq",
+            "configurationqq",
+            "gripqq",
+            "leaderstatsqq",
+            "thumbnailqq",
+            "frameworkqq",
+            "libraryqq",
+            "leftshirt",
+            "righthipqq",
+        ] {
+            assert!(inspect(rejected).is_none(), "`{rejected}` must fail closed");
+        }
+    }
+
+    #[test]
     fn tokenizes_case_and_separators() {
         assert_eq!(
             tokenize("UIListLayout"),
@@ -637,6 +658,21 @@ mod tests {
             "Part2Mesh",
             "V2Engine",
             "FindPartsInRegion3WithWhiteList",
+            "Neck",
+            "Right Shoulder",
+            "Left Hip",
+            "Terrain",
+            "Shirt",
+            "Configuration",
+            "Grip",
+            "leaderstats",
+            "Thumbnail",
+            "Framework",
+            "Library",
+            "rightshoulder",
+            "leftshoulder",
+            "toolgrip",
+            "workspaceterrain",
             "[Inventory]",
             "_PlayOnTouchedSound",
             "1 - Equalizer",
@@ -644,6 +680,43 @@ mod tests {
             "[Private Building Areas]",
         ] {
             assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
+        }
+    }
+
+    #[test]
+    fn calibrated_corpus_words_are_clean_vocabulary_tokens() {
+        for word in [
+            "neck",
+            "shoulder",
+            "hip",
+            "terrain",
+            "shirt",
+            "configuration",
+            "grip",
+            "leaderstats",
+            "thumbnail",
+            "framework",
+            "library",
+        ] {
+            let name = inspect(word).unwrap_or_else(|| panic!("`{word}` must sanitize"));
+            assert_eq!(name.tokens, vec![word.to_owned()], "`{word}`");
+            assert!(lexicon::is_word(word), "`{word}` must be a curated word");
+        }
+        for (input, tokens) in [
+            ("Neck", vec!["Neck"]),
+            ("Right Shoulder", vec!["Right", "Shoulder"]),
+            ("Left Hip", vec!["Left", "Hip"]),
+            ("Terrain", vec!["Terrain"]),
+            ("Shirt", vec!["Shirt"]),
+            ("Configuration", vec!["Configuration"]),
+            ("Grip", vec!["Grip"]),
+            ("leaderstats", vec!["leaderstats"]),
+            ("Thumbnail", vec!["Thumbnail"]),
+            ("Framework", vec!["Framework"]),
+            ("Library", vec!["Library"]),
+        ] {
+            let name = inspect(input).unwrap_or_else(|| panic!("`{input}` must sanitize"));
+            assert_eq!(name.tokens, tokens, "`{input}`");
         }
     }
 

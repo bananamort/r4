@@ -179,12 +179,13 @@ pub(crate) fn format_property_compound(
     } else {
         sanitize::inspect(property)?
     };
-    format_compound_parts(receiver_parts, property_parts, style)
+    format_compound_parts(receiver_parts, property_parts, property_exact, style)
 }
 
 fn format_compound_parts(
     receiver: SanitizedName,
     property: SanitizedName,
+    property_exact: bool,
     style: NamingStyle,
 ) -> Option<String> {
     let overlap = boundary_overlap(&receiver.tokens, &property.tokens);
@@ -204,7 +205,15 @@ fn format_compound_parts(
         boundary_tokens.concat()
     };
     let separator = if separated { "_" } else { "" };
-    let original = format!("{receiver_stem}{separator}{boundary_suffix}");
+    let token_original = format!("{receiver_stem}{separator}{boundary_suffix}");
+    let original = if style == NamingStyle::Preserve && property_exact {
+        preserved_property_suffix(&property, overlap)
+            .map(|suffix| format!("{receiver_stem}{separator}{suffix}"))
+            .filter(|original| is_valid_identifier(original))
+            .unwrap_or(token_original)
+    } else {
+        token_original
+    };
     let mut tokens = receiver.tokens;
     tokens.extend(property.tokens.into_iter().skip(overlap));
     let candidate = SanitizedName {
@@ -213,6 +222,28 @@ fn format_compound_parts(
         separated,
     };
     format_candidate(&candidate, style)
+}
+
+/// Returns the exact property spelling after the tokens already supplied by the
+/// receiver, so an underscored API property keeps its audited punctuation under
+/// [`NamingStyle::Preserve`] instead of being split at the underscore.
+fn preserved_property_suffix(property: &SanitizedName, overlap: usize) -> Option<String> {
+    if overlap == 0 {
+        return Some(property.original.clone());
+    }
+    let mut offset = 0_usize;
+    for (index, token) in property.tokens.iter().enumerate() {
+        let position = property.original.get(offset..)?.find(token.as_str())? + offset;
+        offset = position + token.len();
+        if index + 1 == overlap {
+            let suffix = property
+                .original
+                .get(offset..)?
+                .trim_start_matches([' ', '_', '-']);
+            return (!suffix.is_empty()).then(|| suffix.to_owned());
+        }
+    }
+    None
 }
 
 fn boundary_overlap(receiver: &[String], property: &[String]) -> usize {
@@ -345,6 +376,62 @@ mod test {
                 "`{keyword}` cannot name a binding"
             );
         }
+    }
+
+    #[test]
+    fn exact_underscored_properties_keep_their_audited_spelling() {
+        assert_eq!(
+            format_property_compound(
+                "lighting",
+                false,
+                "ColorShift_Bottom",
+                true,
+                NamingStyle::Preserve
+            )
+            .as_deref(),
+            Some("lighting_ColorShift_Bottom")
+        );
+        assert_eq!(
+            format_property_compound(
+                "Lighting",
+                true,
+                "ColorShift_Top",
+                true,
+                NamingStyle::Preserve
+            )
+            .as_deref(),
+            Some("Lighting_ColorShift_Top")
+        );
+        assert_eq!(
+            format_property_compound(
+                "ColorShift",
+                false,
+                "ColorShift_Bottom",
+                true,
+                NamingStyle::Preserve
+            )
+            .as_deref(),
+            Some("ColorShift_Bottom"),
+            "the overlapping exact prefix must not be duplicated"
+        );
+        assert_eq!(
+            format_property_compound(
+                "lighting",
+                false,
+                "ColorShift_Bottom",
+                true,
+                NamingStyle::CamelCase
+            )
+            .as_deref(),
+            Some("lightingColorShiftBottom"),
+            "non-preserve styles still normalize the audited spelling"
+        );
+        assert_eq!(
+            format_property_compound("lighting", false, "my_player", false, NamingStyle::Preserve)
+                .as_deref(),
+            Some("lighting_my_player"),
+            "open underscored properties keep the existing formatting"
+        );
     }
 
     #[test]

@@ -300,6 +300,36 @@ mod tests {
     }
 
     #[test]
+    fn calibrated_corpus_words_have_bigram_evidence() {
+        for word in [
+            "neck",
+            "shoulder",
+            "hip",
+            "terrain",
+            "shirt",
+            "configuration",
+            "grip",
+            "leaderstats",
+            "thumbnail",
+            "framework",
+            "library",
+        ] {
+            let index = u16::try_from(
+                VOCABULARY
+                    .binary_search(&word)
+                    .unwrap_or_else(|_| panic!("`{word}` must be in VOCABULARY")),
+            )
+            .expect("the vocabulary index must fit in u16");
+            assert!(
+                STRONG_BIGRAMS
+                    .iter()
+                    .any(|&(left, right, score)| score > -20 && (left == index || right == index)),
+                "`{word}` must have scored bigram evidence"
+            );
+        }
+    }
+
+    #[test]
     fn clean_words_inflections_and_purged_stdlib_slang_are_distinguished() {
         for word in [
             "health",
@@ -321,6 +351,17 @@ mod tests {
             "building",
             "touched",
             "purchased",
+            "neck",
+            "shoulder",
+            "hip",
+            "terrain",
+            "shirt",
+            "configuration",
+            "grip",
+            "leaderstats",
+            "thumbnail",
+            "framework",
+            "library",
         ] {
             assert!(is_word(word), "`{word}` must be a curated word");
         }
@@ -469,6 +510,12 @@ mod tests {
             ("bunchofwords", vec!["bunch", "of", "words"]),
             ("slowdown", vec!["slow", "down"]),
             ("leftknee", vec!["left", "knee"]),
+            ("rightshoulder", vec!["right", "shoulder"]),
+            ("leftshoulder", vec!["left", "shoulder"]),
+            ("righthip", vec!["right", "hip"]),
+            ("lefthip", vec!["left", "hip"]),
+            ("toolgrip", vec!["tool", "grip"]),
+            ("workspaceterrain", vec!["workspace", "terrain"]),
             ("utfbyte", vec!["utf", "byte"]),
             (
                 "maxhealthplayertypemap",
