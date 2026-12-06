@@ -451,6 +451,202 @@ fn game_workspace_aliases_apply_through_variables() {
 }
 
 #[test]
+fn single_symbol_receiver_exemption_requires_the_finalized_exact_name() {
+    let (block, model) = analyze(
+        "local a = workspace:FindFirstChildOfClass(\"BillboardGui\")\nlocal b = a.Adornee\nreturn a, b",
+    );
+    let b = local_symbol(&model, "b");
+    assert_eq!(
+        suggest_symbol_name(&block, &model, b).expect("single-symbol suggestion"),
+        None,
+        "an unrenamed non-exact receiver must not be exempted"
+    );
+
+    let (block, model) = analyze(
+        "local IXPService = game:GetService(\"IXPService\")\nlocal c = IXPService.Adornee\nreturn IXPService, c",
+    );
+    let c = local_symbol(&model, "c");
+    assert_eq!(
+        suggest_symbol_name(&block, &model, c).expect("single-symbol suggestion"),
+        Some("ixpServiceAdornee".to_owned())
+    );
+
+    let (block, model) = analyze(
+        "local source = workspace:FindFirstChild(\"Boss\")\nlocal d = source.Health\nreturn source, d",
+    );
+    let d = local_symbol(&model, "d");
+    assert_eq!(
+        suggest_symbol_name(&block, &model, d).expect("single-symbol suggestion"),
+        Some("sourceHealth".to_owned())
+    );
+}
+
+#[test]
+fn callbacks_handle_function_statements_keyframes_and_methods() {
+    for (code, expected) in [
+        (
+            "local remote: RemoteFunction = nil\nfunction remote.OnServerInvoke(a, item) return a, item end",
+            "function remote.OnServerInvoke(player, item)",
+        ),
+        (
+            "local MarketplaceService = game:GetService(\"MarketplaceService\")\nfunction MarketplaceService.ProcessReceipt(a) return a end",
+            "function MarketplaceService.ProcessReceipt(receiptInfo)",
+        ),
+        (
+            "local track: AnimationTrack = nil\ntrack.KeyframeReached:Connect(function(a) print(a) end)",
+            "function(keyframeName)",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    for (code, kept) in [
+        (
+            "local remote: RemoteFunction = nil\nfunction remote:OnServerInvoke(a) return a end",
+            "function remote:OnServerInvoke(a)",
+        ),
+        (
+            "local marker: KeyframeMarker = nil\nmarker.KeyframeReached:Connect(function(a) print(a) end)",
+            "function(a)",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+        assert!(output.contains(kept), "{output}");
+    }
+}
+
+#[test]
+fn subclasses_and_world_roots_use_the_expanded_getters() {
+    for (code, expected) in [
+        (
+            "local seat: Seat = nil\nlocal a = seat:GetMass()",
+            "local mass = seat:GetMass()",
+        ),
+        (
+            "local terrain: Terrain = nil\nlocal a = terrain:GetTouchingParts()",
+            "local touchingParts = terrain:GetTouchingParts()",
+        ),
+        (
+            "local world: WorldModel = nil\nlocal a = world:Raycast(origin, direction, params)",
+            "local raycastResult = world:Raycast",
+        ),
+        (
+            "local world: WorldModel = nil\nlocal a = world:GetPartBoundsInBox(cf, size, params)",
+            "local partsInBox = world:GetPartBoundsInBox",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    for code in [
+        "local character: Character = nil\nlocal a = character:GetExtentsSize()",
+        "local part: Part = nil\nlocal a = part:Raycast(origin, direction, params)",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+    }
+}
+
+#[test]
+fn clone_and_tween_create_results_are_tracked_but_not_renamed() {
+    let code = r#"
+        local template: Humanoid = nil
+        local clone = template:Clone()
+        local a = clone.Health
+        return template, clone, a
+    "#;
+    let (output, count) = rename(code);
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local clone = template:Clone()"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local cloneHealth = clone.Health"),
+        "{output}"
+    );
+
+    let code = r#"
+        local TweenService = game:GetService("TweenService")
+        local fadeOut = TweenService:Create(ui, info, goal)
+        fadeOut.Completed:Connect(function(a) print(a) end)
+        return fadeOut
+    "#;
+    let (output, count) = rename(code);
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local fadeOut = TweenService:Create"),
+        "{output}"
+    );
+    assert!(output.contains("function(playbackState)"), "{output}");
+}
+
+#[test]
+fn plain_group_and_product_results_are_not_tracked_as_instances() {
+    for (code, kept) in [
+        (
+            "local GroupService = game:GetService(\"GroupService\")\nlocal groupInfo = GroupService:GetGroupInfoAsync(group)\nlocal a = groupInfo.DisplayName\nreturn GroupService, groupInfo, a",
+            "local a = groupInfo.DisplayName",
+        ),
+        (
+            "local MarketplaceService = game:GetService(\"MarketplaceService\")\nlocal productInfo = MarketplaceService:GetProductInfo(id)\nlocal a = productInfo.DisplayName\nreturn MarketplaceService, productInfo, a",
+            "local a = productInfo.DisplayName",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+        assert!(output.contains(kept), "{output}");
+    }
+}
+
+#[test]
+fn workspace_terrain_and_model_primary_part_track_their_result_shapes() {
+    let code = r#"
+        local terrain = workspace.Terrain
+        local a = terrain:GetMass()
+        return terrain, a
+    "#;
+    let (output, count) = rename(code);
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local workspaceTerrain = workspace.Terrain"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local mass = workspaceTerrain:GetMass()"),
+        "{output}"
+    );
+
+    let code = r#"
+        local model: Model = nil
+        local primary = model.PrimaryPart
+        local a = primary:GetMass()
+        return model, primary, a
+    "#;
+    let (output, count) = rename(code);
+    assert!(count > 0, "{output}");
+    assert!(
+        output.contains("local modelPrimaryPart = model.PrimaryPart"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local mass = modelPrimaryPart:GetMass()"),
+        "{output}"
+    );
+}
+
+#[test]
 fn left_hand_side_names_are_never_judged() {
     let (output, _) = rename("local DumbAssVariable = game:GetService(\"Players\")");
     assert!(

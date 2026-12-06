@@ -33,8 +33,23 @@ fn class_matches(actual: Option<&str>, expected: &str) -> bool {
         return false;
     };
     actual == expected
-        || (expected == "BasePart" && matches!(actual, "Part" | "MeshPart" | "UnionOperation"))
-        || (expected == "Model" && actual == "Character")
+        || (expected == "BasePart"
+            && matches!(
+                actual,
+                "Seat"
+                    | "VehicleSeat"
+                    | "SpawnLocation"
+                    | "WedgePart"
+                    | "CornerWedgePart"
+                    | "TrussPart"
+                    | "PartOperation"
+                    | "NegateOperation"
+                    | "IntersectOperation"
+                    | "Terrain"
+                    | "Part"
+                    | "MeshPart"
+                    | "UnionOperation"
+            ))
 }
 
 struct PropertySpec {
@@ -165,22 +180,22 @@ const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         method: "GetPartBoundsInBox",
-        receiver: Receiver::Class("Workspace"),
+        receiver: Receiver::Classes(&["Workspace", "WorldModel"]),
         name: "partsInBox",
     },
     MethodSpec {
         method: "GetPartBoundsInRadius",
-        receiver: Receiver::Class("Workspace"),
+        receiver: Receiver::Classes(&["Workspace", "WorldModel"]),
         name: "partsInRadius",
     },
     MethodSpec {
         method: "GetPartsInPart",
-        receiver: Receiver::Class("Workspace"),
+        receiver: Receiver::Classes(&["Workspace", "WorldModel"]),
         name: "partsInPart",
     },
     MethodSpec {
         method: "Raycast",
-        receiver: Receiver::Class("Workspace"),
+        receiver: Receiver::Classes(&["Workspace", "WorldModel"]),
         name: "raycastResult",
     },
     MethodSpec {
@@ -259,4 +274,74 @@ fn match_character_added_wait(
         CandidateOrigin::Exact,
         NameKind::Default,
     ))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::rules::test_support::analyze_luau_with_tokens;
+
+    fn suggested_name(code: &str) -> Option<String> {
+        let (block, model) = analyze_luau_with_tokens(code);
+        crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .expect("the getter test program must analyze")
+            .into_iter()
+            .find(|suggestion| suggestion.current_name == "a")
+            .map(|suggestion| suggestion.suggested_name)
+    }
+
+    #[test]
+    fn expanded_basepart_classes_use_part_getters() {
+        for class in [
+            "Seat",
+            "VehicleSeat",
+            "SpawnLocation",
+            "WedgePart",
+            "CornerWedgePart",
+            "TrussPart",
+            "PartOperation",
+            "NegateOperation",
+            "IntersectOperation",
+            "Terrain",
+            "Part",
+            "MeshPart",
+            "UnionOperation",
+        ] {
+            let code = format!("local obj: {class} = nil\nlocal a = obj:GetMass()");
+            assert_eq!(
+                suggested_name(&code).as_deref(),
+                Some("mass"),
+                "`{class}` must be a BasePart"
+            );
+        }
+        assert!(!class_matches(Some("Character"), "Model"));
+    }
+
+    #[test]
+    fn workspace_and_world_model_share_physics_getters() {
+        for (method, args, expected) in [
+            ("Raycast", "origin, direction, params", "raycastResult"),
+            ("GetPartBoundsInBox", "cf, size, params", "partsInBox"),
+            (
+                "GetPartBoundsInRadius",
+                "cf, radius, params",
+                "partsInRadius",
+            ),
+            ("GetPartsInPart", "part, params", "partsInPart"),
+        ] {
+            let code = format!("local world: WorldModel = nil\nlocal a = world:{method}({args})");
+            assert_eq!(
+                suggested_name(&code).as_deref(),
+                Some(expected),
+                "WorldModel:{method}"
+            );
+        }
+
+        for code in [
+            "local part: Part = nil\nlocal a = part:Raycast(origin, direction, params)",
+            "local character: Character = nil\nlocal a = character:GetExtentsSize()",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
 }
