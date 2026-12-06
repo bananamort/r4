@@ -559,6 +559,39 @@ mod tests {
     }
 
     #[test]
+    fn calibrated_words_keep_fuzz_lengths_single_token_or_closed() {
+        for word in [
+            "neck",
+            "shoulder",
+            "hip",
+            "terrain",
+            "shirt",
+            "configuration",
+            "grip",
+            "leaderstats",
+            "thumbnail",
+            "framework",
+            "library",
+        ] {
+            for length in 3_usize..=16 {
+                let mut candidate = word.to_owned();
+                candidate.extend(std::iter::repeat_n(
+                    'q',
+                    length.saturating_sub(candidate.len()),
+                ));
+                candidate.truncate(length);
+                if let Some(name) = inspect(&candidate) {
+                    assert!(
+                        name.tokens.len() <= 1,
+                        "`{candidate}` leaked a multi-token split: {:?}",
+                        name.tokens
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tokenizes_case_and_separators() {
         assert_eq!(
             tokenize("UIListLayout"),
