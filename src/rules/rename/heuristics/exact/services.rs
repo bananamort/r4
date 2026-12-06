@@ -5,10 +5,12 @@
 //! Service catalog.
 
 use crate::nodes::{Expression, Identifier};
+use crate::parser::Dialect;
 
 use super::super::support::{method_call_parts, single_string_argument, unwrap_expression};
 use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
-use super::catalog::{is_roblox_service, ROBLOX_SERVICES};
+use super::catalog::is_roblox_service;
+use super::immutable_global_root;
 
 const ROBLOX_ROOTS: &[&str] = &["game", "script", "workspace"];
 
@@ -16,35 +18,21 @@ fn match_bare_identifier(
     context: &MatchContext<'_, '_>,
     identifier: &Identifier,
 ) -> Option<CandidateMatch> {
-    for root in ROBLOX_ROOTS {
-        if context
-            .model
-            .identifier_resolves_to_global(identifier, root)
-            && context.model.global_binding_is_stable(root)
-        {
-            return Some(plain(
-                (*root).to_owned(),
-                CandidateOrigin::Exact,
-                NameKind::Default,
-            ));
-        }
+    if context.model.dialect() != Dialect::Luau {
+        return None;
     }
-
-    for service in ROBLOX_SERVICES {
-        if context
-            .model
-            .identifier_resolves_to_global(identifier, service)
-            && context.model.global_binding_is_stable(service)
-        {
-            return Some(plain(
-                (*service).to_owned(),
-                CandidateOrigin::Exact,
-                NameKind::Service,
-            ));
-        }
+    let name = immutable_global_root(context.model, identifier)?;
+    let kind = if ROBLOX_ROOTS.contains(&name) {
+        NameKind::Default
+    } else if is_roblox_service(name) {
+        NameKind::Service
+    } else {
+        return None;
+    };
+    if !context.model.global_binding_is_stable(name) {
+        return None;
     }
-
-    None
+    Some(plain(name.to_owned(), CandidateOrigin::Exact, kind))
 }
 
 pub(crate) fn match_expression(
@@ -94,11 +82,24 @@ pub(crate) fn match_expression(
 mod test {
     use super::*;
     use crate::rules::test_support::analyze_luau_with_tokens;
+    use crate::Parser;
 
     fn suggested_name(code: &str) -> Option<String> {
         let (block, model) = analyze_luau_with_tokens(code);
         crate::rules::rename::heuristics::suggest_names(&block, &model)
             .expect("the service test program must analyze")
+            .into_iter()
+            .find(|suggestion| suggestion.current_name == "a")
+            .map(|suggestion| suggestion.suggested_name)
+    }
+
+    fn suggested_name_in(code: &str, dialect: Dialect) -> Option<String> {
+        let (block, model) = Parser::default()
+            .dialect(dialect)
+            .parse_analyzed(code)
+            .unwrap_or_else(|error| panic!("`{code}` must analyze as {dialect:?}: {error}"));
+        crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .unwrap_or_else(|error| panic!("`{code}` must suggest as {dialect:?}: {error}"))
             .into_iter()
             .find(|suggestion| suggestion.current_name == "a")
             .map(|suggestion| suggestion.suggested_name)
@@ -205,6 +206,52 @@ mod test {
             "Players = {}\nlocal a = Players",
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
+
+    #[test]
+    fn bare_roots_and_services_are_luau_only() {
+        for dialect in [
+            Dialect::Lua51,
+            Dialect::Lua52,
+            Dialect::Lua53,
+            Dialect::Lua54,
+            Dialect::LuaJit,
+            Dialect::Default,
+        ] {
+            for code in [
+                "local a = game",
+                "local a = workspace",
+                "local a = script",
+                "local a = Workspace",
+                "local a = Players",
+                "local a = ReplicatedStorage",
+                "local g = game\nlocal a = g",
+            ] {
+                assert_eq!(
+                    suggested_name_in(code, dialect),
+                    None,
+                    "`{code}` must stay an ambient global as {dialect:?}"
+                );
+            }
+            assert_eq!(
+                suggested_name_in("local a = game:GetService(\"Players\")", dialect).as_deref(),
+                Some("Players"),
+                "explicit service access must still resolve as {dialect:?}"
+            );
+        }
+
+        for (code, expected) in [
+            ("local a = game", "game"),
+            ("local a = workspace", "workspace"),
+            ("local a = Players", "Players"),
+            ("local a = ReplicatedStorage", "ReplicatedStorage"),
+        ] {
+            assert_eq!(
+                suggested_name_in(code, Dialect::Luau).as_deref(),
+                Some(expected),
+                "`{code}` must remain exact in Luau"
+            );
         }
     }
 

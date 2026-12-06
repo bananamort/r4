@@ -5,6 +5,7 @@ use crate::nodes::{Expression, FunctionCall, Prefix};
 use super::super::support::{method_call_parts, unwrap_expression};
 use super::super::tracker::KnownInstance;
 use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::class_matches;
 
 #[derive(Clone, Copy)]
 enum Receiver {
@@ -26,30 +27,6 @@ impl Receiver {
                 .any(|class| class_matches(instance.class(), class)),
         }
     }
-}
-
-fn class_matches(actual: Option<&str>, expected: &str) -> bool {
-    let Some(actual) = actual else {
-        return false;
-    };
-    actual == expected
-        || (expected == "BasePart"
-            && matches!(
-                actual,
-                "Seat"
-                    | "VehicleSeat"
-                    | "SpawnLocation"
-                    | "WedgePart"
-                    | "CornerWedgePart"
-                    | "TrussPart"
-                    | "PartOperation"
-                    | "NegateOperation"
-                    | "IntersectOperation"
-                    | "Terrain"
-                    | "Part"
-                    | "MeshPart"
-                    | "UnionOperation"
-            ))
 }
 
 struct PropertySpec {
@@ -306,6 +283,8 @@ mod test {
             "Part",
             "MeshPart",
             "UnionOperation",
+            "TriangleMeshPart",
+            "FormFactorPart",
         ] {
             let code = format!("local obj: {class} = nil\nlocal a = obj:GetMass()");
             assert_eq!(
@@ -314,6 +293,8 @@ mod test {
                 "`{class}` must be a BasePart"
             );
         }
+        assert!(class_matches(Some("TriangleMeshPart"), "BasePart"));
+        assert!(class_matches(Some("FormFactorPart"), "BasePart"));
         assert!(!class_matches(Some("Character"), "Model"));
     }
 
