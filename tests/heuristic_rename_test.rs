@@ -378,6 +378,40 @@ fn bare_global_aliases_reject_unknown_constructors_and_keywords() {
 }
 
 #[test]
+fn bare_services_are_luau_only() {
+    for dialect in [
+        Dialect::Lua51,
+        Dialect::Lua52,
+        Dialect::Lua53,
+        Dialect::Lua54,
+        Dialect::LuaJit,
+        Dialect::Default,
+    ] {
+        for code in [
+            "local a = game",
+            "local a = workspace",
+            "local a = script",
+            "local a = Players",
+            "local a = ReplicatedStorage",
+        ] {
+            let (block, model) = Parser::default()
+                .dialect(dialect)
+                .parse_analyzed(code)
+                .unwrap_or_else(|error| {
+                    panic!("failed to analyze `{code}` as {dialect:?}: {error}")
+                });
+            let suggestions = suggest_names(&block, &model).unwrap_or_else(|error| {
+                panic!("failed to suggest `{code}` as {dialect:?}: {error}")
+            });
+            assert!(
+                suggestions.is_empty(),
+                "`{code}` must stay ambient as {dialect:?}: {suggestions:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn bare_global_aliases_fail_closed_when_unstable() {
     for code in [
         "local pcall = {}\nlocal a = pcall",
@@ -514,6 +548,18 @@ fn callbacks_handle_function_statements_keyframes_and_methods() {
             "local marker: KeyframeMarker = nil\nmarker.KeyframeReached:Connect(function(a) print(a) end)",
             "function(a)",
         ),
+        (
+            "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded = function(a) print(a) end",
+            "function(a)",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nfunction Players.PlayerAdded(a) print(a) end",
+            "function Players.PlayerAdded(a)",
+        ),
+        (
+            "local remote: RemoteFunction = nil\nremote.OnServerInvoke:Connect(function(a) print(a) end)",
+            "function(a)",
+        ),
     ] {
         let (output, count) = rename(code);
         assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
@@ -531,6 +577,14 @@ fn subclasses_and_world_roots_use_the_expanded_getters() {
         (
             "local terrain: Terrain = nil\nlocal a = terrain:GetTouchingParts()",
             "local touchingParts = terrain:GetTouchingParts()",
+        ),
+        (
+            "local mesh: TriangleMeshPart = nil\nlocal a = mesh:GetMass()",
+            "local mass = mesh:GetMass()",
+        ),
+        (
+            "local form: FormFactorPart = nil\nlocal a = form:GetConnectedParts()",
+            "local connectedParts = form:GetConnectedParts()",
         ),
         (
             "local world: WorldModel = nil\nlocal a = world:Raycast(origin, direction, params)",

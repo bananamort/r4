@@ -6,6 +6,7 @@ use crate::rules::rename::globals::DEFAULT;
 
 use super::super::support::{direct_identifier, unwrap_expression};
 use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::immutable_global_root;
 
 const STDLIB_TABLES: &[&str] = &[
     "math",
@@ -570,17 +571,13 @@ fn bare_global_in(name: &str, dialect: Dialect) -> bool {
     table_in(name, dialect) || lua_global_in(name, dialect) || luau_global_in(name, dialect)
 }
 
-fn bare_candidate(
+fn match_identifier(
     context: &MatchContext<'_, '_>,
     identifier: &Identifier,
-    name: &str,
 ) -> Option<CandidateMatch> {
-    if BINDING_KEYWORDS.contains(&name) || !bare_global_in(name, context.model.dialect()) {
-        return None;
-    }
-    if !context
-        .model
-        .identifier_resolves_to_global(identifier, name)
+    let name = immutable_global_root(context.model, identifier)?;
+    if BINDING_KEYWORDS.contains(&name)
+        || !bare_global_in(name, context.model.dialect())
         || !context.model.global_binding_is_stable(name)
     {
         return None;
@@ -590,34 +587,6 @@ fn bare_candidate(
         CandidateOrigin::Exact,
         NameKind::Default,
     ))
-}
-
-fn match_identifier(
-    context: &MatchContext<'_, '_>,
-    identifier: &Identifier,
-) -> Option<CandidateMatch> {
-    STDLIB_TABLES
-        .iter()
-        .copied()
-        .find_map(|name| bare_candidate(context, identifier, name))
-        .or_else(|| {
-            DEFAULT
-                .iter()
-                .copied()
-                .find_map(|name| bare_candidate(context, identifier, name))
-        })
-        .or_else(|| {
-            ["rawlen", "warn"]
-                .iter()
-                .copied()
-                .find_map(|name| bare_candidate(context, identifier, name))
-        })
-        .or_else(|| {
-            LUAU_GLOBALS
-                .iter()
-                .copied()
-                .find_map(|name| bare_candidate(context, identifier, name))
-        })
 }
 
 fn member_kind(table: &str, member: &str, dialect: Dialect) -> Option<MemberKind> {
@@ -654,12 +623,8 @@ pub(crate) fn match_expression(
     match unwrap_expression(expression) {
         Expression::Field(field) => {
             let identifier = direct_identifier(field.get_prefix())?;
-            let table = STDLIB_TABLES.iter().copied().find(|table| {
-                context
-                    .model
-                    .identifier_resolves_to_global(identifier, table)
-            })?;
-            if !context.model.global_table_is_stable(table) {
+            let table = immutable_global_root(context.model, identifier)?;
+            if !STDLIB_TABLES.contains(&table) || !context.model.global_table_is_stable(table) {
                 return None;
             }
             let member = field.get_field().get_name().as_str();

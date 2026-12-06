@@ -8,6 +8,7 @@ use crate::nodes::{
 use super::super::support::{method_call_parts, unwrap_expression};
 use super::super::tracker::KnownInstance;
 use super::super::MatchContext;
+use super::class_matches;
 
 #[derive(Clone, Copy)]
 enum Arity {
@@ -47,32 +48,15 @@ impl ReceiverRule {
     }
 }
 
-fn class_matches(actual: Option<&str>, expected: &str) -> bool {
-    let Some(actual) = actual else {
-        return false;
-    };
-    actual == expected
-        || (expected == "BasePart"
-            && matches!(
-                actual,
-                "Seat"
-                    | "VehicleSeat"
-                    | "SpawnLocation"
-                    | "WedgePart"
-                    | "CornerWedgePart"
-                    | "TrussPart"
-                    | "PartOperation"
-                    | "NegateOperation"
-                    | "IntersectOperation"
-                    | "Terrain"
-                    | "Part"
-                    | "MeshPart"
-                    | "UnionOperation"
-            ))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EventKind {
+    Signal,
+    Callback,
 }
 
 struct EventSpec {
     event: &'static str,
+    kind: EventKind,
     arity: Arity,
     receiver: ReceiverRule,
     names: &'static [&'static str],
@@ -80,312 +64,364 @@ struct EventSpec {
 
 const EVENTS: &[EventSpec] = &[
     EventSpec {
+        kind: EventKind::Signal,
         event: "PlayerAdded",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("Players"),
         names: &["player"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "PlayerRemoving",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("Players"),
         names: &["player"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "CharacterAdded",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Player"),
         names: &["character"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "CharacterRemoving",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Player"),
         names: &["character"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "CharacterAppearanceLoaded",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Player"),
         names: &["character"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Heartbeat",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("RunService"),
         names: &["deltaTime"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "RenderStepped",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("RunService"),
         names: &["deltaTime"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "PreSimulation",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("RunService"),
         names: &["deltaTime"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "PostSimulation",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("RunService"),
         names: &["deltaTime"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "PreRender",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("RunService"),
         names: &["deltaTime"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Stepped",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("RunService"),
         names: &["time"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Stepped",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("RunService"),
         names: &["time", "deltaTime"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "InputBegan",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "InputBegan",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input", "gameProcessed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "InputEnded",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "InputEnded",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input", "gameProcessed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "InputChanged",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "InputChanged",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input", "gameProcessed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "TouchEnded",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input", "gameProcessed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "TouchStarted",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input", "gameProcessed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "TouchMoved",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input", "gameProcessed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "TouchTap",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["input", "gameProcessed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "LastInputTypeChanged",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &["lastInputType"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Touched",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::AnyInstance,
         names: &["hit"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "TouchEnded",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::AnyInstance,
         names: &["hit"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "HealthChanged",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Humanoid"),
         names: &["health"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "StateChanged",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Class("Humanoid"),
         names: &["oldState", "newState"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Running",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Humanoid"),
         names: &["speed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Seated",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Class("Humanoid"),
         names: &["active", "seatPart"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "MoveToFinished",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Humanoid"),
         names: &["reached"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Equipped",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Tool"),
         names: &["mouse"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "FocusLost",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("TextBox"),
         names: &["enterPressed"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "FocusLost",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Class("TextBox"),
         names: &["enterPressed", "inputObject"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Chatted",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Player"),
         names: &["message"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Chatted",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Class("Player"),
         names: &["message", "recipient"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Triggered",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Class("TextChatCommand"),
         names: &["textSource", "message"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Triggered",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("ProximityPrompt"),
         names: &["player"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "MessageReceived",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("TextChatService"),
         names: &["textChatMessage"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "SendingMessage",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("TextChatService"),
         names: &["textChatMessage"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "AncestryChanged",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::AnyInstance,
         names: &["child"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "AncestryChanged",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::AnyInstance,
         names: &["child", "parent"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "AttributeChanged",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::AnyInstance,
         names: &["attribute"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "MessageOut",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("LogService"),
         names: &["message", "messageType"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "KeyframeReached",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("AnimationTrack"),
         names: &["keyframeName"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "Completed",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("Tween"),
         names: &["playbackState"],
     },
     EventSpec {
+        kind: EventKind::Callback,
         event: "ProcessReceipt",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Service("MarketplaceService"),
         names: &["receiptInfo"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "PromptGamePassPurchaseFinished",
         arity: Arity::Exact(3),
         receiver: ReceiverRule::Service("MarketplaceService"),
         names: &["player", "gamePassId", "wasPurchased"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "PromptPurchaseFinished",
         arity: Arity::Exact(3),
         receiver: ReceiverRule::Service("MarketplaceService"),
         names: &["player", "assetId", "wasPurchased"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "OnServerEvent",
         arity: Arity::AtLeast(1),
         receiver: ReceiverRule::AnyInstance,
         names: &["player"],
     },
     EventSpec {
+        kind: EventKind::Callback,
         event: "OnServerInvoke",
         arity: Arity::AtLeast(1),
         receiver: ReceiverRule::AnyInstance,
         names: &["player"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "MouseClick",
         arity: Arity::Exact(1),
         receiver: ReceiverRule::Class("ClickDetector"),
         names: &["player"],
     },
     EventSpec {
+        kind: EventKind::Signal,
         event: "BindAction",
         arity: Arity::Exact(3),
         receiver: ReceiverRule::Service("ContextActionService"),
@@ -417,6 +453,7 @@ pub(crate) fn match_call(
         };
         let spec = find_spec(
             context,
+            EventKind::Signal,
             receiver.event.get_name(),
             function.parameters_count(),
             receiver.base,
@@ -429,6 +466,7 @@ pub(crate) fn match_call(
         };
         let spec = find_spec(
             context,
+            EventKind::Signal,
             "BindAction",
             function.parameters_count(),
             Some(prefix),
@@ -452,6 +490,7 @@ pub(crate) fn match_assign(
         };
         let spec = find_spec(
             context,
+            EventKind::Callback,
             field.get_field().get_name(),
             function.parameters_count(),
             Some(field.get_prefix()),
@@ -480,6 +519,7 @@ pub(crate) fn match_function(
     }
     let spec = find_spec(
         context,
+        EventKind::Callback,
         event.get_name(),
         function.parameters_count(),
         Some(&base),
@@ -511,12 +551,16 @@ fn receiver_of_prefix(prefix: &Prefix) -> Option<CallbackReceiver<'_>> {
 
 fn find_spec(
     context: &MatchContext<'_, '_>,
+    kind: EventKind,
     event: &str,
     arity: usize,
     base: Option<&Prefix>,
 ) -> Option<&'static EventSpec> {
     EVENTS.iter().find(|spec| {
-        spec.event == event && spec.arity.matches(arity) && spec.receiver.matches(context, base)
+        spec.kind == kind
+            && spec.event == event
+            && spec.arity.matches(arity)
+            && spec.receiver.matches(context, base)
     })
 }
 
@@ -623,12 +667,43 @@ mod test {
             "Part",
             "MeshPart",
             "UnionOperation",
+            "TriangleMeshPart",
+            "FormFactorPart",
         ] {
             assert!(class_matches(Some(class), "BasePart"), "`{class}`");
         }
         assert!(!class_matches(Some("Character"), "Model"));
         assert!(!class_matches(Some("Model"), "Player"));
         assert!(!class_matches(None, "Player"));
+    }
+
+    #[test]
+    fn assignable_callbacks_and_signals_do_not_cross_match() {
+        for (code, expected) in [
+            (
+                "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(a) print(a) end)",
+                Some("player"),
+            ),
+            (
+                "local remote: RemoteFunction = nil\nremote.OnServerInvoke = function(a) return a end",
+                Some("player"),
+            ),
+            (
+                "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.ProcessReceipt = function(a) return a end",
+                Some("receiptInfo"),
+            ),
+        ] {
+            assert_eq!(suggested_name(code).as_deref(), expected, "`{code}`");
+        }
+
+        for code in [
+            "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded = function(a) print(a) end",
+            "local Players = game:GetService(\"Players\")\nfunction Players.PlayerAdded(a) print(a) end",
+            "local remote: RemoteFunction = nil\nremote.OnServerInvoke:Connect(function(a) print(a) end)",
+            "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.ProcessReceipt:Connect(function(a) print(a) end)",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
     }
 
     #[test]

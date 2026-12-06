@@ -2706,6 +2706,112 @@ fn bare_global_suggestions_follow_dialect_bounds() {
 }
 
 #[test]
+fn bare_services_follow_luau_bounds() {
+    for (dialect, code) in [
+        (Dialect::Lua51, "local a = game"),
+        (Dialect::Lua52, "local a = workspace"),
+        (Dialect::Lua53, "local a = script"),
+        (Dialect::Lua54, "local a = Players"),
+        (Dialect::LuaJit, "local a = ReplicatedStorage"),
+        (Dialect::Default, "local a = game"),
+    ] {
+        let block = Parser::default()
+            .dialect(dialect)
+            .parse(code)
+            .unwrap_or_else(|error| panic!("`{code}` must parse as {dialect:?}: {error}"));
+        let model = analyze_with_dialect(&block, dialect);
+        let suggestions = suggest_names(&block, &model)
+            .unwrap_or_else(|error| panic!("`{code}` must suggest as {dialect:?}: {error}"));
+        assert!(
+            suggestions.is_empty(),
+            "`{code}` must stay ambient as {dialect:?}: {suggestions:?}"
+        );
+    }
+
+    for (code, expected) in [
+        ("local a = game", "game"),
+        ("local a = workspace", "workspace"),
+        ("local a = Players", "Players"),
+        ("local a = ReplicatedStorage", "ReplicatedStorage"),
+    ] {
+        let block = Parser::default()
+            .luau()
+            .parse(code)
+            .unwrap_or_else(|error| panic!("`{code}` must parse as Luau: {error}"));
+        let model = analyze_with_dialect(&block, Dialect::Luau);
+        let suggestions = suggest_names(&block, &model)
+            .unwrap_or_else(|error| panic!("`{code}` must suggest as Luau: {error}"));
+        let actual = suggestions
+            .iter()
+            .find(|suggestion| suggestion.current_name == "a")
+            .map(|suggestion| suggestion.suggested_name.as_str());
+        assert_eq!(actual, Some(expected), "`{code}` as Luau");
+    }
+}
+
+#[test]
+fn exact_parent_classes_and_callback_kinds_are_consistent() {
+    for class in ["TriangleMeshPart", "FormFactorPart"] {
+        let program = format!("local part: {class} = nil\nlocal a = part:GetMass()");
+        let mut block = Parser::default()
+            .luau()
+            .parse(&program)
+            .unwrap_or_else(|error| panic!("`{program}` must parse as Luau: {error}"));
+        let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
+        assert_eq!(count, 1, "`{program}` must rename one symbol");
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(&block);
+        let output = generator.into_string();
+        assert!(
+            output.contains("local mass = part:GetMass()"),
+            "`{class}` must use the BasePart getter:\n{output}"
+        );
+    }
+
+    for (program, expected) in [
+        (
+            "local remote: RemoteFunction = nil\nremote.OnServerInvoke = function(a, item) return a, item end",
+            "function(player, item)",
+        ),
+        (
+            "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.ProcessReceipt = function(a) return a end",
+            "function(receiptInfo)",
+        ),
+    ] {
+        let mut block = Parser::default()
+            .luau()
+            .parse(program)
+            .unwrap_or_else(|error| panic!("`{program}` must parse as Luau: {error}"));
+        let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
+        assert_eq!(count, 1, "`{program}` must rename one callback parameter");
+        let mut generator = ReadableLuaGenerator::default();
+        generator.write_block(&block);
+        let output = generator.into_string();
+        assert!(
+            output.contains(expected),
+            "`{program}` must rename the callback parameter:\n{output}"
+        );
+    }
+
+    for program in [
+        "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded = function(a) print(a) end",
+        "local Players = game:GetService(\"Players\")\nfunction Players.PlayerAdded(a) print(a) end",
+        "local remote: RemoteFunction = nil\nremote.OnServerInvoke:Connect(function(a) print(a) end)",
+        "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.ProcessReceipt:Connect(function(a) print(a) end)",
+    ] {
+        let mut block = Parser::default()
+            .luau()
+            .parse(program)
+            .unwrap_or_else(|error| panic!("`{program}` must parse as Luau: {error}"));
+        let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
+        assert_eq!(
+            count, 0,
+            "`{program}` must not cross-match signals and callbacks"
+        );
+    }
+}
+
+#[test]
 fn bare_global_alias_chains_rename_through_variables() {
     let program = "local source = pcall\nlocal copy = source\nreturn copy";
     let mut block = Parser::default()
