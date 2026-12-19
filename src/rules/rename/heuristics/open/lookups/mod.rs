@@ -78,4 +78,25 @@ mod test {
         assert_eq!(suggestions.get("c").map(String::as_str), Some("playerGui"));
         assert_eq!(suggestions.get("d").map(String::as_str), Some("playerGui"));
     }
+
+    #[test]
+    fn chained_ancestor_default_class_and_reserved_lookups_fail_closed() {
+        for code in [
+            "local a = script:FindFirstAncestor(\"Root\")",
+            "local a = script.Parent:WaitForChild(\"Right Leg\"):WaitForChild(\"Health\")",
+            "local a = (script:WaitForChild(\"Menu\")):WaitForChild(\"Title\")",
+            "local a = script:FindFirstChildOfClass(\"Humanoid\"):WaitForChild(\"Animator\")",
+            "local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\nlocal a = ReplicatedStorage:WaitForChild(\"Game\")",
+            "local a = game:WaitForChild(\"Workspace\")",
+            "local a = script:WaitForChild(\"Name\")",
+            "local a = script:WaitForChild(\"TextButton\")",
+            "local a = script:WaitForChild(\"Frame\")",
+            "local a = script:WaitForChild(\"Load\")",
+            "local a = script:GetAttribute(\"Parent\")",
+            "local a = script:GetAttribute(\"Frame\")",
+            "local player: Player = nil\nlocal a = player:WaitForChild(\"Frame\")",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
 }

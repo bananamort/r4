@@ -24,8 +24,9 @@ use crate::rules::rename::variables::validate_identifiers;
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
 use super::exact::catalog::{is_roblox_api_event, is_roblox_api_method, is_roblox_api_property};
-use super::exact::stdlib::is_stdlib_table_name;
+use super::exact::stdlib::is_reserved_global_name;
 use super::names;
+use super::open::is_rejected_open_name;
 use super::support::{
     constant_string, direct_identifier, member_access, method_call_parts, prefix_member_access,
     unwrap_expression, variable_member_access,
@@ -33,8 +34,36 @@ use super::support::{
 use super::{compound_style, HeuristicError, HeuristicOptions, GENERIC_ENTITY_QUALIFIERS};
 
 const GENERIC_EXPORT_NAMES: &[&str] = &[
-    "data", "default", "func", "index", "init", "input", "item", "key", "main", "next", "output",
-    "parent", "result", "self", "target", "type", "value",
+    "callback",
+    "class",
+    "classname",
+    "data",
+    "default",
+    "func",
+    "handler",
+    "index",
+    "init",
+    "input",
+    "interface",
+    "item",
+    "key",
+    "load",
+    "main",
+    "module",
+    "name",
+    "next",
+    "output",
+    "parent",
+    "private",
+    "public",
+    "result",
+    "self",
+    "service",
+    "story",
+    "system",
+    "target",
+    "type",
+    "value",
 ];
 
 /// Budget parameters for [`extract_symbol_context`].
@@ -104,7 +133,9 @@ pub(crate) struct UsageIndex {
     declaration_seen: HashSet<SymbolId>,
     declarations: HashMap<SymbolId, String>,
     declaration_refs: HashMap<SymbolId, Vec<SymbolId>>,
+    top_level_functions: HashSet<SymbolId>,
     module_exports: HashMap<SymbolId, Vec<String>>,
+    heuristic_exports: HashMap<SymbolId, Vec<String>>,
     method_calls: HashMap<SymbolId, Vec<String>>,
     property_reads: HashMap<SymbolId, Vec<String>>,
     forward_usages: HashMap<SymbolId, Vec<String>>,
@@ -118,6 +149,7 @@ impl UsageIndex {
         let mut builder = IndexBuilder {
             model,
             returned_module,
+            depth: 0,
             index: &mut index,
         };
         builder.walk_block(block);
@@ -134,15 +166,18 @@ impl UsageIndex {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Returns a clean name inferred from unambiguous module-return exports
-    /// (`return { Runner = v0 }` or `M.Runner = v0; return M`).
+    /// Returns a clean name inferred from unambiguous top-level function
+    /// module exports (`return { HandleClick = fn }` or `M.HandleClick = fn; return M`).
     pub(crate) fn inferred_export_name(
         &self,
         symbol: SymbolId,
         model: &SemanticModel,
         options: &HeuristicOptions,
     ) -> Option<String> {
-        let fields = self.module_exports.get(&symbol)?;
+        if !self.top_level_functions.contains(&symbol) {
+            return None;
+        }
+        let fields = self.heuristic_exports.get(&symbol)?;
         if fields.is_empty() {
             return None;
         }
@@ -164,7 +199,10 @@ impl UsageIndex {
                 return None;
             }
             let formatted = names::format_text(field, style)?;
-            if formatted == ENVIRONMENT_NAME || is_stdlib_table_name(&formatted, model.dialect()) {
+            if formatted == ENVIRONMENT_NAME
+                || is_reserved_global_name(&formatted, model.dialect())
+                || is_rejected_open_name(&formatted)
+            {
                 return None;
             }
             match &agreed {
@@ -293,6 +331,13 @@ impl UsageIndex {
         }
     }
 
+    fn record_heuristic_export(&mut self, symbol: SymbolId, field: String) {
+        let entry = self.heuristic_exports.entry(symbol).or_default();
+        if !entry.contains(&field) {
+            entry.push(field);
+        }
+    }
+
     fn record_method_call(&mut self, symbol: SymbolId, method: String) {
         let entry = self.method_calls.entry(symbol).or_default();
         if !entry.contains(&method) {
@@ -335,6 +380,7 @@ impl UsageIndex {
     }
 
     fn collect_table_exports(&mut self, table: &TableExpression, model: &SemanticModel) {
+        let pure = is_pure_export_table(table);
         for entry in table.iter_entries() {
             let (field, value) = match entry {
                 TableEntry::Field(field_entry) => (
@@ -356,10 +402,37 @@ impl UsageIndex {
                 continue;
             };
             if is_renamable_symbol(model, symbol) {
+                if pure {
+                    self.record_heuristic_export(symbol, field.clone());
+                }
                 self.record_export(symbol, field);
             }
         }
     }
+}
+
+fn is_pure_export_table(table: &TableExpression) -> bool {
+    let mut non_empty = false;
+    for entry in table.iter_entries() {
+        non_empty = true;
+        let value = match entry {
+            TableEntry::Field(field_entry) => field_entry.get_value(),
+            TableEntry::Index(index_entry) => {
+                if constant_string(index_entry.get_key()).is_none() {
+                    return false;
+                }
+                index_entry.get_value()
+            }
+            TableEntry::Value(_) => return false,
+        };
+        if !matches!(
+            unwrap_expression(value),
+            Expression::Identifier(_) | Expression::Function(_)
+        ) {
+            return false;
+        }
+    }
+    non_empty
 }
 
 pub(crate) fn is_renamable_symbol(model: &SemanticModel, symbol: SymbolId) -> bool {
@@ -391,6 +464,7 @@ fn returned_module_symbol(block: &Block, model: &SemanticModel) -> Option<Symbol
 struct IndexBuilder<'a> {
     model: &'a SemanticModel,
     returned_module: Option<SymbolId>,
+    depth: usize,
     index: &'a mut UsageIndex,
 }
 
@@ -404,6 +478,12 @@ impl IndexBuilder<'_> {
         }
     }
 
+    fn walk_nested_block(&mut self, block: &Block) {
+        self.depth += 1;
+        self.walk_block(block);
+        self.depth -= 1;
+    }
+
     fn visit_statement(&mut self, statement: &Statement) {
         match statement {
             Statement::LocalAssign(assign) => {
@@ -415,11 +495,11 @@ impl IndexBuilder<'_> {
             }
             Statement::LocalFunction(function) => {
                 self.record_local_function(function);
-                self.walk_block(function.get_block());
+                self.walk_nested_block(function.get_block());
             }
             Statement::Function(function) => {
                 self.record_function_statement(function);
-                self.walk_block(function.get_block());
+                self.walk_nested_block(function.get_block());
             }
             Statement::Assign(assign) => {
                 self.record_module_assign_exports(assign);
@@ -466,7 +546,7 @@ impl IndexBuilder<'_> {
                 self.scan_signals_in_call(call);
                 self.walk_nested_functions_in_call(call);
             }
-            Statement::Do(do_stmt) => self.walk_block(do_stmt.get_block()),
+            Statement::Do(do_stmt) => self.walk_nested_block(do_stmt.get_block()),
             Statement::If(if_stmt) => {
                 for branch in if_stmt.iter_branches() {
                     let cond = format!("if {} then", render_expression(branch.get_condition()));
@@ -477,10 +557,10 @@ impl IndexBuilder<'_> {
                     }
                     self.scan_signals_in_expression(branch.get_condition());
                     self.walk_nested_functions_in_expression(branch.get_condition());
-                    self.walk_block(branch.get_block());
+                    self.walk_nested_block(branch.get_block());
                 }
                 if let Some(else_block) = if_stmt.get_else_block() {
-                    self.walk_block(else_block);
+                    self.walk_nested_block(else_block);
                 }
             }
             Statement::While(while_stmt) => {
@@ -492,10 +572,10 @@ impl IndexBuilder<'_> {
                 }
                 self.scan_signals_in_expression(while_stmt.get_condition());
                 self.walk_nested_functions_in_expression(while_stmt.get_condition());
-                self.walk_block(while_stmt.get_block());
+                self.walk_nested_block(while_stmt.get_block());
             }
             Statement::Repeat(repeat_stmt) => {
-                self.walk_block(repeat_stmt.get_block());
+                self.walk_nested_block(repeat_stmt.get_block());
                 let cond = format!("until {}", render_expression(repeat_stmt.get_condition()));
                 let mut refs = Vec::new();
                 collect_expression_refs(repeat_stmt.get_condition(), self.model, &mut refs);
@@ -507,11 +587,11 @@ impl IndexBuilder<'_> {
             }
             Statement::NumericFor(for_stmt) => {
                 self.record_numeric_for(for_stmt);
-                self.walk_block(for_stmt.get_block());
+                self.walk_nested_block(for_stmt.get_block());
             }
             Statement::GenericFor(for_stmt) => {
                 self.record_generic_for(for_stmt);
-                self.walk_block(for_stmt.get_block());
+                self.walk_nested_block(for_stmt.get_block());
             }
             Statement::Label(_)
             | Statement::Goto(_)
@@ -553,6 +633,12 @@ impl IndexBuilder<'_> {
             declared.insert(symbol);
             let mut refs = Vec::new();
             let decl = if let Some(value) = values.get(position) {
+                if self.depth == 0
+                    && is_renamable_symbol(self.model, symbol)
+                    && matches!(unwrap_expression(value), Expression::Function(_))
+                {
+                    self.index.top_level_functions.insert(symbol);
+                }
                 collect_expression_refs(value, self.model, &mut refs);
                 if position + 1 == values.len()
                     && values.len() < assign.variables_len()
@@ -599,6 +685,9 @@ impl IndexBuilder<'_> {
             function.get_identifier().get_name()
         );
         if let Some(symbol) = self.model.resolve_identifier(function.get_identifier()) {
+            if self.depth == 0 && is_renamable_symbol(self.model, symbol) {
+                self.index.top_level_functions.insert(symbol);
+            }
             self.index
                 .record_declaration(self.model, symbol, header.clone(), Vec::new());
         }
@@ -710,6 +799,9 @@ impl IndexBuilder<'_> {
     }
 
     fn record_module_assign_exports(&mut self, assign: &AssignStatement) {
+        if self.depth != 0 {
+            return;
+        }
         let Some(module_symbol) = self.returned_module else {
             return;
         };
@@ -730,6 +822,8 @@ impl IndexBuilder<'_> {
                 continue;
             };
             if is_renamable_symbol(self.model, rhs_symbol) {
+                self.index
+                    .record_heuristic_export(rhs_symbol, field.clone());
                 self.index.record_export(rhs_symbol, field);
             }
         }
@@ -885,7 +979,7 @@ impl IndexBuilder<'_> {
         header_prefix: Option<&str>,
     ) {
         self.record_function_expression(function, context_refs, header_prefix);
-        self.walk_block(function.get_block());
+        self.walk_nested_block(function.get_block());
     }
 
     fn record_function_expression(
@@ -1298,7 +1392,7 @@ mod test {
             M.Runner = v0
             M["SettingsStore"] = v1
             M.Helper = helper
-            M.Callback = cb
+            M.OnSubmit = cb
             M.Handlers = handlers
             return M
         "#;
@@ -1307,16 +1401,12 @@ mod test {
         let options = HeuristicOptions::default();
 
         assert_eq!(
-            index
-                .inferred_export_name(named(&model, "v0"), &model, &options)
-                .as_deref(),
-            Some("runner")
+            index.inferred_export_name(named(&model, "v0"), &model, &options),
+            None
         );
         assert_eq!(
-            index
-                .inferred_export_name(named(&model, "v1"), &model, &options)
-                .as_deref(),
-            Some("settingsStore")
+            index.inferred_export_name(named(&model, "v1"), &model, &options),
+            None
         );
         assert_eq!(
             index
@@ -1324,6 +1414,18 @@ mod test {
                 .as_deref(),
             Some("helper")
         );
+        assert_eq!(
+            index
+                .inferred_export_name(named(&model, "cb"), &model, &options)
+                .as_deref(),
+            Some("onSubmit")
+        );
+        let v0_ctx = index.extract_context(
+            &model,
+            named(&model, "v0"),
+            &SymbolContextOptions::default(),
+        );
+        assert_eq!(v0_ctx.export_fields, vec!["Runner".to_owned()]);
 
         let item = named(&model, "item");
         let item_ctx = index.extract_context(&model, item, &SymbolContextOptions::default());
@@ -1340,12 +1442,24 @@ mod test {
 
     #[test]
     fn conflicting_generic_or_reserved_module_exports_fail_closed() {
+        assert!(GENERIC_EXPORT_NAMES
+            .windows(2)
+            .all(|pair| pair[0] < pair[1]));
+
         let code = r#"
-            local a = {}
-            local b = {}
-            local c = {}
-            local d = {}
-            local e = {}
+            local function a() end
+            local function b() end
+            local function c() end
+            local function d() end
+            local function e() end
+            local function f() end
+            local function g() end
+            local function h() end
+            local function i() end
+            local function j() end
+            local function k() end
+            local function l() end
+            local tbl = {}
             return {
                 FirstName = a,
                 SecondName = a,
@@ -1353,16 +1467,44 @@ mod test {
                 _Internal = c,
                 Table = d,
                 ["Default"] = e,
+                Print = f,
+                Error = g,
+                Assert = h,
+                Load = i,
+                System = j,
+                Story = k,
+                CallBack = l,
+                DataType = tbl,
+                Game = a,
             }
         "#;
         let (block, model) = analyze_luau_with_tokens(code);
         let index = UsageIndex::build(&block, &model);
         let options = HeuristicOptions::default();
-        for name in ["a", "b", "c", "d", "e"] {
+        for name in [
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "tbl",
+        ] {
             assert_eq!(
                 index.inferred_export_name(named(&model, name), &model, &options),
                 None,
                 "export for `{name}` must fail closed"
+            );
+        }
+
+        for descriptor in [
+            "local function fn() end\nreturn { System = fn, event = \"Heartbeat\" }",
+            "local function fn() end\nreturn { HandleClick = fn, controls = {} }",
+            "local M = {}\nlocal function fn() end\nif cond then M.HandleClick = fn end\nreturn M",
+            "local M = {}\nfunction init()\n    local function fn() end\n    M.LastSpawned = fn\nend\nreturn M",
+            "local function fn() end\nreturn { [key] = fn, HandleClick = fn }",
+            "local function fn() end\nreturn { fn, HandleClick = fn }",
+        ] {
+            let (block, model) = analyze_luau_with_tokens(descriptor);
+            let index = UsageIndex::build(&block, &model);
+            assert_eq!(
+                index.inferred_export_name(named(&model, "fn"), &model, &options),
+                None,
+                "`{descriptor}` must fail closed"
             );
         }
     }

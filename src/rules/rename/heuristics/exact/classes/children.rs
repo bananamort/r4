@@ -21,15 +21,60 @@ const CHILD_CLASS_METHODS: &[&str] = &["FindFirstChildOfClass", "FindFirstChildW
 const CLASS_BASE_QUALIFIERS: &[&str] = &[
     "char",
     "character",
+    "chat",
+    "lighting",
     "localplayer",
     "model",
     "parent",
     "part",
     "player",
+    "players",
+    "replicatedfirst",
+    "replicatedstorage",
     "root",
     "script",
+    "serverscriptservice",
+    "serverstorage",
+    "soundservice",
+    "startergui",
+    "starterpack",
     "starterplayer",
+    "terrain",
+    "textchatservice",
     "workspace",
+];
+
+pub(super) const REJECTED_CHILD_CLASSES: &[&str] = &[
+    "BasePart",
+    "BillboardGui",
+    "BoolValue",
+    "BrickColorValue",
+    "CFrameValue",
+    "Color3Value",
+    "Configuration",
+    "Folder",
+    "Frame",
+    "ImageButton",
+    "ImageLabel",
+    "Instance",
+    "IntValue",
+    "LocalScript",
+    "MeshPart",
+    "Model",
+    "ModuleScript",
+    "NumberValue",
+    "ObjectValue",
+    "Part",
+    "RayValue",
+    "ScreenGui",
+    "Script",
+    "ScrollingFrame",
+    "StringValue",
+    "SurfaceGui",
+    "TextButton",
+    "TextLabel",
+    "ValueBase",
+    "Vector3Value",
 ];
 
 pub(super) fn match_expression(
@@ -48,7 +93,7 @@ pub(super) fn match_expression(
         return None;
     }
     let class = first_string_argument(call)?;
-    if !is_roblox_class(&class) {
+    if !is_roblox_class(&class) || REJECTED_CHILD_CLASSES.binary_search(&class.as_str()).is_ok() {
         return None;
     }
 
@@ -119,18 +164,30 @@ fn is_stripped_placeholder(name: &str) -> bool {
 }
 
 fn canonical_base_receiver(instance: &KnownInstance) -> Option<&'static str> {
-    if instance.is_class("Workspace") {
-        Some("workspace")
-    } else if instance.is_service("StarterPlayer") {
-        Some("starterPlayer")
-    } else if instance.is_class("Player") {
-        Some("player")
-    } else if matches!(
-        instance.class(),
-        Some("Script" | "LocalScript" | "ModuleScript")
-    ) {
-        Some("script")
-    } else {
-        None
+    if let Some(service) = instance.service() {
+        let name = match service {
+            "Chat" => "chat",
+            "Lighting" => "lighting",
+            "Players" => "players",
+            "ReplicatedFirst" => "replicatedFirst",
+            "ReplicatedStorage" => "replicatedStorage",
+            "ServerScriptService" => "serverScriptService",
+            "ServerStorage" => "serverStorage",
+            "SoundService" => "soundService",
+            "StarterGui" => "starterGui",
+            "StarterPack" => "starterPack",
+            "StarterPlayer" => "starterPlayer",
+            "TextChatService" => "textChatService",
+            "Workspace" => "workspace",
+            _ => return None,
+        };
+        return Some(name);
+    }
+    match instance.class()? {
+        "Workspace" => Some("workspace"),
+        "Player" => Some("player"),
+        "Terrain" => Some("terrain"),
+        "Script" | "LocalScript" | "ModuleScript" => Some("script"),
+        _ => None,
     }
 }

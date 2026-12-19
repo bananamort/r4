@@ -1,11 +1,7 @@
-//! Rule 1: closed Roblox services and engine roots.
-//!
-//! DataModel service lookups (`GetService`/`FindService`, `game.<Service>`,
-//! `game['Run Service']`) and bare Luau engine root aliases live in separate
-//! cohesive sub-modules.
+//! Rule 1: closed Roblox DataModel service lookups (`GetService`/`FindService`,
+//! `game.<Service>`, `game['Run Service']`).
 
 mod lookup;
-mod roots;
 
 use crate::nodes::Expression;
 
@@ -16,7 +12,6 @@ pub(crate) fn match_expression(
     expression: &Expression,
 ) -> Option<CandidateMatch> {
     lookup::match_expression(context, expression)
-        .or_else(|| roots::match_expression(context, expression))
 }
 
 #[cfg(test)]
@@ -102,100 +97,60 @@ mod test {
     }
 
     #[test]
-    fn bare_roots_services_and_game_workspace_are_exact() {
-        for (code, expected) in [
-            ("local a = game", "game"),
-            ("local a = workspace", "workspace"),
-            ("local a = script", "script"),
-            ("local a = Workspace", "Workspace"),
-            ("local a = Players", "Players"),
-            ("local a = ReplicatedStorage", "ReplicatedStorage"),
-            ("local a = game.workspace", "Workspace"),
-            ("local a = game.Workspace", "Workspace"),
-        ] {
-            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
-        }
+    fn bare_roots_and_services_fail_closed_while_tracking_propagates() {
         for code in [
+            "local a = game",
+            "local a = workspace",
+            "local a = script",
+            "local a = Workspace",
+            "local a = Players",
+            "local a = ReplicatedStorage",
+            "local g = game\nlocal a = g",
+            "local w = workspace\nlocal a = w",
+            "local s = script\nlocal a = s",
+            "local p = Players\nlocal a = p",
             "local a = Vector3",
             "local a = FakeService",
             "local a = script.Parent",
             "local a = self",
             "local a = game:GetService(\"FakeService\")",
+            "local a = game.Workspace\na = other\nreturn a",
+            "local a = game.Players\na = other\nreturn a",
+            "local a = game['Run Service']\na = other\nreturn a",
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
-    }
 
-    #[test]
-    fn bare_roots_follow_immutable_alias_chains() {
         for (code, expected) in [
-            ("local g = game\nlocal a = g", "game"),
-            ("local w = workspace\nlocal a = w", "workspace"),
-            ("local s = script\nlocal a = s", "script"),
-            ("local p = Players\nlocal a = p", "Players"),
+            ("local a = game.workspace", "Workspace"),
+            ("local a = game.Workspace", "Workspace"),
+            ("local g = game\nlocal a = g:GetService(\"Players\")", "Players"),
+            ("local w = workspace\nlocal a = w.CurrentCamera", "camera"),
         ] {
             assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
         }
     }
 
     #[test]
-    fn bare_roots_fail_closed_when_unstable() {
-        for code in [
-            "local game = {}\nlocal a = game",
-            "game = {}\nlocal a = game",
-            "load('return 1')\nlocal a = game",
-            "local workspace = {}\nlocal a = workspace",
-            "workspace = {}\nlocal a = workspace",
-            "local script = {}\nlocal a = script",
-            "local Players = {}\nlocal a = Players",
-            "Players = {}\nlocal a = Players",
-        ] {
-            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
-        }
-    }
-
-    #[test]
-    fn bare_roots_and_services_are_luau_only() {
+    fn explicit_service_lookups_work_across_dialects() {
         for dialect in [
             Dialect::Lua51,
             Dialect::Lua52,
             Dialect::Lua53,
             Dialect::Lua54,
             Dialect::LuaJit,
+            Dialect::Luau,
             Dialect::Default,
         ] {
-            for code in [
-                "local a = game",
-                "local a = workspace",
-                "local a = script",
-                "local a = Workspace",
-                "local a = Players",
-                "local a = ReplicatedStorage",
-                "local g = game\nlocal a = g",
-            ] {
-                assert_eq!(
-                    suggested_name_in(code, dialect),
-                    None,
-                    "`{code}` must stay an ambient global as {dialect:?}"
-                );
-            }
             assert_eq!(
                 suggested_name_in("local a = game:GetService(\"Players\")", dialect).as_deref(),
                 Some("Players"),
                 "explicit service access must still resolve as {dialect:?}"
             );
-        }
-
-        for (code, expected) in [
-            ("local a = game", "game"),
-            ("local a = workspace", "workspace"),
-            ("local a = Players", "Players"),
-            ("local a = ReplicatedStorage", "ReplicatedStorage"),
-        ] {
             assert_eq!(
-                suggested_name_in(code, Dialect::Luau).as_deref(),
-                Some(expected),
-                "`{code}` must remain exact in Luau"
+                suggested_name_in("local a = game", dialect),
+                None,
+                "bare root must fail closed as {dialect:?}"
             );
         }
     }

@@ -5,7 +5,7 @@ use crate::parser::Dialect;
 
 use super::{contains, MemberKind, NamingPolicy};
 
-pub(super) const POLICY: NamingPolicy = NamingPolicy::Bare;
+pub(super) const POLICY: NamingPolicy = NamingPolicy::Prefixed;
 
 pub(super) const PACKAGE_51: &[&str] = &[
     "config", "cpath", "loaded", "loaders", "loadlib", "path", "preload", "seeall",
@@ -140,7 +140,7 @@ pub(super) fn kind(table: &str, member: &str) -> MemberKind {
         ("ffi", "load" | "metatype" | "new") => MemberKind::Constructor,
         ("buffer", "create" | "fromstring") => MemberKind::Constructor,
         ("vector", "create") => MemberKind::Constructor,
-        ("vector", "one" | "zero") => MemberKind::Value,
+        ("vector", "one" | "zero") => MemberKind::Scalar,
         _ => MemberKind::Function,
     }
 }

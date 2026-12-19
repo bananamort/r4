@@ -1,11 +1,11 @@
-//! `debug.*` standard-library family (uniformly bare names like `profilebegin`,
-//! `traceback`).
+//! `debug.*` standard-library family (uniformly prefixed names like
+//! `debugProfilebegin`, `debugGetmetatable`).
 
 use crate::parser::Dialect;
 
 use super::{contains, NamingPolicy};
 
-pub(super) const POLICY: NamingPolicy = NamingPolicy::Bare;
+pub(super) const POLICY: NamingPolicy = NamingPolicy::Prefixed;
 
 pub(super) const LUA_51: &[&str] = &[
     "debug",

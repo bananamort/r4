@@ -54,9 +54,8 @@ pub struct HybridRenameOptions {
     pub context: SymbolContextOptions,
     /// Conflict/reserved-name options passed to [`rename_symbol_with_options`].
     pub rename: RenameOptions,
-    /// When `true`, weak bare-root aliases (`local v0 = script`, `workspace`,
-    /// `game`) with no stronger multi-node clue defer to the resolver instead
-    /// of settling for the bare root name.
+    /// Retained for API compatibility. Bare engine root aliases (`local v0 = script`,
+    /// `workspace`, `game`) always defer to the resolver.
     pub defer_weak_aliases: bool,
 }
 
@@ -149,26 +148,24 @@ where
         };
         let current_name = info.name.clone();
 
-        if let Some((suggested, is_weak)) =
+        if let Some(suggested) =
             suggest_symbol_candidate(block, &model, symbol, &options.heuristics)?
         {
-            if !(options.defer_weak_aliases && is_weak) {
-                if suggested == current_name {
-                    continue;
-                }
-                if rename_symbol_with_options(block, &model, symbol, &suggested, &options.rename)
-                    .is_ok()
-                {
-                    report.heuristic_renames += 1;
-                    report.events.push(RenameEvent {
-                        symbol,
-                        previous_name: current_name,
-                        new_name: suggested,
-                        source: RenameSource::Heuristic,
-                    });
-                    model = analyzer.analyze(block)?;
-                    continue;
-                }
+            if suggested == current_name {
+                continue;
+            }
+            if rename_symbol_with_options(block, &model, symbol, &suggested, &options.rename)
+                .is_ok()
+            {
+                report.heuristic_renames += 1;
+                report.events.push(RenameEvent {
+                    symbol,
+                    previous_name: current_name,
+                    new_name: suggested,
+                    source: RenameSource::Heuristic,
+                });
+                model = analyzer.analyze(block)?;
+                continue;
             }
         }
 
@@ -207,10 +204,9 @@ mod test {
     fn top_down_resolver_unlocks_downstream_heuristics() {
         let code = r#"
             local v0 = script.Parent.Parent
-            local v1 = v0.Configuration
-            local v2 = v0:FindFirstChildWhichIsA("Frame")
-            local v3 = v2:WaitForChild("Title")
-            return v1, v2, v3
+            local v1 = v0:FindFirstChildWhichIsA("Humanoid")
+            local v2 = v0:WaitForChild("Title")
+            return v1, v2
         "#;
         let mut block = Parser::default()
             .luau()
@@ -225,7 +221,7 @@ mod test {
             |ctx| {
                 queries.push(ctx.current_name.clone());
                 if ctx.declaration.contains("script.Parent.Parent") {
-                    Some("notificationGui".to_owned())
+                    Some("bossModel".to_owned())
                 } else {
                     None
                 }
@@ -235,20 +231,15 @@ mod test {
 
         assert_eq!(queries, vec!["v0".to_owned()]);
         assert_eq!(report.resolver_renames, 1);
-        assert_eq!(report.heuristic_renames, 3);
+        assert_eq!(report.heuristic_renames, 2);
         assert!(report.skipped_symbols.is_empty());
 
         let mut generator = ReadableLuaGenerator::default();
         generator.write_block(&block);
         let output = generator.into_string();
-        assert!(output.contains("local notificationGui = script.Parent.Parent"));
-        assert!(
-            output.contains("local notificationGuiConfiguration = notificationGui.Configuration")
-        );
-        assert!(
-            output.contains("local notificationGuiFrame = notificationGui:FindFirstChildWhichIsA")
-        );
-        assert!(output.contains("local title = notificationGuiFrame:WaitForChild"));
+        assert!(output.contains("local bossModel = script.Parent.Parent"));
+        assert!(output.contains("local bossModelHumanoid = bossModel:FindFirstChildWhichIsA"));
+        assert!(output.contains("local title = bossModel:WaitForChild"));
     }
 
     #[test]
@@ -287,7 +278,7 @@ mod test {
             .parse(code)
             .expect("valid Luau test script");
         let options = HybridRenameOptions {
-            defer_weak_aliases: true,
+            defer_weak_aliases: false,
             ..HybridRenameOptions::default()
         };
         let report = rename_top_down_with_resolver(&mut block, Dialect::Luau, &options, |ctx| {
@@ -298,7 +289,7 @@ mod test {
                 _ => None,
             }
         })
-        .expect("hybrid rename with deferred weak alias must succeed");
+        .expect("hybrid rename with root alias must succeed");
 
         assert_eq!(report.resolver_renames, 1);
         assert_eq!(report.events[0].new_name, "respawnScript");

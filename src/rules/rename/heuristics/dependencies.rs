@@ -155,7 +155,7 @@ mod test {
         let result = named(&model, "result");
         let inner = named(&model, "inner");
 
-        assert!(!deps.independent.contains(&script_sym));
+        assert!(deps.independent.contains(&script_sym));
         assert!(deps.independent.contains(&v0));
         assert!(deps.dependent.contains(&DependentBinding {
             symbol: ok,

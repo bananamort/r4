@@ -220,7 +220,7 @@ const EVENTS: &[EventSpec] = &[
         event: "TouchTap",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
-        names: &["input", "gameProcessed"],
+        names: &["touchPositions", "gameProcessed"],
     },
     EventSpec {
         kind: EventKind::Signal,
@@ -617,9 +617,14 @@ mod test {
                 "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService['ProcessReceipt'] = function(a) return a end",
                 Some("receiptInfo"),
             ),
+            (
+                "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchTap:Connect(function(a, b) print(a, b) end)",
+                Some("touchPositions"),
+            ),
         ] {
             assert_eq!(suggested_name(code).as_deref(), expected, "`{code}`");
         }
+        assert_eq!(instance_for_parameter("touchPositions"), None);
 
         for code in [
             "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded = function(a) print(a) end",

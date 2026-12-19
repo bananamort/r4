@@ -1,11 +1,10 @@
 //! Ancestor engine class lookups (`FindFirstAncestorOfClass`,
-//! `FindFirstAncestorWhichIsA`).
+//! `FindFirstAncestorWhichIsA`), narrowed to `Plugin`.
 
 use crate::nodes::Expression;
 
 use super::super::super::support::{first_string_argument, method_call_parts, unwrap_expression};
 use super::super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
-use super::super::catalog::is_roblox_class;
 
 const ANCESTOR_CLASS_METHODS: &[&str] = &["FindFirstAncestorOfClass", "FindFirstAncestorWhichIsA"];
 
@@ -25,5 +24,5 @@ pub(super) fn match_expression(
         return None;
     }
     let class = first_string_argument(call)?;
-    is_roblox_class(&class).then_some(plain(class, CandidateOrigin::Exact, NameKind::Default))
+    (class == "Plugin").then_some(plain(class, CandidateOrigin::Exact, NameKind::Default))
 }

@@ -12,7 +12,6 @@ use super::class_matches;
 
 #[derive(Clone, Copy)]
 pub(super) enum Receiver {
-    AnyInstance,
     Service(&'static str),
     Class(&'static str),
     Classes(&'static [&'static str]),
@@ -21,7 +20,6 @@ pub(super) enum Receiver {
 impl Receiver {
     pub(super) fn matches(self, instance: &KnownInstance) -> bool {
         match self {
-            Self::AnyInstance => instance.is_any_instance(),
             Self::Service(service) => instance.is_service(service),
             Self::Class(class) => class_matches(instance.class(), class),
             Self::Classes(classes) => classes
@@ -86,30 +84,44 @@ mod test {
     }
 
     #[test]
-    fn workspace_and_world_model_share_physics_getters() {
-        for (method, args, expected) in [
-            ("Raycast", "origin, direction, params", "raycastResult"),
-            ("GetPartBoundsInBox", "cf, size, params", "partsInBox"),
-            (
-                "GetPartBoundsInRadius",
-                "cf, radius, params",
-                "partsInRadius",
-            ),
-            ("GetPartsInPart", "part, params", "partsInPart"),
-        ] {
-            let code = format!("local world: WorldModel = nil\nlocal a = world:{method}({args})");
-            assert_eq!(
-                suggested_name(&code).as_deref(),
-                Some(expected),
-                "WorldModel:{method}"
-            );
-        }
-
+    fn spatial_path_raycast_and_datastore_getters_fail_closed() {
         for code in [
+            "local world: WorldModel = nil\nlocal a = world:Raycast(origin, direction, params)",
+            "local a = workspace:Raycast(origin, direction, params)",
+            "local a = workspace:GetPartBoundsInBox(cf, size, params)",
+            "local a = workspace:GetPartBoundsInRadius(cf, radius, params)",
+            "local a = workspace:GetPartsInPart(part, params)",
+            "local part: Part = nil\nlocal a = part:GetTouchingParts()",
+            "local part: Part = nil\nlocal a = part:GetConnectedParts()",
+            "local instance: Instance = nil\nlocal a = instance:GetFullName()",
+            "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"Items\")",
+            "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetOrderedDataStore(\"Score\")",
             "local part: Part = nil\nlocal a = part:Raycast(origin, direction, params)",
             "local character: Character = nil\nlocal a = character:GetExtentsSize()",
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
+
+    #[test]
+    fn promoted_singleton_properties_resolve_without_receiver_bloat() {
+        for (code, expected) in [
+            (
+                "local player: Player = nil\nlocal a = player.PlayerGui",
+                "playerGui",
+            ),
+            (
+                "local player: Player = nil\nlocal a = player.Backpack",
+                "backpack",
+            ),
+            ("local a = workspace.Terrain", "terrain"),
+            ("local a = workspace.Camera", "camera"),
+            (
+                "local character: Model = nil\nlocal a = character.HumanoidRootPart",
+                "humanoidRootPart",
+            ),
+        ] {
+            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
         }
     }
 
@@ -189,62 +201,6 @@ mod test {
             ),
             (
                 "local Players = game:GetService(\"Players\")\nlocal child = {}\nlocal a = Players:GetPlayerFromCharacter(child.Part1.Parent)",
-                None,
-            ),
-            (
-                "local a = workspace:Raycast(origin, dir, params)",
-                Some("raycastResult"),
-            ),
-            (
-                "local a = workspace:Raycast(ray.Origin, ray.Direction, params)",
-                Some("raycastResult"),
-            ),
-            (
-                "local screenRay = {}\nlocal a = workspace:Raycast(screenRay.Origin, dir, params)",
-                Some("screenRayRaycastResult"),
-            ),
-            (
-                "local leftTarget: Part = nil\nlocal a = workspace:Raycast(leftTarget.Position, dir, params)",
-                Some("leftTargetRaycastResult"),
-            ),
-            (
-                "local l = {}\nlocal a = workspace:Raycast(l.Position, dir, params)",
-                None,
-            ),
-            (
-                "local part: Part = nil\nlocal a = workspace:Raycast(part.Position, dir, params)",
-                None,
-            ),
-            (
-                "local a = workspace:Raycast(origin + direction, dir, params)",
-                None,
-            ),
-            (
-                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"Items\")",
-                Some("itemsDataStore"),
-            ),
-            (
-                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"PlayerData\")",
-                Some("playerDataStore"),
-            ),
-            (
-                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"Player\")",
-                Some("playerDataStore"),
-            ),
-            (
-                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetOrderedDataStore(\"Score\")",
-                Some("scoreOrderedDataStore"),
-            ),
-            (
-                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"_package/eryn.io/Cmdr\")",
-                None,
-            ),
-            (
-                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetOrderedDataStore(\"LB\")",
-                None,
-            ),
-            (
-                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(keyName)",
                 None,
             ),
         ] {

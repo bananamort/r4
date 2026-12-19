@@ -37,5 +37,9 @@ pub(super) fn match_expression(
         return None;
     }
     let service = canonical_service_name(&key)?;
-    Some(plain(service, CandidateOrigin::Exact, NameKind::Service))
+    Some(plain(
+        service,
+        CandidateOrigin::Exact,
+        NameKind::ImmutableService,
+    ))
 }

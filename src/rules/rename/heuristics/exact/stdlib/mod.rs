@@ -37,7 +37,6 @@ pub(super) const ALL_DIALECTS: [Dialect; 6] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MemberKind {
     Function,
-    Value,
     Handle,
     Scalar,
     Constructor,
@@ -56,6 +55,13 @@ pub(crate) fn is_stdlib_table_name(name: &str, dialect: Dialect) -> bool {
     } else {
         globals::concrete_table_in(name, dialect)
     }
+}
+
+pub(crate) fn is_reserved_global_name(name: &str, dialect: Dialect) -> bool {
+    is_stdlib_table_name(name, dialect)
+        || globals::lua_global_in(name, dialect)
+        || (dialect == Dialect::Luau
+            && matches!(name, "load" | "wait" | "spawn" | "delay" | "tick"))
 }
 
 pub(super) fn contains(sorted: &[&str], value: &str) -> bool {
@@ -137,7 +143,7 @@ pub(crate) fn match_expression(
     }
     let policy = family_policy(table)?;
     match member_kind(table, &member, context.model.dialect())? {
-        MemberKind::Function | MemberKind::Value | MemberKind::Handle => {
+        MemberKind::Function | MemberKind::Handle => {
             let candidate = match policy {
                 NamingPolicy::Bare => member,
                 NamingPolicy::Prefixed => format!("{table}_{member}"),
@@ -181,8 +187,19 @@ mod test {
             (
                 "local a = debug.profilebegin",
                 Dialect::Luau,
-                Some("profilebegin"),
+                Some("debugProfilebegin"),
             ),
+            (
+                "local a = debug.getmetatable",
+                Dialect::Lua54,
+                Some("debugGetmetatable"),
+            ),
+            (
+                "local a = buffer.tostring",
+                Dialect::Luau,
+                Some("bufferTostring"),
+            ),
+            ("local a = utf8.len", Dialect::Luau, Some("utf8Len")),
             ("local a = os.time", Dialect::Luau, Some("osTime")),
             ("local a = os.date", Dialect::Luau, Some("osDate")),
             ("local a = os.clock", Dialect::Luau, Some("osClock")),
@@ -206,7 +223,8 @@ mod test {
             ),
             ("local a = io.stdout", Dialect::LuaJit, Some("ioStdout")),
             ("local a = task.wait", Dialect::Luau, Some("taskWait")),
-            ("local a = vector.zero", Dialect::Luau, Some("zero")),
+            ("local a = vector.zero", Dialect::Luau, None),
+            ("local a = vector.one", Dialect::Luau, None),
             ("local a = package.loaded", Dialect::Lua54, None),
         ] {
             assert_eq!(
@@ -346,7 +364,11 @@ mod test {
         }
         assert_eq!(
             member_kind("vector", "zero", Dialect::Luau),
-            Some(MemberKind::Value)
+            Some(MemberKind::Scalar)
+        );
+        assert_eq!(
+            member_kind("vector", "one", Dialect::Luau),
+            Some(MemberKind::Scalar)
         );
         assert_eq!(
             member_kind("vector", "create", Dialect::Luau),
@@ -517,7 +539,7 @@ mod test {
             (
                 "debug.getmemorycategory",
                 Dialect::Luau,
-                Some("getmemorycategory"),
+                Some("debugGetmemorycategory"),
             ),
             ("debug.getmemorycategory", Dialect::Lua54, None),
             ("debug.getmemorycategory", Dialect::Default, None),
@@ -569,5 +591,13 @@ mod test {
         assert!(!globals::concrete_table_in("unknown", Dialect::Lua51));
         assert!(!globals::luau_global_in("wait", Dialect::Default));
         assert!(globals::luau_global_in("wait", Dialect::Luau));
+        assert!(is_reserved_global_name("print", Dialect::Luau));
+        assert!(is_reserved_global_name("load", Dialect::Luau));
+        assert!(is_reserved_global_name("wait", Dialect::Luau));
+        assert!(is_reserved_global_name("load", Dialect::Lua54));
+        assert!(!is_reserved_global_name("wait", Dialect::Lua54));
+        assert!(is_reserved_global_name("task", Dialect::Luau));
+        assert!(!is_reserved_global_name("task", Dialect::Lua54));
+        assert!(!is_reserved_global_name("settings", Dialect::Luau));
     }
 }

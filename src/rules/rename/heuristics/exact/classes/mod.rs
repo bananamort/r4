@@ -50,18 +50,22 @@ mod test {
             assert!(!is_roblox_class(class), "`{class}` must not be a class");
         }
 
+        assert!(super::children::REJECTED_CHILD_CLASSES
+            .windows(2)
+            .all(|pair| pair[0] < pair[1]));
+
         for (code, expected) in [
             (
                 "local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"Humanoid\")",
                 "humanoid",
             ),
             (
-                "local part: Part = nil\nlocal a = part:FindFirstAncestorWhichIsA(\"Model\")",
-                "model",
+                "local a = script:FindFirstAncestorOfClass(\"Plugin\")",
+                "plugin",
             ),
             (
-                "local model: Model = nil\nlocal a = model:FindFirstChildWhichIsA(\"BasePart\")",
-                "basePart",
+                "local a = script:FindFirstAncestorWhichIsA(\"Plugin\")",
+                "plugin",
             ),
         ] {
             assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
@@ -69,18 +73,27 @@ mod test {
         for code in [
             "local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"FakeClass\")",
             "local model: Model = nil\nlocal a = model:FindFirstChildWhichIsA(\"humanoid\")",
+            "local part: Part = nil\nlocal a = part:FindFirstAncestorWhichIsA(\"Model\")",
+            "local a = script:FindFirstAncestorOfClass(\"Folder\")",
+            "local a = script:FindFirstAncestorWhichIsA(\"ModuleScript\")",
+            "local a = script:FindFirstAncestorWhichIsA(\"Script\")",
+            "local a = script:FindFirstAncestorOfClass(\"ScreenGui\")",
+            "local model: Model = nil\nlocal a = model:FindFirstChildWhichIsA(\"BasePart\")",
+            "local a = script:FindFirstChildOfClass(\"ModuleScript\")",
+            "local a = script:FindFirstChildWhichIsA(\"Configuration\")",
+            "local a = game.Workspace:FindFirstChildOfClass(\"BillboardGui\")",
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
     }
 
     #[test]
-    fn child_class_lookups_qualify_distinct_receivers_and_fail_closed_when_unresolved() {
+    fn child_class_lookups_qualify_distinct_receivers_and_strip_container_prefixes() {
         let code = r#"
             local mainTarget: Instance = nil
             local otherTarget: Instance = nil
-            local a = mainTarget:FindFirstChildWhichIsA("Frame")
-            local b = otherTarget:FindFirstChildWhichIsA("Frame")
+            local a = mainTarget:FindFirstChildWhichIsA("Humanoid")
+            local b = otherTarget:FindFirstChildWhichIsA("Humanoid")
             return a, b
         "#;
         let (block, model) = analyze_luau_with_tokens(code);
@@ -92,16 +105,16 @@ mod test {
                 .collect();
         assert_eq!(
             suggestions.get("a").map(String::as_str),
-            Some("mainTargetFrame")
+            Some("mainTargetHumanoid")
         );
         assert_eq!(
             suggestions.get("b").map(String::as_str),
-            Some("otherTargetFrame")
+            Some("otherTargetHumanoid")
         );
 
         for (case, expected) in [
             (
-                "local x: Instance = nil\nlocal a = x:FindFirstChildWhichIsA(\"Frame\")",
+                "local x: Instance = nil\nlocal a = x:FindFirstChildWhichIsA(\"Humanoid\")",
                 None,
             ),
             (
@@ -117,20 +130,16 @@ mod test {
                 Some("tool"),
             ),
             (
-                "local a = script:FindFirstChildOfClass(\"ModuleScript\")",
-                Some("moduleScript"),
+                "local Lighting = game:GetService(\"Lighting\")\nlocal a = Lighting:FindFirstChildOfClass(\"Atmosphere\")",
+                Some("atmosphere"),
             ),
             (
-                "local a = game.Workspace:FindFirstChildOfClass(\"BillboardGui\")",
-                Some("billboardGui"),
+                "local Players = game:GetService(\"Players\")\nlocal a = Players:FindFirstChildWhichIsA(\"Player\")",
+                Some("player"),
             ),
             (
-                "local a = game.workspace:FindFirstChildOfClass(\"BillboardGui\")",
-                Some("billboardGui"),
-            ),
-            (
-                "local v0 = workspace\nlocal a = v0:FindFirstChildOfClass(\"BillboardGui\")",
-                Some("billboardGui"),
+                "local TextChatService = game:GetService(\"TextChatService\")\nlocal a = TextChatService:FindFirstChildOfClass(\"ChatInputBarConfiguration\")",
+                Some("chatInputBarConfiguration"),
             ),
             (
                 "local v0 = game:GetService(\"StarterPlayer\")\nlocal a = v0:FindFirstChildOfClass(\"StarterPlayerScripts\")",
@@ -159,6 +168,46 @@ mod test {
             (
                 "local hit: BasePart = nil\nlocal a = hit.Parent:FindFirstChildWhichIsA(\"Humanoid\")",
                 Some("hitHumanoid"),
+            ),
+            (
+                "local a = game:GetService(\"Chat\"):FindFirstChildOfClass(\"Atmosphere\")",
+                Some("atmosphere"),
+            ),
+            (
+                "local a = game:GetService(\"ReplicatedFirst\"):FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = game:GetService(\"ReplicatedStorage\"):FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = game:GetService(\"ServerScriptService\"):FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = game:GetService(\"ServerStorage\"):FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = game:GetService(\"SoundService\"):FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = game:GetService(\"StarterGui\"):FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = game:GetService(\"StarterPack\"):FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = game:GetService(\"Workspace\"):FindFirstChildOfClass(\"Terrain\")",
+                Some("terrain"),
+            ),
+            (
+                "local a = workspace.Terrain:FindFirstChildOfClass(\"Clouds\")",
+                Some("clouds"),
             ),
         ] {
             assert_eq!(suggested_name(case).as_deref(), expected, "`{case}`");
