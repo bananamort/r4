@@ -81,7 +81,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ),
         (
             "local g = game\nlocal a = g:GetService(\"Players\")",
-            "local Players = game:GetService",
+            "local Players = g:GetService",
         ),
         (
             "local a = game:FindService(\"TweenService\")",
@@ -1809,13 +1809,13 @@ fn compound_property_renamers_fail_closed_while_singletons_rename() {
     }
 
     for code in [
-        "local a = workspace:FindFirstChildOfClass(\"BillboardGui\")\nlocal b = a.Adornee\nreturn a, b",
+        "local billboardGui: BillboardGui = nil\nlocal b = billboardGui.Adornee\nreturn b",
         "local HapticService = game:GetService(\"HapticService\")\nlocal b = HapticService.VibrationEnabled\nreturn b",
         "local part: Part = nil\nlocal a = part.CastShadow",
         "local part: BasePart = nil\nlocal a = part.AssemblyLinearVelocity",
         "local humanoid: Humanoid = nil\nlocal a = humanoid.WalkSpeed",
         "local camera: Camera = nil\nlocal a = camera.CFrame",
-        "local ixp = game:GetService(\"IXPService\")\nlocal a = ixp.XtpConfig\nreturn a",
+        "local IXPService = game:GetService(\"IXPService\")\nlocal a = IXPService.XtpConfig\nreturn a",
         "local model: Model = nil\nlocal a = model.Variaveis\nreturn a",
         "local QPlayer: Part = nil\nlocal a = QPlayer.Position\nreturn a",
     ] {
@@ -3037,9 +3037,10 @@ fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end
         local v1 = script.Parent.Parent
         local v2 = require(script.Parent.Theme)
         local v3 = v1:FindFirstChildWhichIsA("Humanoid")
-        local v4 = v1:WaitForChild("Title")
-        v2:CreateWindow({ Title = v4.Name })
-        return v0, v2, v3, v4
+        local v4 = v0:GetPlayerFromCharacter(v1.Parent)
+        local v5 = v1:WaitForChild("Title")
+        v2:CreateWindow({ Title = v5.Name })
+        return v0, v2, v3, v4, v5
     "#;
     let (mut block, model) = analyze(code);
 
@@ -3078,7 +3079,7 @@ fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end
     .expect("top-down hybrid rename must succeed");
 
     assert_eq!(report.resolver_renames, 2, "{report:?}");
-    assert_eq!(report.heuristic_renames, 3, "{report:?}");
+    assert_eq!(report.heuristic_renames, 4, "{report:?}");
     assert!(report.skipped_symbols.is_empty(), "{report:?}");
     assert_eq!(report.events[0].source, RenameSource::Heuristic);
     assert_eq!(report.events[0].new_name, "Players");
@@ -3091,6 +3092,10 @@ fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end
     assert!(output.contains("local windowLibrary = require"), "{output}");
     assert!(
         output.contains("local bossModelHumanoid = bossModel:FindFirstChildWhichIsA"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local bossModelPlayer = Players:GetPlayerFromCharacter"),
         "{output}"
     );
     assert!(

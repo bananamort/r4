@@ -206,7 +206,11 @@ mod test {
                 Some("terrain"),
             ),
             (
-                "local a = workspace.Terrain:FindFirstChildOfClass(\"Clouds\")",
+                "local terrain = workspace.Terrain\nlocal a = terrain:FindFirstChildOfClass(\"Clouds\")",
+                Some("clouds"),
+            ),
+            (
+                "local v0 = workspace.Terrain\nlocal a = v0:FindFirstChildOfClass(\"Clouds\")",
                 Some("clouds"),
             ),
         ] {

@@ -163,7 +163,10 @@ mod test {
         let inner = named(&model, "inner");
 
         assert!(deps.independent.contains(&script_sym));
-        assert!(deps.independent.contains(&v0));
+        assert!(deps.dependent.contains(&DependentBinding {
+            symbol: v0,
+            depends_on: vec![script_sym],
+        }));
         assert!(deps.dependent.contains(&DependentBinding {
             symbol: ok,
             depends_on: vec![helper, v0],
