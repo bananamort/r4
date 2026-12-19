@@ -170,39 +170,39 @@ mod test {
                 Some("hitHumanoid"),
             ),
             (
-                "local a = game:GetService(\"Chat\"):FindFirstChildOfClass(\"Atmosphere\")",
+                "local Chat = game:GetService(\"Chat\")\nlocal a = Chat:FindFirstChildOfClass(\"Atmosphere\")",
                 Some("atmosphere"),
             ),
             (
-                "local a = game:GetService(\"ReplicatedFirst\"):FindFirstChildOfClass(\"Tool\")",
+                "local ReplicatedFirst = game:GetService(\"ReplicatedFirst\")\nlocal a = ReplicatedFirst:FindFirstChildOfClass(\"Tool\")",
                 Some("tool"),
             ),
             (
-                "local a = game:GetService(\"ReplicatedStorage\"):FindFirstChildOfClass(\"Tool\")",
+                "local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\nlocal a = ReplicatedStorage:FindFirstChildOfClass(\"Tool\")",
                 Some("tool"),
             ),
             (
-                "local a = game:GetService(\"ServerScriptService\"):FindFirstChildOfClass(\"Tool\")",
+                "local ServerScriptService = game:GetService(\"ServerScriptService\")\nlocal a = ServerScriptService:FindFirstChildOfClass(\"Tool\")",
                 Some("tool"),
             ),
             (
-                "local a = game:GetService(\"ServerStorage\"):FindFirstChildOfClass(\"Tool\")",
+                "local ServerStorage = game:GetService(\"ServerStorage\")\nlocal a = ServerStorage:FindFirstChildOfClass(\"Tool\")",
                 Some("tool"),
             ),
             (
-                "local a = game:GetService(\"SoundService\"):FindFirstChildOfClass(\"Tool\")",
+                "local SoundService = game:GetService(\"SoundService\")\nlocal a = SoundService:FindFirstChildOfClass(\"Tool\")",
                 Some("tool"),
             ),
             (
-                "local a = game:GetService(\"StarterGui\"):FindFirstChildOfClass(\"Tool\")",
+                "local StarterGui = game:GetService(\"StarterGui\")\nlocal a = StarterGui:FindFirstChildOfClass(\"Tool\")",
                 Some("tool"),
             ),
             (
-                "local a = game:GetService(\"StarterPack\"):FindFirstChildOfClass(\"Tool\")",
+                "local StarterPack = game:GetService(\"StarterPack\")\nlocal a = StarterPack:FindFirstChildOfClass(\"Tool\")",
                 Some("tool"),
             ),
             (
-                "local a = game:GetService(\"Workspace\"):FindFirstChildOfClass(\"Terrain\")",
+                "local Workspace = game:GetService(\"Workspace\")\nlocal a = Workspace:FindFirstChildOfClass(\"Terrain\")",
                 Some("terrain"),
             ),
             (

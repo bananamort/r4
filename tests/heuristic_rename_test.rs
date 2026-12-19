@@ -1173,7 +1173,8 @@ fn preserve_keeps_underscored_exact_class_qualifier_spelling() {
         naming_style: NamingStyle::Preserve,
         ..HeuristicOptions::default()
     };
-    let code = "local boss_model: Model = nil\nlocal a = boss_model:FindFirstChildOfClass(\"Humanoid\")";
+    let code =
+        "local boss_model: Model = nil\nlocal a = boss_model:FindFirstChildOfClass(\"Humanoid\")";
     let (output, count) = rename_with_options(code, &options);
     assert_eq!(count, 1);
     assert!(
@@ -2715,8 +2716,7 @@ fn bracket_indexing_works_across_services_stdlib_getters_and_callbacks() {
         );
     }
 
-    let (output, count) =
-        rename("local humanoid: Humanoid = nil\nlocal a = humanoid['WalkSpeed']");
+    let (output, count) = rename("local humanoid: Humanoid = nil\nlocal a = humanoid['WalkSpeed']");
     assert_eq!(count, 0, "bracket API property must fail closed:\n{output}");
 
     let rule = CustomHeuristicRule::new("Compute", "customValue").with_receiver("math");

@@ -124,7 +124,10 @@ mod test {
         for (code, expected) in [
             ("local a = game.workspace", "Workspace"),
             ("local a = game.Workspace", "Workspace"),
-            ("local g = game\nlocal a = g:GetService(\"Players\")", "Players"),
+            (
+                "local g = game\nlocal a = g:GetService(\"Players\")",
+                "Players",
+            ),
             ("local w = workspace\nlocal a = w.CurrentCamera", "camera"),
         ] {
             assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");

@@ -93,7 +93,11 @@ pub(super) fn match_expression(
         return None;
     }
     let class = first_string_argument(call)?;
-    if !is_roblox_class(&class) || REJECTED_CHILD_CLASSES.binary_search(&class.as_str()).is_ok() {
+    if !is_roblox_class(&class)
+        || REJECTED_CHILD_CLASSES
+            .binary_search(&class.as_str())
+            .is_ok()
+    {
         return None;
     }
 
