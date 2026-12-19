@@ -407,8 +407,7 @@ fn is_delimited_proper_piece(token: &str, separated: bool) -> bool {
     if bytes.iter().all(u8::is_ascii_uppercase) {
         return false;
     }
-    let title_case =
-        bytes[0].is_ascii_uppercase() && bytes[1..].iter().all(u8::is_ascii_lowercase);
+    let title_case = bytes[0].is_ascii_uppercase() && bytes[1..].iter().all(u8::is_ascii_lowercase);
     let all_lower = bytes.iter().all(u8::is_ascii_lowercase);
     if !title_case && !(separated && all_lower) {
         return false;

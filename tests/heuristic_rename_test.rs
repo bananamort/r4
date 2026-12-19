@@ -1164,10 +1164,7 @@ fn expanded_vocabulary_rig_tags_and_delimited_proper_names_rename_cleanly() {
     ] {
         let code = format!("local a = script:WaitForChild(\"{child}\")\nreturn a");
         let (output, count) = rename(&code);
-        assert_eq!(
-            count, 0,
-            "`{child}` must fall through unrenamed:\n{output}"
-        );
+        assert_eq!(count, 0, "`{child}` must fall through unrenamed:\n{output}");
     }
 }
 
