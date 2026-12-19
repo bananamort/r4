@@ -47,6 +47,18 @@ fn canonical_word_entry(token: &str) -> Option<(&'static str, u16, i8)> {
         }
         return None;
     }
+    if let Some(stem) = token.strip_suffix("ies") {
+        if stem.len() >= 2 {
+            let mut singular = String::with_capacity(stem.len() + 1);
+            singular.push_str(stem);
+            singular.push('y');
+            if let Some((rank, kind, score)) = lookup_exact(&singular) {
+                if kind == KIND_WORD {
+                    return Some((VOCABULARY[usize::from(rank)], rank, score));
+                }
+            }
+        }
+    }
     for suffix in ["s", "es", "ed", "ing", "ly"] {
         let Some(base) = token.strip_suffix(suffix) else {
             continue;
@@ -558,7 +570,7 @@ mod tests {
 
     #[test]
     fn unknown_title_case_words_fail_closed_without_splitting() {
-        for token in [
+        for known in [
             "Highlight",
             "Cooldown",
             "Footstep",
@@ -566,7 +578,33 @@ mod tests {
             "Dropdown",
             "Checkpoint",
             "Autocomplete",
+            "Properties",
+            "Utilities",
+            "Settings",
+            "Constants",
+            "Replica",
+            "Acrylic",
+            "Quit",
+            "Bolt",
+            "Knife",
+            "Swing",
+            "Weld",
+            "Joint",
+        ] {
+            assert_eq!(
+                decode(known),
+                Some(vec![known.to_owned()]),
+                "curated word `{known}` must decode as a single token"
+            );
+        }
+        for token in [
             "Moonlight",
+            "Starlight",
+            "Sunbeam",
+            "Sidewalk",
+            "Overtime",
+            "Backfire",
+            "Bookmark",
         ] {
             assert_eq!(
                 decode(token),

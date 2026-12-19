@@ -1077,21 +1077,96 @@ fn require_and_loadstring_bindings_fail_closed() {
 }
 
 #[test]
-fn unknown_title_case_child_names_fail_closed_instead_of_splitting() {
+fn unknown_title_case_child_names_fail_closed_while_curated_words_stay_whole() {
+    for (child, expected) in [
+        ("Highlight", "highlight"),
+        ("Cooldown", "cooldown"),
+        ("FootstepSounds", "footstepSounds"),
+        ("Footsteps", "footsteps"),
+        ("DropdownButton", "dropdownButton"),
+        ("CheckpointEvent", "checkpointEvent"),
+        ("Autocomplete", "autocomplete"),
+    ] {
+        let code = format!("local a = script:WaitForChild(\"{child}\")\nreturn a");
+        let (output, count) = rename(&code);
+        assert_eq!(count, 1, "`{child}` must rename cleanly:\n{output}");
+        assert!(
+            output.contains(&format!("local {expected} = script:WaitForChild")),
+            "expected `{expected}` for `{child}`:\n{output}"
+        );
+    }
+
     for child in [
-        "Highlight",
-        "Cooldown",
-        "FootstepSounds",
-        "Footsteps",
-        "DropdownButton",
-        "CheckpointEvent",
-        "Autocomplete",
+        "Moonlight",
+        "Starlight",
+        "Sunbeam",
+        "Sidewalk",
+        "Overtime",
+        "Backfire",
     ] {
         let code = format!("local a = script:WaitForChild(\"{child}\")\nreturn a");
         let (output, count) = rename(&code);
         assert_eq!(
             count, 0,
             "unknown TitleCase `{child}` must fail closed rather than splitting:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn expanded_vocabulary_rig_tags_and_delimited_proper_names_rename_cleanly() {
+    for (child, expected) in [
+        ("Quit", "quit"),
+        ("Bolt", "bolt"),
+        ("Knife", "knife"),
+        ("Swing", "swing"),
+        ("SeatWeld", "seatWeld"),
+        ("RootJoint", "rootJoint"),
+        ("ChatSettings", "chatSettings"),
+        ("ChatConstants", "chatConstants"),
+        ("ReplicaController", "replicaController"),
+        ("AcrylicFrame", "acrylicFrame"),
+        ("PropertiesFrame", "propertiesFrame"),
+        ("Utilities", "utilities"),
+        ("R15Slash", "r15Slash"),
+        ("R15Lunge", "r15Lunge"),
+        ("SitR15", "sitR15"),
+        ("R6Camera", "r6Camera"),
+        ("Map3D", "map3D"),
+        ("Camera2D", "camera2D"),
+        ("Gui3D", "gui3D"),
+        ("Jeff_Laugh", "jeffLaugh"),
+        ("RakeTheme", "rakeTheme"),
+        ("Haoshoku Sound", "haoshokuSound"),
+    ] {
+        let code = format!("local a = script:WaitForChild(\"{child}\")\nreturn a");
+        let (output, count) = rename(&code);
+        assert_eq!(count, 1, "`{child}` must rename:\n{output}");
+        assert!(
+            output.contains(&format!("local {expected} = script:WaitForChild")),
+            "expected `{expected}` for `{child}`:\n{output}"
+        );
+    }
+
+    for child in [
+        "Mag",
+        "Util",
+        "Anim",
+        "Cfg",
+        "Pos",
+        "Cam",
+        "CurveUtil",
+        "MagOut",
+        "g33",
+        "a12",
+        "Jeff",
+        "Rake",
+    ] {
+        let code = format!("local a = script:WaitForChild(\"{child}\")\nreturn a");
+        let (output, count) = rename(&code);
+        assert_eq!(
+            count, 0,
+            "`{child}` must fall through unrenamed:\n{output}"
         );
     }
 }

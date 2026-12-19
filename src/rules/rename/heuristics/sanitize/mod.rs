@@ -102,20 +102,34 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
         return None;
     }
 
-    let mut tokens = Vec::new();
+    let mut raw_tokens = Vec::new();
     for segment in original.split(is_separator) {
         if segment.is_empty() {
             continue;
         }
-        for raw in tokenize(segment) {
-            if is_ascii_digits(&raw) {
-                tokens.push(raw);
-                continue;
-            }
-            if is_hex_word(&raw.to_ascii_lowercase()) {
-                return None;
-            }
-            tokens.extend(lexicon::decode(&raw)?);
+        raw_tokens.extend(tokenize(segment));
+    }
+    let multi_part = raw_tokens.len() >= 2;
+    let mut tokens = Vec::new();
+    let mut unknown_proper_index: Option<usize> = None;
+    for raw in raw_tokens {
+        if is_ascii_digits(&raw) {
+            tokens.push(raw);
+            continue;
+        }
+        if is_hex_word(&raw.to_ascii_lowercase()) {
+            return None;
+        }
+        if let Some(decoded) = lexicon::decode(&raw) {
+            tokens.extend(decoded);
+        } else if multi_part
+            && unknown_proper_index.is_none()
+            && is_delimited_proper_piece(&raw, separated)
+        {
+            unknown_proper_index = Some(tokens.len());
+            tokens.push(raw);
+        } else {
+            return None;
         }
     }
     if tokens.is_empty() {
@@ -123,6 +137,7 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
     }
 
     let mut strong = 0_usize;
+    let mut strong_four_plus = 0_usize;
     let mut acronyms = 0_usize;
     let mut shorts = 0_usize;
     let mut singles = 0_usize;
@@ -145,6 +160,9 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
             if !is_alpha_token(previous) || !is_alpha_token(next) {
                 return None;
             }
+            if is_rig_digit(&tokens, index) || is_dimension_digit(&tokens, index) {
+                continue;
+            }
             let previous_class = classify_piece(previous)?;
             let next_class = classify_piece(next)?;
             if previous_class != TokenClass::Strong && next_class != TokenClass::Strong {
@@ -162,8 +180,17 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
         {
             return None;
         }
+        if unknown_proper_index == Some(index) {
+            alphabetic += 1;
+            continue;
+        }
         match classify_piece(token)? {
-            TokenClass::Strong => strong += 1,
+            TokenClass::Strong => {
+                strong += 1;
+                if token.len() >= 4 {
+                    strong_four_plus += 1;
+                }
+            }
             TokenClass::Acronym => acronyms += 1,
             TokenClass::Short => shorts += 1,
             TokenClass::Single => singles += 1,
@@ -175,14 +202,14 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
     if digit_tokens > 2 || alphabetic == 0 {
         return None;
     }
-    let single_acronym = alphabetic == 1 && acronyms == 1;
-    if strong == 0 && !single_acronym {
-        return None;
-    }
     if shorts > 2 || singles > 1 {
         return None;
     }
+    if unknown_proper_index.is_some() && (strong_four_plus == 0 || singles > 0) {
+        return None;
+    }
 
+    let mut domain_alphanumeric_single = false;
     if singles == 1 {
         let index = tokens
             .iter()
@@ -193,9 +220,19 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
             && tokens
                 .get(index + 1)
                 .is_some_and(|token| is_ascii_digits(token));
-        if !axis && !version {
+        let rig = single_lower == "r"
+            && tokens
+                .get(index + 1)
+                .is_some_and(|token| matches!(token.as_str(), "6" | "15"));
+        let dimension = single_lower == "d"
+            && index
+                .checked_sub(1)
+                .and_then(|previous| tokens.get(previous))
+                .is_some_and(|token| matches!(token.as_str(), "2" | "3"));
+        if !axis && !version && !rig && !dimension {
             return None;
         }
+        domain_alphanumeric_single = rig || dimension;
         if axis {
             let attached = index
                 .checked_sub(1)
@@ -215,6 +252,13 @@ pub(crate) fn inspect(input: &str) -> Option<SanitizedName> {
         {
             return None;
         }
+    }
+
+    let single_acronym = alphabetic == 1 && acronyms == 1;
+    let acronym_with_domain_tag =
+        alphabetic == 2 && acronyms == 1 && singles == 1 && domain_alphanumeric_single;
+    if strong == 0 && !single_acronym && !acronym_with_domain_tag {
+        return None;
     }
 
     Some(SanitizedName {
@@ -302,6 +346,105 @@ fn classify_piece(token: &str) -> Option<TokenClass> {
 
 fn is_strong_piece(token: &str) -> bool {
     token.len() >= 4 && classify_piece(token) == Some(TokenClass::Strong)
+}
+
+fn is_rig_digit(tokens: &[String], index: usize) -> bool {
+    matches!(tokens[index].as_str(), "6" | "15")
+        && index
+            .checked_sub(1)
+            .and_then(|previous| tokens.get(previous))
+            .is_some_and(|token| token.eq_ignore_ascii_case("r"))
+}
+
+fn is_dimension_digit(tokens: &[String], index: usize) -> bool {
+    matches!(tokens[index].as_str(), "2" | "3")
+        && tokens
+            .get(index + 1)
+            .is_some_and(|token| token.eq_ignore_ascii_case("d"))
+}
+
+const REJECTED_PROPER_ABBREVIATIONS: &[&str] = &[
+    "anim",
+    "anims",
+    "args",
+    "avalible",
+    "btns",
+    "cams",
+    "cfgs",
+    "char",
+    "chars",
+    "cmds",
+    "controler",
+    "curr",
+    "elem",
+    "elems",
+    "func",
+    "funcs",
+    "hums",
+    "inst",
+    "mags",
+    "misc",
+    "objs",
+    "param",
+    "params",
+    "plrs",
+    "prev",
+    "prop",
+    "props",
+    "temp",
+    "trans",
+    "util",
+    "utils",
+    "vals",
+    "vars",
+];
+
+fn is_delimited_proper_piece(token: &str, separated: bool) -> bool {
+    if !(4..=16).contains(&token.len()) || !is_alpha_token(token) {
+        return false;
+    }
+    let bytes = token.as_bytes();
+    if bytes.iter().all(u8::is_ascii_uppercase) {
+        return false;
+    }
+    let title_case =
+        bytes[0].is_ascii_uppercase() && bytes[1..].iter().all(u8::is_ascii_lowercase);
+    let all_lower = bytes.iter().all(u8::is_ascii_lowercase);
+    if !title_case && !(separated && all_lower) {
+        return false;
+    }
+    let lower = token.to_ascii_lowercase();
+    if REJECTED_PROPER_ABBREVIATIONS.contains(&lower.as_str()) {
+        return false;
+    }
+    let lower_bytes = lower.as_bytes();
+    if !lower_bytes
+        .iter()
+        .any(|byte| matches!(byte, b'a' | b'e' | b'i' | b'o' | b'u'))
+    {
+        return false;
+    }
+    let mut consonants = 0_usize;
+    let mut vowels = 0_usize;
+    for &byte in lower_bytes {
+        if matches!(byte, b'a' | b'e' | b'i' | b'o' | b'u') {
+            vowels += 1;
+            consonants = 0;
+            if vowels >= 4 {
+                return false;
+            }
+        } else if byte == b'y' {
+            vowels = 0;
+            consonants = 0;
+        } else {
+            consonants += 1;
+            vowels = 0;
+            if consonants >= 4 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Splits case boundaries, spaces, underscores and hyphens into words.
@@ -1158,7 +1301,7 @@ mod tests {
 
     #[test]
     fn unknown_title_case_words_are_not_split_at_lowercase_seams() {
-        for rejected in [
+        for accepted in [
             "Highlight",
             "Cooldown",
             "FootstepSounds",
@@ -1166,11 +1309,94 @@ mod tests {
             "DropdownButton",
             "CheckpointEvent",
             "Autocomplete",
+            "PropertiesFrame",
+            "Utilities",
+            "ChatSettings",
+            "ChatConstants",
+            "SeatWeld",
+            "RootJoint",
+            "ReplicaController",
+            "AcrylicFrame",
+            "Quit",
+            "Bolt",
+            "Knife",
+            "Swing",
+        ] {
+            assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
+        }
+        for rejected in [
+            "Moonlight",
+            "Starlight",
+            "Sunbeam",
+            "Sidewalk",
+            "Overtime",
+            "Backfire",
+            "Bookmark",
         ] {
             assert!(
                 inspect(rejected).is_none(),
                 "unknown TitleCase `{rejected}` must fail closed instead of splitting"
             );
+        }
+    }
+
+    #[test]
+    fn domain_alphanumeric_tokens_and_delimited_proper_names_work_and_fail_closed() {
+        for accepted in [
+            "R15Slash",
+            "R15Lunge",
+            "SitR15",
+            "R15SideSwipe",
+            "R15Crouch",
+            "R6Camera",
+            "R6Rig",
+            "Map3D",
+            "Camera2D",
+            "Gui3D",
+            "Jeff_Laugh",
+            "Jeff_Scene_Sound1",
+            "Jeff_Step",
+            "jeff_laugh",
+            "RakeTheme",
+            "Haoshoku Sound",
+            "ClassicCamera",
+            "BasePlate",
+            "PadlockHint",
+            "Mochi_Skill_List",
+            "MysterySound",
+        ] {
+            assert!(inspect(accepted).is_some(), "`{accepted}` must pass");
+        }
+        for rejected in [
+            "g33",
+            "a12",
+            "R12Slash",
+            "R1Part",
+            "Map4D",
+            "Map3E",
+            "R15",
+            "R6",
+            "3DMap",
+            "Jeff",
+            "Rake",
+            "Jeff_1",
+            "Jeff_UI",
+            "Jeff_To",
+            "Jeff_Susto2",
+            "A_Jeff_Laugh",
+            "CurveUtil",
+            "UtilButton",
+            "MagOut",
+            "CamPart",
+            "PosData",
+            "ParamsFrame",
+            "ControlerScript",
+            "BrrrSound",
+            "AstrngSound",
+            "AeiouSound",
+            "Jeff1Sound",
+        ] {
+            assert!(inspect(rejected).is_none(), "`{rejected}` must fail closed");
         }
     }
 }
