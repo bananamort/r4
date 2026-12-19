@@ -5,7 +5,6 @@
 
 use crate::nodes::{Expression, Prefix};
 
-use super::super::super::names;
 use super::super::super::support::{
     direct_identifier, first_string_argument, method_call_parts, prefix_member_access,
     unwrap_expression,
@@ -72,7 +71,7 @@ fn extract_receiver_qualifier(
         if let Some(canonical) = canonical_base_receiver(receiver) {
             let name = identifier.get_name();
             if CLASS_BASE_QUALIFIERS.contains(&name.to_ascii_lowercase().as_str())
-                || !names::clean_receiver(name)
+                || is_stripped_placeholder(name)
             {
                 return Some(Qualifier::ExactText(canonical));
             }
@@ -105,19 +104,18 @@ fn extract_receiver_qualifier(
     }
 
     let identifier = direct_identifier(inner)?;
-    if member == "Character"
-        && context
-            .tracker
-            .infer_prefix(inner)
-            .is_some_and(|instance| instance.is_class("Player"))
-        && !names::clean_receiver(identifier.get_name())
-    {
-        return Some(Qualifier::ExactText("player"));
-    }
     Some(match context.model.resolve_identifier(identifier) {
         Some(symbol) => Qualifier::Symbol(symbol),
         None => Qualifier::Text(identifier.get_name().clone()),
     })
+}
+
+fn is_stripped_placeholder(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() <= 2
+        || (bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1..].iter().all(u8::is_ascii_digit))
 }
 
 fn canonical_base_receiver(instance: &KnownInstance) -> Option<&'static str> {

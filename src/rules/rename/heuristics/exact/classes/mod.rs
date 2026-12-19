@@ -145,8 +145,12 @@ mod test {
                 Some("playerGui"),
             ),
             (
-                "local dealer: Player = nil\nlocal a = dealer.Character:FindFirstChildOfClass(\"Humanoid\")",
-                Some("dealerHumanoid"),
+                "local enemy: Player = nil\nlocal a = enemy.Character:FindFirstChildOfClass(\"Humanoid\")",
+                Some("enemyHumanoid"),
+            ),
+            (
+                "local faiwtlwexu: Player = nil\nlocal a = faiwtlwexu.Character:FindFirstChildOfClass(\"Humanoid\")",
+                None,
             ),
             (
                 "local hit: BasePart = nil\nlocal a = hit.Parent:FindFirstChildWhichIsA(\"Humanoid\")",

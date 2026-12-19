@@ -5,7 +5,9 @@
 use crate::nodes::Expression;
 
 use super::super::super::support::{first_string_argument, method_call_parts, unwrap_expression};
-use super::super::super::{CandidateMatch, CandidateOrigin, MatchContext, QualifiedMatch, Qualifier};
+use super::super::super::{
+    CandidateMatch, CandidateOrigin, MatchContext, QualifiedMatch, Qualifier,
+};
 
 const ACTOR_CHILD_METHODS: &[&str] = &["FindFirstChild", "WaitForChild"];
 

@@ -201,7 +201,7 @@ mod test {
             ),
             (
                 "local screenRay = {}\nlocal a = workspace:Raycast(screenRay.Origin, dir, params)",
-                Some("screenRaycastResult"),
+                Some("screenRayRaycastResult"),
             ),
             (
                 "local leftTarget: Part = nil\nlocal a = workspace:Raycast(leftTarget.Position, dir, params)",
