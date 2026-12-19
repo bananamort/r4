@@ -128,4 +128,46 @@ mod test {
             ]
         );
     }
+
+    #[test]
+    fn tracks_multi_return_dependencies_iife_bindings_and_resolved_root_aliases() {
+        let code = r#"
+            local script = script
+            local v0 = script.Parent
+            local function helper(x)
+                return x, x
+            end
+            local ok, result = helper(v0)
+            local wrapped = (function()
+                local inner = v0.Child
+                return inner
+            end)()
+            return ok, result, wrapped
+        "#;
+        let (block, model) = analyze_luau_with_tokens(code);
+        let deps = classify_unresolved_bindings(&block, &model, &HeuristicOptions::default())
+            .expect("classification must succeed");
+
+        let script_sym = named(&model, "script");
+        let v0 = named(&model, "v0");
+        let helper = named(&model, "helper");
+        let ok = named(&model, "ok");
+        let result = named(&model, "result");
+        let inner = named(&model, "inner");
+
+        assert!(!deps.independent.contains(&script_sym));
+        assert!(deps.independent.contains(&v0));
+        assert!(deps.dependent.contains(&DependentBinding {
+            symbol: ok,
+            depends_on: vec![helper, v0],
+        }));
+        assert!(deps.dependent.contains(&DependentBinding {
+            symbol: result,
+            depends_on: vec![helper, v0],
+        }));
+        assert!(deps.dependent.contains(&DependentBinding {
+            symbol: inner,
+            depends_on: vec![v0],
+        }));
+    }
 }

@@ -125,6 +125,10 @@ mod test {
                 Some("billboardGui"),
             ),
             (
+                "local a = game.workspace:FindFirstChildOfClass(\"BillboardGui\")",
+                Some("billboardGui"),
+            ),
+            (
                 "local v0 = workspace\nlocal a = v0:FindFirstChildOfClass(\"BillboardGui\")",
                 Some("billboardGui"),
             ),
