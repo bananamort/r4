@@ -23,7 +23,11 @@ const CONTAINER_CLASSES: &[&str] = &[
 
 pub(super) fn match_member(instance: &KnownInstance, property: &str) -> Option<CandidateMatch> {
     let class = instance.class()?;
-    CONTAINER_CLASSES
-        .contains(&class)
-        .then(|| plain(property.to_owned(), CandidateOrigin::OpenString, NameKind::Default))
+    CONTAINER_CLASSES.contains(&class).then(|| {
+        plain(
+            property.to_owned(),
+            CandidateOrigin::OpenString,
+            NameKind::Default,
+        )
+    })
 }

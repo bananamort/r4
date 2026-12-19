@@ -85,9 +85,7 @@ mod test {
         assert!(ROBLOX_API_PROPERTIES
             .windows(2)
             .all(|pair| pair[0] < pair[1]));
-        assert!(ROBLOX_API_METHODS
-            .windows(2)
-            .all(|pair| pair[0] < pair[1]));
+        assert!(ROBLOX_API_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
         for property in [
             "CastShadow",
             "AssemblyLinearVelocity",

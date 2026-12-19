@@ -558,7 +558,9 @@ fn format_qualified_match(
             .get(&symbol)
             .cloned()
             .unwrap_or_else(|| model.symbol(symbol).name.clone());
-        if !GENERIC_QUALIFIERS.contains(&qualifier_name.to_ascii_lowercase().as_str()) {
+        if qualifier_name.len() >= 3
+            && !GENERIC_QUALIFIERS.contains(&qualifier_name.to_ascii_lowercase().as_str())
+        {
             let qualifier_exact = exact_receivers
                 .get(&symbol)
                 .is_some_and(|exact| qualifier_name == exact.as_str());
@@ -575,7 +577,12 @@ fn format_qualified_match(
     }
 
     if qualified.fallback_to_base {
-        format_candidate_name(&qualified.base, qualified.origin, NameKind::Default, options)
+        format_candidate_name(
+            &qualified.base,
+            qualified.origin,
+            NameKind::Default,
+            options,
+        )
     } else {
         None
     }
