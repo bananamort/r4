@@ -348,7 +348,10 @@ mod test {
                 .into_iter()
                 .map(|suggestion| (suggestion.current_name, suggestion.suggested_name))
                 .collect();
-        assert_eq!(suggestions.get("a").map(String::as_str), Some("localPlayer"));
+        assert_eq!(
+            suggestions.get("a").map(String::as_str),
+            Some("localPlayer")
+        );
         assert_eq!(suggestions.get("b").map(String::as_str), Some("character"));
         assert_eq!(suggestions.get("c").map(String::as_str), Some("humanoid"));
         assert_eq!(suggestions.get("d").map(String::as_str), Some("mouse"));

@@ -1105,7 +1105,10 @@ fn legacy_lowercase_local_player_tracks_downstream_character_and_humanoid() {
         end
     "#;
     let (output, count) = rename(code);
-    assert_eq!(count, 3, "expected localPlayer/character/humanoid:\n{output}");
+    assert_eq!(
+        count, 3,
+        "expected localPlayer/character/humanoid:\n{output}"
+    );
     assert!(
         output.contains("local localPlayer = Players.localPlayer"),
         "{output}"
