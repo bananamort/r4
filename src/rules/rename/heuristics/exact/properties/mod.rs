@@ -1,9 +1,11 @@
-//! Closed Roblox engine API property matching and shared field extraction.
+//! Closed Roblox engine API property matching and shared instance member
+//! extraction (covering both dot and constant-string bracket syntax).
 
 use crate::nodes::Expression;
 use crate::semantic::SymbolId;
 
-use super::super::support::{direct_identifier, unwrap_expression};
+use super::super::support::{direct_identifier, member_access};
+use super::super::tracker::KnownInstance;
 use super::super::{MatchContext, PropertyMatch};
 use super::catalog::is_roblox_api_property;
 
@@ -27,17 +29,15 @@ const UI_PROPERTIES: &[&str] = &[
     "AnchorPoint",
 ];
 
-/// Extracts an eligible `(receiver_symbol, property_name)` pair on a tracked
-/// non-`DataModel` instance, filtering structural, UI, constructor and
+/// Extracts an eligible `(receiver_symbol, instance, member_name)` tuple on a
+/// tracked non-`DataModel` instance, filtering structural, UI, constructor, and
 /// all-caps properties.
-pub(crate) fn extract_instance_property<'a>(
+pub(crate) fn extract_instance_member(
     context: &MatchContext<'_, '_>,
-    expression: &'a Expression,
-) -> Option<(SymbolId, &'a str)> {
-    let Expression::Field(field) = unwrap_expression(expression) else {
-        return None;
-    };
-    let identifier = direct_identifier(field.get_prefix())?;
+    expression: &Expression,
+) -> Option<(SymbolId, KnownInstance, String)> {
+    let (prefix, property) = member_access(expression)?;
+    let identifier = direct_identifier(prefix)?;
     let receiver = context.model.resolve_identifier(identifier)?;
 
     let instance = context.tracker.infer_identifier(identifier)?;
@@ -45,15 +45,14 @@ pub(crate) fn extract_instance_property<'a>(
         return None;
     }
 
-    let property = field.get_field().get_name().as_str();
-    if CONSTRUCTOR_PROPERTIES.contains(&property)
-        || STRUCTURAL_PROPERTIES.contains(&property)
-        || UI_PROPERTIES.contains(&property)
-        || is_all_caps(property)
+    if CONSTRUCTOR_PROPERTIES.contains(&property.as_str())
+        || STRUCTURAL_PROPERTIES.contains(&property.as_str())
+        || UI_PROPERTIES.contains(&property.as_str())
+        || is_all_caps(&property)
     {
         return None;
     }
-    Some((receiver, property))
+    Some((receiver, instance, property))
 }
 
 /// Matches only closed Roblox API-dump properties.
@@ -61,10 +60,10 @@ pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
     expression: &Expression,
 ) -> Option<PropertyMatch> {
-    let (receiver, property) = extract_instance_property(context, expression)?;
-    is_roblox_api_property(property).then(|| PropertyMatch {
+    let (receiver, _, property) = extract_instance_member(context, expression)?;
+    is_roblox_api_property(&property).then_some(PropertyMatch {
         receiver,
-        property: property.to_owned(),
+        property,
         exact: true,
     })
 }
@@ -77,14 +76,16 @@ fn is_all_caps(name: &str) -> bool {
 
 #[cfg(test)]
 mod test {
-    use super::super::catalog::ROBLOX_API_PROPERTIES;
+    use super::super::catalog::{is_roblox_api_method, ROBLOX_API_METHODS, ROBLOX_API_PROPERTIES};
     use super::*;
+    use crate::rules::test_support::analyze_luau_with_tokens;
 
     #[test]
-    fn api_property_catalog_is_closed_sorted_and_free_of_corpus_slop() {
+    fn api_property_and_method_catalogs_are_closed_sorted_and_clean() {
         assert!(ROBLOX_API_PROPERTIES
             .windows(2)
             .all(|pair| pair[0] < pair[1]));
+        assert!(ROBLOX_API_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
         for property in [
             "CastShadow",
             "AssemblyLinearVelocity",
@@ -98,6 +99,22 @@ mod test {
             assert!(
                 is_roblox_api_property(property),
                 "`{property}` must be an API property"
+            );
+        }
+        for method in [
+            "FindFirstChild",
+            "FindFirstChildOfClass",
+            "WaitForChild",
+            "Clone",
+            "Destroy",
+            "GetChildren",
+            "IsA",
+            "FindPartsInRegion3",
+            "Kick",
+        ] {
+            assert!(
+                is_roblox_api_method(method),
+                "`{method}` must be an API method"
             );
         }
         for rejected in [
@@ -117,5 +134,21 @@ mod test {
                 "`{rejected}` must not be in the closed API property catalog"
             );
         }
+    }
+
+    #[test]
+    fn bracket_indexed_api_properties_match_dot_syntax() {
+        let (block, model) = analyze_luau_with_tokens(
+            "local humanoid: Humanoid = nil\nlocal a = humanoid['WalkSpeed']",
+        );
+        let suggestions = crate::rules::rename::heuristics::suggest_names(&block, &model)
+            .expect("bracket API property must suggest");
+        assert_eq!(
+            suggestions
+                .iter()
+                .find(|item| item.current_name == "a")
+                .map(|item| item.suggested_name.as_str()),
+            Some("humanoidWalkSpeed")
+        );
     }
 }

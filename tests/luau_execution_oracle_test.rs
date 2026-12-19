@@ -2494,12 +2494,12 @@ fn heuristic_renaming_keeps_behavior_in_luau() {
     );
     for renamed in [
         "local floor = math.floor",
-        "local format = string.format",
+        "local stringFormat = string.format",
         "local rad = math.rad",
-        "local insert = table.insert",
-        "local remove = table.remove",
-        "local concat = table.concat",
-        "local sort = table.sort",
+        "local tableInsert = table.insert",
+        "local tableRemove = table.remove",
+        "local tableConcat = table.concat",
+        "local tableSort = table.sort",
         "local max = math.max",
         "local abs = math.abs",
     ] {
@@ -2553,12 +2553,12 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
     assert!(luau_output.contains("local huge = math.huge"));
     for renamed in [
         "local floor = math.floor",
-        "local format = string.format",
+        "local stringFormat = string.format",
         "local rad = math.rad",
-        "local insert = table.insert",
-        "local remove = table.remove",
-        "local concat = table.concat",
-        "local sort = table.sort",
+        "local tableInsert = table.insert",
+        "local tableRemove = table.remove",
+        "local tableConcat = table.concat",
+        "local tableSort = table.sort",
         "local max = math.max",
         "local abs = math.abs",
     ] {
@@ -2606,8 +2606,8 @@ fn heuristic_renaming_keeps_behavior_in_lua_dialects() {
         for renamed in [
             "local floor = math.floor",
             "local rad = math.rad",
-            "local insert = table.insert",
-            "local concat = table.concat",
+            "local tableInsert = table.insert",
+            "local tableConcat = table.concat",
         ] {
             assert!(
                 output.contains(renamed),

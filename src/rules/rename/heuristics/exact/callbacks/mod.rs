@@ -1,17 +1,22 @@
-//! Rule 9: fixed-signature event and callback parameters.
+//! Rule 9: fixed-signature event signals, ContextActionService bindings, and
+//! assignable callback handlers.
+
+mod bind_action;
+mod handlers;
+mod signals;
 
 use crate::nodes::{
-    AssignStatement, Expression, FieldExpression, FunctionCall, FunctionExpression,
-    FunctionStatement, Identifier, Prefix, TypedIdentifier, Variable,
+    AssignStatement, Expression, FunctionCall, FunctionExpression, FunctionStatement, Prefix,
+    TypedIdentifier,
 };
 
-use super::super::support::{method_call_parts, unwrap_expression};
+use super::super::support::unwrap_expression;
 use super::super::tracker::KnownInstance;
 use super::super::MatchContext;
 use super::class_matches;
 
 #[derive(Clone, Copy)]
-enum Arity {
+pub(super) enum Arity {
     Exact(usize),
     AtLeast(usize),
 }
@@ -26,7 +31,7 @@ impl Arity {
 }
 
 #[derive(Clone, Copy)]
-enum ReceiverRule {
+pub(super) enum ReceiverRule {
     AnyInstance,
     Service(&'static str),
     Class(&'static str),
@@ -49,17 +54,17 @@ impl ReceiverRule {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EventKind {
+pub(super) enum EventKind {
     Signal,
     Callback,
 }
 
-struct EventSpec {
-    event: &'static str,
-    kind: EventKind,
-    arity: Arity,
-    receiver: ReceiverRule,
-    names: &'static [&'static str],
+pub(super) struct EventSpec {
+    pub(super) event: &'static str,
+    pub(super) kind: EventKind,
+    pub(super) arity: Arity,
+    pub(super) receiver: ReceiverRule,
+    pub(super) names: &'static [&'static str],
 }
 
 const EVENTS: &[EventSpec] = &[
@@ -440,116 +445,28 @@ pub(crate) fn match_call(
     context: &MatchContext<'_, '_>,
     call: &FunctionCall,
 ) -> Vec<CallbackMatch> {
-    let Some((method, prefix)) = method_call_parts(call) else {
-        return Vec::new();
-    };
-    let method = method.get_name().as_str();
-    if matches!(method, "Connect" | "Once") {
-        let Some(receiver) = receiver_of_prefix(prefix) else {
-            return Vec::new();
-        };
-        let Some(function) = first_function_argument(call) else {
-            return Vec::new();
-        };
-        let spec = find_spec(
-            context,
-            EventKind::Signal,
-            receiver.event.get_name(),
-            function.parameters_count(),
-            receiver.base,
-        );
-        return spec.map_or_else(Vec::new, |spec| build(context, spec, function));
+    let matches = signals::match_call(context, call);
+    if !matches.is_empty() {
+        return matches;
     }
-    if method == "BindAction" {
-        let Some(function) = first_function_argument(call) else {
-            return Vec::new();
-        };
-        let spec = find_spec(
-            context,
-            EventKind::Signal,
-            "BindAction",
-            function.parameters_count(),
-            Some(prefix),
-        );
-        return spec.map_or_else(Vec::new, |spec| build(context, spec, function));
-    }
-    Vec::new()
+    bind_action::match_call(context, call)
 }
 
 pub(crate) fn match_assign(
     context: &MatchContext<'_, '_>,
     assignment: &AssignStatement,
 ) -> Vec<CallbackMatch> {
-    let mut matches = Vec::new();
-    for (variable, value) in assignment.iter_variables().zip(assignment.iter_values()) {
-        let Variable::Field(field) = variable else {
-            continue;
-        };
-        let Some(function) = function_expression(value) else {
-            continue;
-        };
-        let spec = find_spec(
-            context,
-            EventKind::Callback,
-            field.get_field().get_name(),
-            function.parameters_count(),
-            Some(field.get_prefix()),
-        );
-        if let Some(spec) = spec {
-            matches.extend(build(context, spec, function));
-        }
-    }
-    matches
+    handlers::match_assign(context, assignment)
 }
 
 pub(crate) fn match_function(
     context: &MatchContext<'_, '_>,
     function: &FunctionStatement,
 ) -> Vec<CallbackMatch> {
-    let name = function.get_name();
-    if name.has_method() {
-        return Vec::new();
-    }
-    let Some((event, parents)) = name.get_field_names().split_last() else {
-        return Vec::new();
-    };
-    let mut base = Prefix::Identifier(name.get_name().clone());
-    for field in parents {
-        base = Prefix::Field(Box::new(FieldExpression::new(base, field.clone())));
-    }
-    let spec = find_spec(
-        context,
-        EventKind::Callback,
-        event.get_name(),
-        function.parameters_count(),
-        Some(&base),
-    );
-    spec.map_or_else(Vec::new, |spec| {
-        let parameters: Vec<_> = function.iter_parameters().collect();
-        build_parameters(context, spec, &parameters)
-    })
+    handlers::match_function(context, function)
 }
 
-struct CallbackReceiver<'a> {
-    event: &'a Identifier,
-    base: Option<&'a Prefix>,
-}
-
-fn receiver_of_prefix(prefix: &Prefix) -> Option<CallbackReceiver<'_>> {
-    match prefix {
-        Prefix::Field(field) => Some(CallbackReceiver {
-            event: field.get_field(),
-            base: Some(field.get_prefix()),
-        }),
-        Prefix::Identifier(identifier) => Some(CallbackReceiver {
-            event: identifier,
-            base: None,
-        }),
-        _ => None,
-    }
-}
-
-fn find_spec(
+pub(super) fn find_spec(
     context: &MatchContext<'_, '_>,
     kind: EventKind,
     event: &str,
@@ -564,21 +481,21 @@ fn find_spec(
     })
 }
 
-fn first_function_argument(call: &FunctionCall) -> Option<&FunctionExpression> {
+pub(super) fn first_function_argument(call: &FunctionCall) -> Option<&FunctionExpression> {
     match call.get_arguments() {
         crate::nodes::Arguments::Tuple(tuple) => tuple.iter_values().find_map(function_expression),
         crate::nodes::Arguments::String(_) | crate::nodes::Arguments::Table(_) => None,
     }
 }
 
-fn function_expression(expression: &Expression) -> Option<&FunctionExpression> {
+pub(super) fn function_expression(expression: &Expression) -> Option<&FunctionExpression> {
     match unwrap_expression(expression) {
         Expression::Function(function) => Some(function),
         _ => None,
     }
 }
 
-fn build(
+pub(super) fn build(
     context: &MatchContext<'_, '_>,
     spec: &EventSpec,
     function: &FunctionExpression,
@@ -587,7 +504,7 @@ fn build(
     build_parameters(context, spec, &parameters)
 }
 
-fn build_parameters(
+pub(super) fn build_parameters(
     context: &MatchContext<'_, '_>,
     spec: &EventSpec,
     parameters: &[&TypedIdentifier],
@@ -678,18 +595,26 @@ mod test {
     }
 
     #[test]
-    fn assignable_callbacks_and_signals_do_not_cross_match() {
+    fn assignable_callbacks_signals_connect_and_bracket_syntax_work() {
         for (code, expected) in [
             (
                 "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(a) print(a) end)",
                 Some("player"),
             ),
             (
+                "local part: Part = nil\npart.Touched:connect(function(a) print(a) end)",
+                Some("hit"),
+            ),
+            (
+                "game['Run Service']['Stepped']:connect(function(a) print(a) end)",
+                Some("time"),
+            ),
+            (
                 "local remote: RemoteFunction = nil\nremote.OnServerInvoke = function(a) return a end",
                 Some("player"),
             ),
             (
-                "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.ProcessReceipt = function(a) return a end",
+                "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService['ProcessReceipt'] = function(a) return a end",
                 Some("receiptInfo"),
             ),
         ] {

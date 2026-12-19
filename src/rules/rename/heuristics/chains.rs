@@ -41,7 +41,10 @@ fn branches_agree(
 ) -> bool {
     match (candidate, existing) {
         (CandidateMatch::Property(left), CandidateMatch::Property(right)) => left == right,
-        (CandidateMatch::Plain { .. }, CandidateMatch::Plain { .. }) => {
+        (
+            CandidateMatch::Plain { .. } | CandidateMatch::Qualified(_),
+            CandidateMatch::Plain { .. } | CandidateMatch::Qualified(_),
+        ) => {
             let left = context.format_match(candidate);
             let right = context.format_match(existing);
             left.is_some() && left == right
