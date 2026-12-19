@@ -3065,3 +3065,138 @@ fn non_stdlib_bindings_cannot_claim_stdlib_global_table_names() {
     assert!(output.contains("local string = string"), "{output}");
     assert!(output.contains("local task = task"), "{output}");
 }
+
+#[test]
+fn multi_node_exports_same_name_child_guard_and_weak_root_preservation() {
+    let exported_module = r#"
+        local v0 = script
+        local v1 = require(script.Parent.Theme)
+        local function v2(x)
+            return x
+        end
+        return {
+            Runner = v0,
+            ThemeManager = v1,
+            HandleClick = v2,
+        }
+    "#;
+    let (output, count) = rename(exported_module);
+    assert_eq!(count, 3, "{output}");
+    assert!(output.contains("local runner = script"), "{output}");
+    assert!(output.contains("local themeManager = require"), "{output}");
+    assert!(output.contains("local function handleClick(x)"), "{output}");
+
+    let descriptive_root = r#"
+        local AdvancedRespawnScript = script
+        return AdvancedRespawnScript.Parent
+    "#;
+    let (output, count) = rename(descriptive_root);
+    assert_eq!(
+        count, 0,
+        "descriptive root alias must not downgrade to `script`:\n{output}"
+    );
+
+    let same_name_child = r#"
+        local frame: Frame = nil
+        local a = frame:WaitForChild("Frame")
+        local checkpoint: BasePart = nil
+        local b = checkpoint:WaitForChild("Checkpoint")
+        local c = script:WaitForChild("Frame")
+        local d = c:WaitForChild("Frame")
+        return a, b, c, d
+    "#;
+    let (output, count) = rename(same_name_child);
+    assert_eq!(
+        count, 1,
+        "only `c` (script:WaitForChild('Frame')) should rename; same-name children must fail closed:\n{output}"
+    );
+    assert!(output.contains("local a = frame:WaitForChild"), "{output}");
+    assert!(
+        output.contains("local b = checkpoint:WaitForChild"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local frame = script:WaitForChild"),
+        "{output}"
+    );
+    assert!(output.contains("local d = frame:WaitForChild"), "{output}");
+}
+
+#[test]
+fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end_to_end() {
+    use r4::rules::rename::heuristics::{
+        classify_unresolved_bindings, extract_symbol_context, rename_top_down_with_resolver,
+        HybridRenameOptions, RenameSource, SymbolContextOptions,
+    };
+
+    let code = r#"
+        local v0 = game:GetService("Players")
+        local v1 = script.Parent.Parent
+        local v2 = require(script.Parent.Theme)
+        local v3 = v1.Configuration
+        local v4 = v1:FindFirstChildWhichIsA("Frame")
+        local v5 = v4:WaitForChild("Title")
+        v2:CreateWindow({ Title = v5.Name })
+        return v0, v2, v3, v4, v5
+    "#;
+    let (mut block, model) = analyze(code);
+
+    let deps = classify_unresolved_bindings(&block, &model, &HeuristicOptions::default())
+        .expect("dependency classification must succeed");
+    let v1 = model.symbols.iter().find(|s| s.name == "v1").unwrap().id;
+    let v2 = model.symbols.iter().find(|s| s.name == "v2").unwrap().id;
+    let v3 = model.symbols.iter().find(|s| s.name == "v3").unwrap().id;
+    let v4 = model.symbols.iter().find(|s| s.name == "v4").unwrap().id;
+    assert_eq!(deps.independent, vec![v1, v2]);
+    assert_eq!(deps.dependent.len(), 2);
+    assert_eq!(deps.dependent[0].symbol, v3);
+    assert_eq!(deps.dependent[0].depends_on, vec![v1]);
+    assert_eq!(deps.dependent[1].symbol, v4);
+    assert_eq!(deps.dependent[1].depends_on, vec![v1]);
+
+    let v2_ctx = extract_symbol_context(&block, &model, v2, &SymbolContextOptions::default())
+        .expect("context extraction must succeed");
+    assert_eq!(v2_ctx.method_calls, vec!["CreateWindow".to_owned()]);
+    assert!(v2_ctx.snippet.contains("CreateWindow"));
+
+    let report = rename_top_down_with_resolver(
+        &mut block,
+        Dialect::Luau,
+        &HybridRenameOptions::default(),
+        |ctx| {
+            if ctx.declaration.contains("script.Parent.Parent") {
+                Some("notificationGui".to_owned())
+            } else if ctx.method_calls.iter().any(|m| m == "CreateWindow") {
+                Some("windowLibrary".to_owned())
+            } else {
+                None
+            }
+        },
+    )
+    .expect("top-down hybrid rename must succeed");
+
+    assert_eq!(report.resolver_renames, 2, "{report:?}");
+    assert_eq!(report.heuristic_renames, 4, "{report:?}");
+    assert!(report.skipped_symbols.is_empty(), "{report:?}");
+    assert_eq!(report.events[0].source, RenameSource::Heuristic);
+    assert_eq!(report.events[0].new_name, "Players");
+
+    let output = generate(&block);
+    assert!(
+        output.contains("local notificationGui = script.Parent.Parent"),
+        "{output}"
+    );
+    assert!(output.contains("local windowLibrary = require"), "{output}");
+    assert!(
+        output.contains("local notificationGuiConfiguration = notificationGui.Configuration"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local notificationGuiFrame = notificationGui:FindFirstChildWhichIsA"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local title = notificationGuiFrame:WaitForChild"),
+        "{output}"
+    );
+}

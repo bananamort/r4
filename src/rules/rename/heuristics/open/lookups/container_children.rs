@@ -3,8 +3,10 @@
 
 use crate::nodes::Expression;
 
-use super::super::super::support::{first_string_argument, method_call_parts, unwrap_expression};
-use super::super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::super::support::{
+    direct_identifier, first_string_argument, method_call_parts, unwrap_expression,
+};
+use super::super::super::{CandidateMatch, ChildLookupMatch, MatchContext};
 
 const CHILD_METHODS: &[&str] = &["FindFirstChild", "WaitForChild", "FindFirstAncestor"];
 
@@ -24,5 +26,10 @@ pub(super) fn match_expression(
         return None;
     }
     let name = first_string_argument(call)?;
-    Some(plain(name, CandidateOrigin::OpenString, NameKind::Default))
+    let receiver_symbol =
+        direct_identifier(prefix).and_then(|id| context.model.resolve_identifier(id));
+    Some(CandidateMatch::ChildLookup(ChildLookupMatch {
+        receiver: receiver_symbol,
+        name,
+    }))
 }

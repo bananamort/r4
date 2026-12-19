@@ -42,8 +42,12 @@ fn branches_agree(
     match (candidate, existing) {
         (CandidateMatch::Property(left), CandidateMatch::Property(right)) => left == right,
         (
-            CandidateMatch::Plain { .. } | CandidateMatch::Qualified(_),
-            CandidateMatch::Plain { .. } | CandidateMatch::Qualified(_),
+            CandidateMatch::Plain { .. }
+            | CandidateMatch::Qualified(_)
+            | CandidateMatch::ChildLookup(_),
+            CandidateMatch::Plain { .. }
+            | CandidateMatch::Qualified(_)
+            | CandidateMatch::ChildLookup(_),
         ) => {
             let left = context.format_match(candidate);
             let right = context.format_match(existing);

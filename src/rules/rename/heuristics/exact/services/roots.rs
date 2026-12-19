@@ -23,7 +23,7 @@ pub(super) fn match_expression(
     }
     let name = immutable_global_root(context.model, identifier)?;
     let kind = if ROBLOX_ROOTS.contains(&name) {
-        NameKind::Default
+        NameKind::WeakRoot
     } else if is_roblox_service(name) {
         NameKind::Service
     } else {
