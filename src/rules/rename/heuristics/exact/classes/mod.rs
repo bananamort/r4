@@ -75,7 +75,7 @@ mod test {
     }
 
     #[test]
-    fn child_class_lookups_qualify_distinct_named_receivers() {
+    fn child_class_lookups_qualify_distinct_receivers_and_fail_closed_when_unresolved() {
         let code = r#"
             local mainTarget: Instance = nil
             local otherTarget: Instance = nil
@@ -99,12 +99,61 @@ mod test {
             Some("otherTargetFrame")
         );
 
-        assert_eq!(
-            suggested_name(
-                "local x: Instance = nil\nlocal a = x:FindFirstChildWhichIsA(\"Frame\")"
-            )
-            .as_deref(),
-            Some("frame")
-        );
+        for (case, expected) in [
+            (
+                "local x: Instance = nil\nlocal a = x:FindFirstChildWhichIsA(\"Frame\")",
+                None,
+            ),
+            (
+                "local sp: Instance = nil\nlocal a = sp.Parent:FindFirstChildOfClass(\"Humanoid\")",
+                None,
+            ),
+            (
+                "local foo: Instance = nil\nlocal a = foo.bar:FindFirstChildOfClass(\"Humanoid\")",
+                None,
+            ),
+            (
+                "local a = script.Parent:FindFirstChildOfClass(\"Tool\")",
+                Some("tool"),
+            ),
+            (
+                "local a = script:FindFirstChildOfClass(\"ModuleScript\")",
+                Some("moduleScript"),
+            ),
+            (
+                "local a = game.Workspace:FindFirstChildOfClass(\"BillboardGui\")",
+                Some("billboardGui"),
+            ),
+            (
+                "local v0 = workspace\nlocal a = v0:FindFirstChildOfClass(\"BillboardGui\")",
+                Some("billboardGui"),
+            ),
+            (
+                "local v0 = game:GetService(\"StarterPlayer\")\nlocal a = v0:FindFirstChildOfClass(\"StarterPlayerScripts\")",
+                Some("starterPlayerScripts"),
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal a = Players.LocalPlayer:FindFirstChildOfClass(\"PlayerGui\")",
+                Some("playerGui"),
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal v0 = Players.LocalPlayer\nlocal a = v0.Character:FindFirstChildOfClass(\"Humanoid\")",
+                Some("humanoid"),
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal v0 = Players.LocalPlayer\nlocal a = v0:FindFirstChildOfClass(\"PlayerGui\") or v0:WaitForChild(\"PlayerGui\", 600)",
+                Some("playerGui"),
+            ),
+            (
+                "local dealer: Player = nil\nlocal a = dealer.Character:FindFirstChildOfClass(\"Humanoid\")",
+                Some("dealerHumanoid"),
+            ),
+            (
+                "local hit: BasePart = nil\nlocal a = hit.Parent:FindFirstChildWhichIsA(\"Humanoid\")",
+                Some("hitHumanoid"),
+            ),
+        ] {
+            assert_eq!(suggested_name(case).as_deref(), expected, "`{case}`");
+        }
     }
 }

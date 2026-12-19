@@ -155,12 +155,19 @@ pub(crate) struct PropertyMatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Qualifier {
+    Symbol(SymbolId),
+    Text(String),
+    ExactText(&'static str),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct QualifiedMatch {
-    pub(crate) qualifier: Option<SymbolId>,
-    pub(crate) qualifier_text: Option<String>,
+    pub(crate) qualifier: Qualifier,
     pub(crate) base: String,
     pub(crate) origin: CandidateOrigin,
-    pub(crate) fallback_to_base: bool,
+    pub(crate) bare_qualifiers: &'static [&'static str],
+    pub(crate) rejected_qualifiers: &'static [&'static str],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -516,9 +523,11 @@ fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> 
     collector.candidates
 }
 
-const GENERIC_QUALIFIERS: &[&str] = &[
+pub(crate) const GENERIC_ENTITY_QUALIFIERS: &[&str] = &[
+    "char",
     "character",
     "game",
+    "humanoid",
     "instance",
     "localplayer",
     "model",
@@ -527,8 +536,10 @@ const GENERIC_QUALIFIERS: &[&str] = &[
     "part",
     "player",
     "position",
+    "ray",
     "root",
     "script",
+    "starterplayer",
     "workspace",
 ];
 
@@ -542,50 +553,44 @@ fn format_qualified_match(
     let base_exact = qualified.origin == CandidateOrigin::Exact;
     let style = compound_style(options);
 
-    if let Some(text) = &qualified.qualifier_text {
-        let qualifier_exact = !base_exact;
-        if let Some(name) = names::format_property_compound(
-            text,
-            qualifier_exact,
-            &qualified.base,
-            base_exact,
-            style,
-        ) {
-            return Some(name);
+    let (qualifier_name, qualifier_exact) = match &qualified.qualifier {
+        Qualifier::ExactText(text) => ((*text).to_owned(), true),
+        Qualifier::Text(text) => (text.clone(), false),
+        Qualifier::Symbol(symbol) => {
+            let name = suggested
+                .get(symbol)
+                .cloned()
+                .unwrap_or_else(|| model.symbol(*symbol).name.clone());
+            let exact = exact_receivers
+                .get(symbol)
+                .is_some_and(|exact| name == exact.as_str());
+            (name, exact)
         }
-    } else if let Some(symbol) = qualified.qualifier {
-        let qualifier_name = suggested
-            .get(&symbol)
-            .cloned()
-            .unwrap_or_else(|| model.symbol(symbol).name.clone());
-        if qualifier_name.len() >= 3
-            && !GENERIC_QUALIFIERS.contains(&qualifier_name.to_ascii_lowercase().as_str())
-        {
-            let qualifier_exact = exact_receivers
-                .get(&symbol)
-                .is_some_and(|exact| qualifier_name == exact.as_str());
-            if let Some(name) = names::format_property_compound(
-                &qualifier_name,
-                qualifier_exact,
-                &qualified.base,
-                base_exact,
-                style,
-            ) {
-                return Some(name);
-            }
-        }
-    }
+    };
 
-    if qualified.fallback_to_base {
-        format_candidate_name(
+    let lower = qualifier_name.to_ascii_lowercase();
+    if qualified.bare_qualifiers.contains(&lower.as_str()) {
+        return format_candidate_name(
             &qualified.base,
             qualified.origin,
             NameKind::Default,
             options,
-        )
-    } else {
-        None
+        );
     }
+
+    if !matches!(qualified.qualifier, Qualifier::ExactText(_))
+        && (qualifier_name.len() < 3 || qualified.rejected_qualifiers.contains(&lower.as_str()))
+    {
+        return None;
+    }
+
+    names::format_property_compound(
+        &qualifier_name,
+        qualifier_exact,
+        &qualified.base,
+        base_exact,
+        style,
+    )
 }
 
 fn compound_style(options: &HeuristicOptions) -> NamingStyle {

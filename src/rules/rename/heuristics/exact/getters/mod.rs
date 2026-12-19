@@ -153,46 +153,102 @@ mod test {
     }
 
     #[test]
-    fn argument_aware_getters_strip_boilerplate_and_reject_non_boilerplate_fields() {
+    fn argument_aware_getters_qualify_clean_arguments_and_fail_closed_on_unresolved() {
         for (code, expected) in [
             (
+                "local Players = game:GetService(\"Players\")\nlocal character: Model = nil\nlocal a = Players:GetPlayerFromCharacter(character)",
+                Some("player"),
+            ),
+            (
                 "local Players = game:GetService(\"Players\")\nlocal hit: Part = nil\nlocal a = Players:GetPlayerFromCharacter(hit.Parent)",
-                "hitPlayer",
+                Some("hitPlayer"),
             ),
             (
                 "local Players = game:GetService(\"Players\")\nlocal enemy: Player = nil\nlocal a = Players:GetPlayerFromCharacter(enemy.Character)",
-                "enemyPlayer",
+                Some("enemyPlayer"),
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal a = Players:GetPlayerFromCharacter(target.Parent)",
+                Some("targetPlayer"),
             ),
             (
                 "local Players = game:GetService(\"Players\")\nlocal foo = {}\nlocal a = Players:GetPlayerFromCharacter(foo.bar)",
-                "player",
+                None,
             ),
             (
                 "local Players = game:GetService(\"Players\")\nlocal sp = {}\nlocal a = Players:GetPlayerFromCharacter(sp.Parent)",
-                "player",
+                None,
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal a = Players:GetPlayerFromCharacter(script.Parent)",
+                None,
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal v10 = {}\nlocal a = Players:GetPlayerFromCharacter(v10.Parent)",
+                None,
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal child = {}\nlocal a = Players:GetPlayerFromCharacter(child.Part1.Parent)",
+                None,
+            ),
+            (
+                "local a = workspace:Raycast(origin, dir, params)",
+                Some("raycastResult"),
+            ),
+            (
+                "local a = workspace:Raycast(ray.Origin, ray.Direction, params)",
+                Some("raycastResult"),
+            ),
+            (
+                "local screenRay = {}\nlocal a = workspace:Raycast(screenRay.Origin, dir, params)",
+                Some("screenRaycastResult"),
             ),
             (
                 "local leftTarget: Part = nil\nlocal a = workspace:Raycast(leftTarget.Position, dir, params)",
-                "leftTargetRaycastResult",
+                Some("leftTargetRaycastResult"),
+            ),
+            (
+                "local l = {}\nlocal a = workspace:Raycast(l.Position, dir, params)",
+                None,
+            ),
+            (
+                "local part: Part = nil\nlocal a = workspace:Raycast(part.Position, dir, params)",
+                None,
+            ),
+            (
+                "local a = workspace:Raycast(origin + direction, dir, params)",
+                None,
             ),
             (
                 "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"Items\")",
-                "itemsDataStore",
+                Some("itemsDataStore"),
             ),
             (
                 "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"PlayerData\")",
-                "playerDataStore",
+                Some("playerDataStore"),
+            ),
+            (
+                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"Player\")",
+                Some("playerDataStore"),
             ),
             (
                 "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetOrderedDataStore(\"Score\")",
-                "scoreOrderedDataStore",
+                Some("scoreOrderedDataStore"),
             ),
             (
                 "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"_package/eryn.io/Cmdr\")",
-                "dataStore",
+                None,
+            ),
+            (
+                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetOrderedDataStore(\"LB\")",
+                None,
+            ),
+            (
+                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(keyName)",
+                None,
             ),
         ] {
-            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
+            assert_eq!(suggested_name(code).as_deref(), expected, "`{code}`");
         }
     }
 }

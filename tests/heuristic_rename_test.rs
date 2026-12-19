@@ -2806,3 +2806,45 @@ fn actor_container_and_receiver_aware_lookups_avoid_collisions() {
         "{output}"
     );
 }
+
+#[test]
+fn unresolved_argument_and_receiver_lookups_fail_closed_while_clean_chains_rename() {
+    let unresolved = r#"
+        local Players = game:GetService("Players")
+        local DataStoreService = game:GetService("DataStoreService")
+        local sp = {}
+        local a = Players:GetPlayerFromCharacter(sp.Parent)
+        local l = {}
+        local b = workspace:Raycast(l.Position, dir, params)
+        local x: Instance = nil
+        local c = x:FindFirstChildWhichIsA("Frame")
+        local d = DataStoreService:GetDataStore("_package/eryn.io/Cmdr")
+        return a, b, c, d
+    "#;
+    let (output, count) = rename(unresolved);
+    assert_eq!(
+        count, 0,
+        "unresolved qualifiers must fail closed for the LLM:\n{output}"
+    );
+
+    let stripped_touched = r#"
+        local Players = game:GetService("Players")
+        local part: BasePart = nil
+        part.Touched:Connect(function(v1)
+            local v2 = v1.Parent:FindFirstChildWhichIsA("Humanoid")
+            local v3 = Players:GetPlayerFromCharacter(v1.Parent)
+            return v2, v3
+        end)
+    "#;
+    let (output, count) = rename(stripped_touched);
+    assert_eq!(count, 3, "{output}");
+    assert!(output.contains("function(hit)"), "{output}");
+    assert!(
+        output.contains("local hitHumanoid = hit.Parent:FindFirstChildWhichIsA"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local hitPlayer = Players:GetPlayerFromCharacter(hit.Parent)"),
+        "{output}"
+    );
+}

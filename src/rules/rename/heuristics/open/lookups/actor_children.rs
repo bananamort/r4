@@ -5,7 +5,7 @@
 use crate::nodes::Expression;
 
 use super::super::super::support::{first_string_argument, method_call_parts, unwrap_expression};
-use super::super::super::{CandidateMatch, CandidateOrigin, MatchContext, QualifiedMatch};
+use super::super::super::{CandidateMatch, CandidateOrigin, MatchContext, QualifiedMatch, Qualifier};
 
 const ACTOR_CHILD_METHODS: &[&str] = &["FindFirstChild", "WaitForChild"];
 
@@ -26,10 +26,10 @@ pub(super) fn match_expression(
     }
     let name = first_string_argument(call)?;
     Some(CandidateMatch::Qualified(QualifiedMatch {
-        qualifier: None,
-        qualifier_text: Some("player".to_owned()),
+        qualifier: Qualifier::ExactText("player"),
         base: name,
         origin: CandidateOrigin::OpenString,
-        fallback_to_base: false,
+        bare_qualifiers: &[],
+        rejected_qualifiers: &[],
     }))
 }
