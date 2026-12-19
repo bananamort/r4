@@ -42,6 +42,11 @@ const PROPERTIES: &[PropertySpec] = &[
         name: "localPlayer",
     },
     PropertySpec {
+        property: "localPlayer",
+        receiver: Receiver::Service("Players"),
+        name: "localPlayer",
+    },
+    PropertySpec {
         property: "Character",
         receiver: Receiver::Class("Player"),
         name: "character",
@@ -324,5 +329,37 @@ mod test {
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
+    }
+
+    #[test]
+    fn legacy_lowercase_local_player_matches_players_service_only() {
+        let code = r#"
+            local Players = game:GetService("Players")
+            local a = Players.localPlayer
+            local b = a.Character
+            local c = b:FindFirstChildOfClass("Humanoid")
+            local d = a:GetMouse()
+            return a, b, c, d
+        "#;
+        let (block, model) = analyze_luau_with_tokens(code);
+        let suggestions: std::collections::HashMap<_, _> =
+            crate::rules::rename::heuristics::suggest_names(&block, &model)
+                .expect("legacy localPlayer program must suggest")
+                .into_iter()
+                .map(|suggestion| (suggestion.current_name, suggestion.suggested_name))
+                .collect();
+        assert_eq!(
+            suggestions.get("a").map(String::as_str),
+            Some("localPlayer")
+        );
+        assert_eq!(suggestions.get("b").map(String::as_str), Some("character"));
+        assert_eq!(suggestions.get("c").map(String::as_str), Some("humanoid"));
+        assert_eq!(suggestions.get("d").map(String::as_str), Some("mouse"));
+
+        assert_eq!(
+            suggested_name("local state = {}\nlocal a = state.localPlayer"),
+            None,
+            "plain tables must not match Players.localPlayer"
+        );
     }
 }

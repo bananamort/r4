@@ -130,31 +130,14 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local char: Model = nil\nlocal a = char:GetAttribute(\"ID\")",
             "local id = char:GetAttribute",
         ),
-        // Rule 5: require stems, including module styles.
-        (
-            "local a = require(script.Parent.InventoryManager)",
-            "local InventoryManager = require",
-        ),
-        (
-            "local a = require(ReplicatedStorage.Shared.Config.LevelSystemConfig)",
-            "local LevelSystemConfig = require",
-        ),
-        (
-            "local a = require(\"./utils/math_helpers\")",
-            "local math_helpers = require",
-        ),
-        (
-            "local a = require(\"@self/Modules/Registry\")",
-            "local Registry = require",
-        ),
-        (
-            "local a = require(\"./helpers/init\")",
-            "local helpers = require",
-        ),
         // Rule 6: singletons, getters and iterator roles.
         (
             "local Players = game:GetService(\"Players\")\nlocal a = Players.LocalPlayer",
             "local localPlayer = Players.LocalPlayer",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nlocal a = Players.localPlayer",
+            "local localPlayer = Players.localPlayer",
         ),
         (
             "local player: Player = nil\nlocal a = player.Character",
@@ -1014,39 +997,25 @@ fn naming_styles_and_module_styles_are_configurable() {
     );
     assert_eq!(count, 1);
     assert!(output.contains("local HumanoidHealth = humanoid.Health"));
-
-    let options = HeuristicOptions {
-        module_style: NamingStyle::PascalCase,
-        ..HeuristicOptions::default()
-    };
-    let (output, count) =
-        rename_with_options("local a = require(\"./utils/math_helpers\")", &options);
-    assert_eq!(count, 1);
-    assert!(output.contains("local MathHelpers = require"));
-
-    let options = HeuristicOptions {
-        module_style: NamingStyle::CamelCase,
-        ..HeuristicOptions::default()
-    };
-    let (output, count) =
-        rename_with_options("local a = require(\"./utils/math_helpers\")", &options);
-    assert_eq!(count, 1);
-    assert!(output.contains("local mathHelpers = require"));
 }
 
 #[test]
-fn preserve_keeps_mixed_separator_module_names() {
+fn preserve_keeps_mixed_separator_open_names() {
+    let options = HeuristicOptions {
+        naming_style: NamingStyle::Preserve,
+        ..HeuristicOptions::default()
+    };
     for (code, expected) in [
         (
-            "local a = require(\"./Inventory_v2\")",
-            "local Inventory_v2 = require",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"Inventory_v2\")",
+            "local Inventory_v2 = model:FindFirstChild",
         ),
         (
-            "local a = require(\"./myModule_helper\")",
-            "local myModule_helper = require",
+            "local model: Model = nil\nlocal a = model:FindFirstChild(\"myModule_helper\")",
+            "local myModule_helper = model:FindFirstChild",
         ),
     ] {
-        let (output, count) = rename(code);
+        let (output, count) = rename_with_options(code, &options);
         assert!(count > 0, "`{code}` produced no rename:\n{output}");
         assert!(
             output.contains(expected),
@@ -1056,63 +1025,102 @@ fn preserve_keeps_mixed_separator_module_names() {
 }
 
 #[test]
-fn dotted_require_names_respect_module_style() {
+fn require_and_loadstring_bindings_fail_closed() {
     let options = HeuristicOptions {
         module_style: NamingStyle::CamelCase,
         ..HeuristicOptions::default()
     };
-    for (path, expected) in [
-        ("./config.store", "configStore"),
-        ("./inventory.v2", "inventoryV2"),
-        ("./player.server.luau", "player"),
-        ("./hud.client.luau", "hud"),
-        ("telescope.builtin", "builtin"),
-        ("cjson.safe", "safe"),
-        ("socket.http", "http"),
+    for code in [
+        "local a = require(script.Parent.InventoryManager)",
+        "local a = require(ReplicatedStorage.Shared.Config.LevelSystemConfig)",
+        "local a = require(\"./utils/math_helpers\")",
+        "local a = require(\"@self/Modules/Registry\")",
+        "local a = require(\"./helpers/init\")",
+        "local a = require(\"./Utils/Init.luau\")",
+        "local a = require(\"../src/init\")",
+        "local a = require(\"cjson.safe\")",
+        "local a = require(\"gears.table\")",
+        "local a = require(\"test.functional.ui.screen\")",
+        "local a = require(\"nui.text\")",
+        "local a = require(\"telescope.builtin\")",
+        "local a = require(\"./config.store\")",
+        "local a = require(\"socket.http\")",
+        "local a = require(\"./player.server.luau\")",
+        "local a = require(\"./hud.client.luau\")",
+        "local a = require(\"./inventory.v2\")",
+        "local a = loadstring(game:HttpGet(repo .. \"Library.lua\"))()",
+        "local a = loadstring(game:HttpGet(repo .. \"addons/ThemeManager.lua\"))()",
     ] {
-        let code = format!("local a = require(\"{path}\")");
-        let (output, count) = rename_with_options(&code, &options);
-        assert!(count > 0, "`{code}` produced no rename:\n{output}");
-        assert!(
-            output.contains(&format!("local {expected} = require")),
-            "`{code}` did not contain `{expected}`:\n{output}"
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+        let (output, count) = rename_with_options(code, &options);
+        assert_eq!(
+            count, 0,
+            "`{code}` must fail closed regardless of module_style:\n{output}"
         );
     }
 
-    for rejected in ["..foo/", "..foo/bar", "./foo.bar", "./foo.v2"] {
-        let code = format!("local a = require(\"{rejected}\")");
-        let (_, count) = rename_with_options(&code, &options);
-        assert_eq!(count, 0, "`{code}` must fail closed");
+    let (output, count) = rename("local b = require\nlocal a = b(\"gw.core.config\")\nreturn a");
+    assert_eq!(count, 1, "only bare `require` alias may rename:\n{output}");
+    assert!(
+        output.contains("local require = require"),
+        "expected bare `require` alias rename:\n{output}"
+    );
+    assert!(
+        output.contains("local a = require('gw.core.config')")
+            || output.contains("local a = require(\"gw.core.config\")"),
+        "aliased `require` call must stay unrenamed:\n{output}"
+    );
+}
+
+#[test]
+fn unknown_title_case_child_names_fail_closed_instead_of_splitting() {
+    for child in [
+        "Highlight",
+        "Cooldown",
+        "FootstepSounds",
+        "Footsteps",
+        "DropdownButton",
+        "CheckpointEvent",
+        "Autocomplete",
+    ] {
+        let code = format!("local a = script:WaitForChild(\"{child}\")\nreturn a");
+        let (output, count) = rename(&code);
+        assert_eq!(
+            count, 0,
+            "unknown TitleCase `{child}` must fail closed rather than splitting:\n{output}"
+        );
     }
 }
 
 #[test]
-fn require_suffix_stripping_is_case_insensitive() {
-    let options = HeuristicOptions {
-        module_style: NamingStyle::CamelCase,
-        ..HeuristicOptions::default()
-    };
-    for (path, expected) in [
-        ("./Utils/Init.luau", "utils"),
-        ("./Utils/Init.Lua", "utils"),
-        ("./Hud/Client.LUAU", "hud"),
-        ("./Player.Server.Luau", "player"),
-        ("./Utils/INDEX.luau", "utils"),
-    ] {
-        let code = format!("local a = require(\"{path}\")");
-        let (output, count) = rename_with_options(&code, &options);
-        assert!(count > 0, "`{code}` produced no rename:\n{output}");
-        assert!(
-            output.contains(&format!("local {expected} = require")),
-            "`{code}` did not contain `{expected}`:\n{output}"
-        );
-    }
-
-    let (output, count) = rename("local a = require(\"./Utils/Init.luau\")");
-    assert!(count > 0, "the preserved stem must still rename:\n{output}");
+fn legacy_lowercase_local_player_tracks_downstream_character_and_humanoid() {
+    let code = r#"
+        local Players = game:GetService("Players")
+        local a = Players.localPlayer
+        local b = a.Character
+        if b then
+            local c = b:FindFirstChildOfClass("Humanoid")
+            return c
+        end
+    "#;
+    let (output, count) = rename(code);
+    assert_eq!(
+        count, 3,
+        "expected localPlayer/character/humanoid:\n{output}"
+    );
     assert!(
-        output.contains("local Utils = require"),
-        "preserve keeps the audited directory spelling:\n{output}"
+        output.contains("local localPlayer = Players.localPlayer"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local character = localPlayer.Character"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local humanoid = character:FindFirstChildOfClass('Humanoid')")
+            || output.contains("local humanoid = character:FindFirstChildOfClass(\"Humanoid\")"),
+        "{output}"
     );
 }
 
@@ -1362,11 +1370,28 @@ fn symbol_targeted_options_and_errors_are_stable() {
 
 #[test]
 fn contextual_binding_keywords_are_rejected_not_suffixed() {
-    for keyword in ["read", "write", "typeof"] {
-        let code = format!("local x = require(\"./{keyword}\")\nreturn x");
+    for keyword in ["read", "write"] {
+        let code = format!(
+            "local model: Model = nil\nlocal x = model:FindFirstChild(\"{keyword}\")\nreturn x"
+        );
         let (block, model) = analyze(&code);
 
         let suggestions = suggest_names(&block, &model)
+            .unwrap_or_else(|error| panic!("`{keyword}` must fail closed cleanly: {error}"));
+        assert!(
+            suggestions.is_empty(),
+            "`{keyword}` must not be suggested as a binding target: {suggestions:?}"
+        );
+    }
+
+    for keyword in ["read", "write", "typeof"] {
+        let (block, model) = analyze("local x = helper:Fetch()\nreturn x");
+        let options = HeuristicOptions {
+            naming_style: NamingStyle::Preserve,
+            custom_rules: vec![CustomHeuristicRule::new("Fetch", keyword)],
+            ..HeuristicOptions::default()
+        };
+        let suggestions = suggest_names_with_options(&block, &model, &options)
             .unwrap_or_else(|error| panic!("`{keyword}` must fail closed cleanly: {error}"));
         assert!(
             suggestions.is_empty(),
@@ -2413,36 +2438,6 @@ fn exact_open_string_and_none_contexts_are_distinct() {
         (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"maxhealth\")",
             "local maxHealth = model:FindFirstChild",
-        ),
-        (
-            "local a = require(\"./utils/math_helpers\")",
-            "local math_helpers = require",
-        ),
-        (
-            "local a = require(\"telescope.builtin\")",
-            "local builtin = require",
-        ),
-        ("local a = require(\"cjson.safe\")", "local safe = require"),
-        (
-            "local a = require(\"./config.store\")",
-            "local config_store = require",
-        ),
-        ("local a = require(\"socket.http\")", "local http = require"),
-        (
-            "local a = require(\"./player.server.luau\")",
-            "local player = require",
-        ),
-        (
-            "local a = require(\"./hud.client.luau\")",
-            "local hud = require",
-        ),
-        (
-            "local a = require(\"./inventory.v2\")",
-            "local inventory_v2 = require",
-        ),
-        (
-            "local a = require(\"./utils/init.luau\")",
-            "local utils = require",
         ),
     ] {
         let (output, count) = rename(code);

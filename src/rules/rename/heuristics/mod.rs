@@ -7,8 +7,7 @@
 //!
 //! Candidates are stratified cleanly across three directories:
 //! * `exact` matches closed language and Roblox engine specifications.
-//! * `open` matches user-authored child names, module paths, and non-API
-//!   properties.
+//! * `open` matches user-authored child names and non-API properties.
 //! * `sanitize` validates open strings with a single pure-string vocabulary
 //!   and n-gram decoder with zero AST/semantic imports.
 
@@ -23,7 +22,6 @@ mod tracker;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::modules::{require_naming_aliases, RequireNamingAliases};
 use crate::nodes::{
     is_valid_binding_identifier, Arguments, Block, Expression, FunctionCall, Prefix, Statement,
     VariableAssignment,
@@ -77,7 +75,7 @@ impl CustomHeuristicRule {
 pub struct HeuristicOptions {
     /// Style for services, properties, getters and callback parameters.
     pub naming_style: NamingStyle,
-    /// Style for `require(...)` module stems.
+    /// Reserved naming style retained for API compatibility.
     pub module_style: NamingStyle,
     /// Caller-defined patterns checked before the built-in catalog.
     pub custom_rules: Vec<CustomHeuristicRule>,
@@ -141,7 +139,6 @@ impl From<RenameError> for HeuristicError {
 pub(crate) enum NameKind {
     Default,
     Service,
-    Module,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +172,6 @@ pub(crate) struct MatchContext<'a, 'm> {
     pub(crate) model: &'m SemanticModel,
     pub(crate) tracker: &'a Tracker<'m>,
     pub(crate) options: &'a HeuristicOptions,
-    pub(crate) require_aliases: &'a RequireNamingAliases,
 }
 
 impl MatchContext<'_, '_> {
@@ -276,22 +272,16 @@ struct Candidate {
 struct Collector<'a> {
     model: &'a SemanticModel,
     options: &'a HeuristicOptions,
-    aliases: RequireNamingAliases,
     tracker: Tracker<'a>,
     seen: HashSet<SymbolId>,
     candidates: Vec<Candidate>,
 }
 
 impl<'a> Collector<'a> {
-    fn new(
-        model: &'a SemanticModel,
-        options: &'a HeuristicOptions,
-        aliases: RequireNamingAliases,
-    ) -> Self {
+    fn new(model: &'a SemanticModel, options: &'a HeuristicOptions) -> Self {
         Self {
             model,
             options,
-            aliases,
             tracker: Tracker::new(model),
             seen: HashSet::new(),
             candidates: Vec::new(),
@@ -303,7 +293,6 @@ impl<'a> Collector<'a> {
             model: self.model,
             tracker: &self.tracker,
             options: self.options,
-            require_aliases: &self.aliases,
         }
     }
 
@@ -495,8 +484,7 @@ fn first_argument(call: &FunctionCall) -> Option<&Expression> {
 }
 
 fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> Vec<Candidate> {
-    let aliases = require_naming_aliases(block, model);
-    let mut collector = Collector::new(model, options, aliases);
+    let mut collector = Collector::new(model, options);
     Walk::visit_block(block, &mut collector);
     collector.candidates
 }
@@ -515,10 +503,6 @@ fn format_candidate_name(
     options: &HeuristicOptions,
 ) -> Option<String> {
     let style = match kind {
-        NameKind::Module => match options.module_style {
-            NamingStyle::Conventional => NamingStyle::Preserve,
-            style => style,
-        },
         NameKind::Service => match options.naming_style {
             NamingStyle::Conventional => NamingStyle::PascalCase,
             style => style,
