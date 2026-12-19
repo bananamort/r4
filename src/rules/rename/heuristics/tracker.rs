@@ -156,7 +156,7 @@ impl<'a> Tracker<'a> {
         let property = field.get_field().get_name().as_str();
 
         match property {
-            "LocalPlayer" if receiver.is_service("Players") => {
+            "LocalPlayer" | "localPlayer" if receiver.is_service("Players") => {
                 Some(KnownInstance::Instance("Player".to_owned()))
             }
             "Character" if receiver.is_class("Player") => {
@@ -315,6 +315,10 @@ mod test {
         for (code, expected) in [
             ("local probe = game.workspace", instance("Workspace")),
             ("local probe = workspace.Terrain", instance("Terrain")),
+            (
+                "local probe = game:GetService(\"Players\").localPlayer",
+                instance("Player"),
+            ),
             (
                 "local probe = game:GetService(\"Workspace\"):FindFirstChildOfClass(\"Model\").PrimaryPart",
                 instance("BasePart"),

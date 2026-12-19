@@ -1155,4 +1155,22 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn unknown_title_case_words_are_not_split_at_lowercase_seams() {
+        for rejected in [
+            "Highlight",
+            "Cooldown",
+            "FootstepSounds",
+            "Footsteps",
+            "DropdownButton",
+            "CheckpointEvent",
+            "Autocomplete",
+        ] {
+            assert!(
+                inspect(rejected).is_none(),
+                "unknown TitleCase `{rejected}` must fail closed instead of splitting"
+            );
+        }
+    }
 }

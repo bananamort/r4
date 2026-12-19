@@ -90,7 +90,9 @@ pub(crate) fn is_word(token: &str) -> bool {
 /// Decodes one case/digit-delimited token into vocabulary pieces.
 ///
 /// An exact word, acronym, connector or single letter is returned unchanged so
-/// the formatter can preserve its source spelling. Otherwise the token must be
+/// the formatter can preserve its source spelling. Single TitleCase words that
+/// are absent from the vocabulary fail closed rather than splitting at
+/// lowercase seams. Otherwise an all-lowercase or all-uppercase token must be
 /// a plausible concatenation of at least two pieces, at least one of which is
 /// four characters or longer. Every piece must be vocabulary-backed, and a
 /// multi-piece split must contain at least one calibrated strong bigram (or a
@@ -104,10 +106,16 @@ pub(crate) fn decode(token: &str) -> Option<Vec<String>> {
     if token.len() == 1 || is_word(&lower) || is_acronym(&lower) || is_connector(&lower) {
         return Some(vec![token.to_owned()]);
     }
-    if token.len() < 4 {
+    if token.len() < 4 || is_title_case(token) {
         return None;
     }
     segment(&lower)
+}
+
+fn is_title_case(token: &str) -> bool {
+    let mut bytes = token.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_uppercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase())
 }
 
 fn segment(token: &str) -> Option<Vec<String>> {
@@ -546,5 +554,33 @@ mod tests {
         ] {
             assert!(decode(token).is_none(), "`{token}` must not decode");
         }
+    }
+
+    #[test]
+    fn unknown_title_case_words_fail_closed_without_splitting() {
+        for token in [
+            "Highlight",
+            "Cooldown",
+            "Footstep",
+            "Footsteps",
+            "Dropdown",
+            "Checkpoint",
+            "Autocomplete",
+            "Moonlight",
+        ] {
+            assert_eq!(
+                decode(token),
+                None,
+                "unknown TitleCase `{token}` must not be split on lowercase seams"
+            );
+        }
+        assert_eq!(
+            decode("maxhealth"),
+            Some(vec!["max".to_owned(), "health".to_owned()])
+        );
+        assert_eq!(
+            decode("POWERTYPE"),
+            Some(vec!["power".to_owned(), "type".to_owned()])
+        );
     }
 }
