@@ -1363,3 +1363,71 @@ fn captured_outer_reads_inside_later_inner_scope_conflict() {
         assert_eq!(error.code(), "rename/conflict", "{from} -> {to}");
     }
 }
+
+#[test]
+fn read_only_global_aliases_allow_their_own_global_name_when_stable() {
+    for (code, from, to) in [
+        (
+            "local b = script\nrepeat wait(0) until script and script.Parent\nlocal c = b.Parent\nreturn c",
+            "b",
+            "script",
+        ),
+        (
+            "local h = workspace\nreturn workspace, h",
+            "h",
+            "workspace",
+        ),
+        ("local b = next\nreturn next(t), b(t)", "b", "next"),
+        (
+            "local b = script\nlocal function read() return script end\nreturn b, read",
+            "b",
+            "script",
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        rename_symbol(&mut block, &model, symbol, to).unwrap_or_else(|error| {
+            panic!("immutable stable global alias must rename ({from} -> {to}): {error}")
+        });
+        assert_renamed_code_reanalyzes(&block);
+    }
+
+    for (code, from, to) in [
+        (
+            "local b = script\nb = other\nreturn script, b",
+            "b",
+            "script",
+        ),
+        (
+            "local b = script\nscript = other\nreturn script, b",
+            "b",
+            "script",
+        ),
+        (
+            "local _ENV = env\nlocal b = script\nreturn script, b",
+            "b",
+            "script",
+        ),
+        (
+            "local b = require(\"gears.table\")\ntable.insert(t, 1)\nreturn b",
+            "b",
+            "table",
+        ),
+        (
+            "local oldError = error\nlocal function error(m) oldError(m) end\nreturn error",
+            "oldError",
+            "error",
+        ),
+        (
+            "local script = 123\nlocal b = script\nreturn script, b",
+            "b",
+            "script",
+        ),
+    ] {
+        let (mut block, model) = analyze(code);
+        let symbol = local_symbol(&model, from);
+        let error = rename_symbol(&mut block, &model, symbol, to)
+            .expect_err("unsafe global alias or shadow must still conflict");
+        assert_eq!(error.code(), "rename/conflict", "`{code}`");
+    }
+}

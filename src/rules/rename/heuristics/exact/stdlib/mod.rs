@@ -50,6 +50,10 @@ pub(super) enum NamingPolicy {
     Prefixed,
 }
 
+pub(crate) fn is_stdlib_table_name(name: &str) -> bool {
+    globals::STDLIB_TABLES.contains(&name)
+}
+
 pub(super) fn contains(sorted: &[&str], value: &str) -> bool {
     sorted.binary_search(&value).is_ok()
 }

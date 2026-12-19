@@ -76,7 +76,10 @@ fn is_all_caps(name: &str) -> bool {
 
 #[cfg(test)]
 mod test {
-    use super::super::catalog::{is_roblox_api_method, ROBLOX_API_METHODS, ROBLOX_API_PROPERTIES};
+    use super::super::catalog::{
+        is_roblox_api_event, is_roblox_api_method, ROBLOX_API_EVENTS, ROBLOX_API_METHODS,
+        ROBLOX_API_PROPERTIES,
+    };
     use super::*;
     use crate::rules::test_support::analyze_luau_with_tokens;
 
@@ -86,6 +89,20 @@ mod test {
             .windows(2)
             .all(|pair| pair[0] < pair[1]));
         assert!(ROBLOX_API_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(ROBLOX_API_EVENTS.windows(2).all(|pair| pair[0] < pair[1]));
+        for event in [
+            "Touched",
+            "PlayerAdded",
+            "CharacterAdded",
+            "OnServerEvent",
+            "Heartbeat",
+        ] {
+            assert!(
+                is_roblox_api_event(event),
+                "`{event}` must be in ROBLOX_API_EVENTS"
+            );
+        }
+        assert!(!is_roblox_api_event("Handle"));
         for property in [
             "CastShadow",
             "AssemblyLinearVelocity",
