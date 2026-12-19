@@ -20,7 +20,8 @@ pub(crate) fn match_expression(
     expression: &Expression,
 ) -> Option<CandidateMatch> {
     let (receiver, instance, property) = extract_instance_member(context, expression)?;
-    if is_roblox_api_property(&property)
+    if property.starts_with('_')
+        || is_roblox_api_property(&property)
         || is_roblox_api_method(&property)
         || is_roblox_api_event(&property)
     {
