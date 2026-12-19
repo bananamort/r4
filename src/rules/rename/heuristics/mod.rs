@@ -824,9 +824,7 @@ fn candidate_preferred_name(
         CandidateKind::Qualified(qualified) => {
             format_qualified_match(qualified, suggested, exact_receivers, model, options)?
         }
-        CandidateKind::ChildLookup(child) => {
-            format_child_lookup(child, suggested, model, options)?
-        }
+        CandidateKind::ChildLookup(child) => format_child_lookup(child, suggested, model, options)?,
     };
     let is_stdlib_global = matches!(
         &candidate.kind,

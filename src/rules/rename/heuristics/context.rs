@@ -553,7 +553,8 @@ impl IndexBuilder<'_> {
             } else {
                 format!("local {}", variable.get_identifier().get_name())
             };
-            self.index.record_declaration(self.model, symbol, decl, refs);
+            self.index
+                .record_declaration(self.model, symbol, decl, refs);
         }
 
         let mut rhs_refs = Vec::new();
@@ -605,7 +606,10 @@ impl IndexBuilder<'_> {
         }
         let header = format!("function {header_name}({})", params.join(", "));
         let mut name_refs = Vec::new();
-        if let Some(base) = self.model.resolve_identifier(function.get_name().get_name()) {
+        if let Some(base) = self
+            .model
+            .resolve_identifier(function.get_name().get_name())
+        {
             if is_renamable_symbol(self.model, base) {
                 name_refs.push(base);
                 self.index.record_forward_usage(base, header.clone());
@@ -613,8 +617,12 @@ impl IndexBuilder<'_> {
         }
         for param in function.iter_parameters() {
             if let Some(symbol) = self.model.resolve_identifier(param.get_identifier()) {
-                self.index
-                    .record_declaration(self.model, symbol, header.clone(), name_refs.clone());
+                self.index.record_declaration(
+                    self.model,
+                    symbol,
+                    header.clone(),
+                    name_refs.clone(),
+                );
             }
         }
     }
@@ -657,10 +665,7 @@ impl IndexBuilder<'_> {
             .iter_identifiers()
             .map(|id| id.get_identifier().get_name().as_str())
             .collect();
-        let exprs: Vec<String> = for_stmt
-            .iter_expressions()
-            .map(render_expression)
-            .collect();
+        let exprs: Vec<String> = for_stmt.iter_expressions().map(render_expression).collect();
         let header = format!("for {} in {} do", names.join(", "), exprs.join(", "));
         let mut refs = Vec::new();
         for expr in for_stmt.iter_expressions() {
@@ -1073,15 +1078,21 @@ mod test {
         let options = HeuristicOptions::default();
 
         assert_eq!(
-            index.inferred_export_name(named(&model, "v0"), &options).as_deref(),
+            index
+                .inferred_export_name(named(&model, "v0"), &options)
+                .as_deref(),
             Some("runner")
         );
         assert_eq!(
-            index.inferred_export_name(named(&model, "v1"), &options).as_deref(),
+            index
+                .inferred_export_name(named(&model, "v1"), &options)
+                .as_deref(),
             Some("settingsStore")
         );
         assert_eq!(
-            index.inferred_export_name(named(&model, "helper"), &options).as_deref(),
+            index
+                .inferred_export_name(named(&model, "helper"), &options)
+                .as_deref(),
             Some("helper")
         );
 
@@ -1092,7 +1103,10 @@ mod test {
 
         let count = named(&model, "count");
         let count_ctx = index.extract_context(&model, count, &SymbolContextOptions::default());
-        assert!(count_ctx.forward_usages.iter().any(|line| line.contains("for i =")));
+        assert!(count_ctx
+            .forward_usages
+            .iter()
+            .any(|line| line.contains("for i =")));
     }
 
     #[test]

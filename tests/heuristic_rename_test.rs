@@ -3115,7 +3115,10 @@ fn multi_node_exports_same_name_child_guard_and_weak_root_preservation() {
         output.contains("local b = checkpoint:WaitForChild"),
         "{output}"
     );
-    assert!(output.contains("local frame = script:WaitForChild"), "{output}");
+    assert!(
+        output.contains("local frame = script:WaitForChild"),
+        "{output}"
+    );
     assert!(output.contains("local d = frame:WaitForChild"), "{output}");
 }
 

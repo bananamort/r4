@@ -174,20 +174,20 @@ where
 
         let context = extract_symbol_context(block, &model, symbol, &options.context)?;
         if let Some(candidate) = resolver(&context) {
-            if !candidate.is_empty() && candidate != current_name {
-                if rename_symbol_with_options(block, &model, symbol, &candidate, &options.rename)
+            if !candidate.is_empty()
+                && candidate != current_name
+                && rename_symbol_with_options(block, &model, symbol, &candidate, &options.rename)
                     .is_ok()
-                {
-                    report.resolver_renames += 1;
-                    report.events.push(RenameEvent {
-                        symbol,
-                        previous_name: current_name,
-                        new_name: candidate,
-                        source: RenameSource::Resolver,
-                    });
-                    model = analyzer.analyze(block)?;
-                    continue;
-                }
+            {
+                report.resolver_renames += 1;
+                report.events.push(RenameEvent {
+                    symbol,
+                    previous_name: current_name,
+                    new_name: candidate,
+                    source: RenameSource::Resolver,
+                });
+                model = analyzer.analyze(block)?;
+                continue;
             }
         }
 
@@ -254,7 +254,7 @@ mod test {
     #[test]
     fn hybrid_error_display_code_and_source_delegate_cleanly() {
         let heuristic_error = HybridRenameError::from(HeuristicError::UnknownSymbol);
-        assert_eq!(heuristic_error.code(), "heuristic/unknown-symbol");
+        assert_eq!(heuristic_error.code(), "heuristic-naming/unknown-symbol");
         assert!(!heuristic_error.to_string().is_empty());
         assert!(std::error::Error::source(&heuristic_error).is_some());
 

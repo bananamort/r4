@@ -64,7 +64,9 @@ pub fn classify_unresolved_bindings(
         if depends_on.is_empty() {
             result.independent.push(symbol);
         } else {
-            result.dependent.push(DependentBinding { symbol, depends_on });
+            result
+                .dependent
+                .push(DependentBinding { symbol, depends_on });
         }
     }
 
