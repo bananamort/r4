@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::nodes::{
-    is_valid_binding_identifier, Arguments, Block, Expression, FunctionCall, Prefix, Statement,
+    is_valid_binding_identifier, Block, Expression, FunctionCall, Prefix, Statement,
     VariableAssignment,
 };
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
@@ -155,6 +155,15 @@ pub(crate) struct PropertyMatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QualifiedMatch {
+    pub(crate) qualifier: Option<SymbolId>,
+    pub(crate) qualifier_text: Option<String>,
+    pub(crate) base: String,
+    pub(crate) origin: CandidateOrigin,
+    pub(crate) fallback_to_base: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateMatch {
     Plain {
         text: String,
@@ -162,6 +171,7 @@ pub(crate) enum CandidateMatch {
         kind: NameKind,
     },
     Property(PropertyMatch),
+    Qualified(QualifiedMatch),
 }
 
 pub(crate) fn plain(text: String, origin: CandidateOrigin, kind: NameKind) -> CandidateMatch {
@@ -185,15 +195,22 @@ impl MatchContext<'_, '_> {
         let expression = support::unwrap_expression(expression);
         self.match_plain_core(expression)
             .or_else(|| match_exact_property(self, expression).map(CandidateMatch::Property))
-            .or_else(|| match_open_property(self, expression).map(CandidateMatch::Property))
+            .or_else(|| match_open_property(self, expression))
     }
 
-    /// Formats a plain match for chain-agreement checks.
+    /// Formats a plain or qualified match for chain-agreement checks.
     pub(crate) fn format_match(&self, candidate: &CandidateMatch) -> Option<String> {
         match candidate {
             CandidateMatch::Plain { text, origin, kind } => {
                 format_candidate_name(text, *origin, *kind, self.options)
             }
+            CandidateMatch::Qualified(qualified) => format_qualified_match(
+                qualified,
+                &HashMap::new(),
+                &HashMap::new(),
+                self.model,
+                self.options,
+            ),
             CandidateMatch::Property(_) => None,
         }
     }
@@ -232,17 +249,18 @@ impl MatchContext<'_, '_> {
 
 impl CustomHeuristicRule {
     fn matches(&self, context: &MatchContext<'_, '_>, expression: &Expression) -> bool {
-        let (member, prefix) = match support::unwrap_expression(expression) {
-            Expression::Call(call) => {
-                let Some((method, prefix)) = support::method_call_parts(call) else {
-                    return false;
-                };
-                (method.get_name(), prefix)
-            }
-            Expression::Field(field) => (field.get_field().get_name(), field.get_prefix()),
-            _ => return false,
+        let unwrapped = support::unwrap_expression(expression);
+        let (member, prefix) = if let Expression::Call(call) = unwrapped {
+            let Some((method, prefix)) = support::method_call_parts(call) else {
+                return false;
+            };
+            (method.get_name().clone(), prefix)
+        } else if let Some((prefix, member)) = support::member_access(unwrapped) {
+            (member, prefix)
+        } else {
+            return false;
         };
-        if member != &self.member {
+        if member != self.member {
             return false;
         }
         match &self.receiver {
@@ -260,6 +278,7 @@ enum CandidateKind {
         kind: NameKind,
     },
     Property(PropertyMatch),
+    Qualified(QualifiedMatch),
 }
 
 #[derive(Debug)]
@@ -334,6 +353,18 @@ impl<'a> Collector<'a> {
         });
     }
 
+    fn push_qualified_candidate(&mut self, symbol: SymbolId, qualified: QualifiedMatch) {
+        if !self.seen.insert(symbol) {
+            return;
+        }
+        let current_name = self.model.symbol(symbol).name.clone();
+        self.candidates.push(Candidate {
+            symbol,
+            current_name,
+            kind: CandidateKind::Qualified(qualified),
+        });
+    }
+
     fn collect_local(&mut self, assignment: &VariableAssignment) {
         for (variable, value) in assignment.iter_variables().zip(assignment.iter_values()) {
             let Some(symbol) = self.model.resolve_identifier(variable.get_identifier()) else {
@@ -357,6 +388,9 @@ impl<'a> Collector<'a> {
                 }
                 Some(CandidateMatch::Property(property)) => {
                     self.push_property_candidate(symbol, property);
+                }
+                Some(CandidateMatch::Qualified(qualified)) => {
+                    self.push_qualified_candidate(symbol, qualified);
                 }
                 None => {}
             }
@@ -423,7 +457,7 @@ impl<'a> Collector<'a> {
                 .model
                 .identifier_resolves_to_global(identifier, identifier.get_name())
         {
-            let inner = first_argument(call)?;
+            let inner = support::first_argument(call)?;
             return self.iterator_call(inner);
         }
         Some(call)
@@ -476,17 +510,75 @@ impl ImmutableProcessor for Collector<'_> {
     }
 }
 
-fn first_argument(call: &FunctionCall) -> Option<&Expression> {
-    match call.get_arguments() {
-        Arguments::Tuple(tuple) => tuple.iter_values().next(),
-        Arguments::String(_) | Arguments::Table(_) => None,
-    }
-}
-
 fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> Vec<Candidate> {
     let mut collector = Collector::new(model, options);
     Walk::visit_block(block, &mut collector);
     collector.candidates
+}
+
+const GENERIC_QUALIFIERS: &[&str] = &[
+    "character",
+    "game",
+    "instance",
+    "localplayer",
+    "model",
+    "origin",
+    "parent",
+    "part",
+    "player",
+    "position",
+    "root",
+    "script",
+    "workspace",
+];
+
+fn format_qualified_match(
+    qualified: &QualifiedMatch,
+    suggested: &HashMap<SymbolId, String>,
+    exact_receivers: &HashMap<SymbolId, String>,
+    model: &SemanticModel,
+    options: &HeuristicOptions,
+) -> Option<String> {
+    let base_exact = qualified.origin == CandidateOrigin::Exact;
+    let style = compound_style(options);
+
+    if let Some(text) = &qualified.qualifier_text {
+        let qualifier_exact = !base_exact;
+        if let Some(name) = names::format_property_compound(
+            text,
+            qualifier_exact,
+            &qualified.base,
+            base_exact,
+            style,
+        ) {
+            return Some(name);
+        }
+    } else if let Some(symbol) = qualified.qualifier {
+        let qualifier_name = suggested
+            .get(&symbol)
+            .cloned()
+            .unwrap_or_else(|| model.symbol(symbol).name.clone());
+        if !GENERIC_QUALIFIERS.contains(&qualifier_name.to_ascii_lowercase().as_str()) {
+            let qualifier_exact = exact_receivers
+                .get(&symbol)
+                .is_some_and(|exact| qualifier_name == exact.as_str());
+            if let Some(name) = names::format_property_compound(
+                &qualifier_name,
+                qualifier_exact,
+                &qualified.base,
+                base_exact,
+                style,
+            ) {
+                return Some(name);
+            }
+        }
+    }
+
+    if qualified.fallback_to_base {
+        format_candidate_name(&qualified.base, qualified.origin, NameKind::Default, options)
+    } else {
+        None
+    }
 }
 
 fn compound_style(options: &HeuristicOptions) -> NamingStyle {
@@ -520,6 +612,7 @@ fn format_candidate_name(
 
 fn exact_receiver_names(
     candidates: &[Candidate],
+    model: &SemanticModel,
     options: &HeuristicOptions,
 ) -> HashMap<SymbolId, String> {
     candidates
@@ -531,6 +624,10 @@ fn exact_receiver_names(
                 kind,
             } => format_candidate_name(text, CandidateOrigin::Exact, *kind, options)
                 .map(|name| (candidate.symbol, name)),
+            CandidateKind::Qualified(qualified) if qualified.origin == CandidateOrigin::Exact => {
+                format_qualified_match(qualified, &HashMap::new(), &HashMap::new(), model, options)
+                    .map(|name| (candidate.symbol, name))
+            }
             _ => None,
         })
         .collect()
@@ -563,6 +660,9 @@ fn candidate_preferred_name(
                 compound_style(options),
             )?
         }
+        CandidateKind::Qualified(qualified) => {
+            format_qualified_match(qualified, suggested, exact_receivers, model, options)?
+        }
     };
     (name != ENVIRONMENT_NAME && is_valid_binding_identifier(&name)).then_some(name)
 }
@@ -584,7 +684,7 @@ pub fn suggest_names_with_options(
 ) -> Result<Vec<NameSuggestion>, HeuristicError> {
     validate_identifiers(block, model)?;
     let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_names(&candidates, options);
+    let exact_receivers = exact_receiver_names(&candidates, model, options);
     let mut suggested_by_symbol = HashMap::new();
     let mut suggestions = Vec::new();
 
@@ -634,7 +734,7 @@ pub fn suggest_symbol_name_with_options(
     validate_identifiers(block, model)?;
 
     let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_names(&candidates, options);
+    let exact_receivers = exact_receiver_names(&candidates, model, options);
     let Some(candidate) = candidates
         .iter()
         .find(|candidate| candidate.symbol == symbol)
@@ -664,6 +764,7 @@ mod test {
                     CandidateOrigin::OpenString
                 }
             }
+            CandidateKind::Qualified(qualified) => qualified.origin,
         }
     }
 

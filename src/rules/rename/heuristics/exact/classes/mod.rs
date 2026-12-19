@@ -1,42 +1,24 @@
-//! Rule 3: closed engine class lookups (`*OfClass` / `*WhichIsA`).
+//! Rule 3: closed engine class lookups (`*OfClass` / `*WhichIsA`), split into
+//! ancestor lookups and receiver-aware child lookups.
+
+mod ancestors;
+mod children;
 
 use crate::nodes::Expression;
 
-use super::super::support::{first_string_argument, method_call_parts, unwrap_expression};
-use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
-use super::catalog::is_roblox_class;
-
-const CLASS_METHODS: &[&str] = &[
-    "FindFirstChildOfClass",
-    "FindFirstChildWhichIsA",
-    "FindFirstAncestorOfClass",
-    "FindFirstAncestorWhichIsA",
-];
+use super::super::{CandidateMatch, MatchContext};
 
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
     expression: &Expression,
 ) -> Option<CandidateMatch> {
-    let Expression::Call(call) = unwrap_expression(expression) else {
-        return None;
-    };
-    let (method, prefix) = method_call_parts(call)?;
-    let receiver = context.tracker.infer_prefix(prefix)?;
-    if !receiver.is_any_instance() {
-        return None;
-    }
-
-    let method = method.get_name().as_str();
-    if !CLASS_METHODS.contains(&method) {
-        return None;
-    }
-    let class = first_string_argument(call)?;
-    is_roblox_class(&class).then_some(plain(class, CandidateOrigin::Exact, NameKind::Default))
+    ancestors::match_expression(context, expression)
+        .or_else(|| children::match_expression(context, expression))
 }
 
 #[cfg(test)]
 mod test {
-    use super::*;
+    use super::super::catalog::is_roblox_class;
     use crate::rules::test_support::analyze_luau_with_tokens;
 
     fn suggested_name(code: &str) -> Option<String> {
@@ -90,5 +72,39 @@ mod test {
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
+    }
+
+    #[test]
+    fn child_class_lookups_qualify_distinct_named_receivers() {
+        let code = r#"
+            local mainTarget: Instance = nil
+            local otherTarget: Instance = nil
+            local a = mainTarget:FindFirstChildWhichIsA("Frame")
+            local b = otherTarget:FindFirstChildWhichIsA("Frame")
+            return a, b
+        "#;
+        let (block, model) = analyze_luau_with_tokens(code);
+        let suggestions: std::collections::HashMap<_, _> =
+            crate::rules::rename::heuristics::suggest_names(&block, &model)
+                .expect("receiver-qualified class lookups must suggest")
+                .into_iter()
+                .map(|suggestion| (suggestion.current_name, suggestion.suggested_name))
+                .collect();
+        assert_eq!(
+            suggestions.get("a").map(String::as_str),
+            Some("mainTargetFrame")
+        );
+        assert_eq!(
+            suggestions.get("b").map(String::as_str),
+            Some("otherTargetFrame")
+        );
+
+        assert_eq!(
+            suggested_name(
+                "local x: Instance = nil\nlocal a = x:FindFirstChildWhichIsA(\"Frame\")"
+            )
+            .as_deref(),
+            Some("frame")
+        );
     }
 }

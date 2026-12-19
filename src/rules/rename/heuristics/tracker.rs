@@ -6,11 +6,14 @@
 
 use std::collections::HashMap;
 
-use crate::nodes::{Arguments, Expression, FieldExpression, FunctionCall, Prefix, Type};
+use crate::nodes::{Arguments, Expression, FunctionCall, Prefix, Type};
 use crate::semantic::{SemanticModel, SymbolId};
 
-use super::exact::catalog::{is_roblox_class, is_roblox_service};
-use super::support::{first_string_argument, method_call_parts, single_string_argument};
+use super::exact::catalog::{canonical_service_name, is_roblox_class, is_roblox_service};
+use super::support::{
+    constant_string, first_string_argument, method_call_parts, prefix_member_access,
+    single_string_argument,
+};
 
 /// What the heuristic pass knows about a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +90,11 @@ impl<'a> Tracker<'a> {
                 .infer_type(cast.get_type())
                 .or_else(|| self.infer_expression(cast.get_expression())),
             Expression::Identifier(identifier) => self.infer_identifier(identifier),
-            Expression::Field(field) => self.infer_field(field),
+            Expression::Field(field) => {
+                self.infer_member(field.get_prefix(), field.get_field().get_name())
+            }
+            Expression::Index(index) => constant_string(index.get_index())
+                .and_then(|key| self.infer_member(index.get_prefix(), &key)),
             Expression::Call(call) => self.infer_call(call),
             Expression::Binary(binary) if binary.operator() == crate::nodes::BinaryOperator::Or => {
                 let left = self.infer_expression(binary.left())?;
@@ -101,10 +108,14 @@ impl<'a> Tracker<'a> {
     pub(crate) fn infer_prefix(&self, prefix: &Prefix) -> Option<KnownInstance> {
         match prefix {
             Prefix::Identifier(identifier) => self.infer_identifier(identifier),
-            Prefix::Field(field) => self.infer_field(field),
+            Prefix::Field(field) => {
+                self.infer_member(field.get_prefix(), field.get_field().get_name())
+            }
+            Prefix::Index(index) => constant_string(index.get_index())
+                .and_then(|key| self.infer_member(index.get_prefix(), &key)),
             Prefix::Call(call) => self.infer_call(call),
             Prefix::Parenthese(parenthese) => self.infer_expression(parenthese.inner_expression()),
-            Prefix::Index(_) | Prefix::TypeInstantiation(_) => None,
+            Prefix::TypeInstantiation(_) => None,
         }
     }
 
@@ -151,9 +162,8 @@ impl<'a> Tracker<'a> {
         }
     }
 
-    fn infer_field(&self, field: &FieldExpression) -> Option<KnownInstance> {
-        let receiver = self.infer_prefix(field.get_prefix())?;
-        let property = field.get_field().get_name().as_str();
+    fn infer_member(&self, prefix: &Prefix, property: &str) -> Option<KnownInstance> {
+        let receiver = self.infer_prefix(prefix)?;
 
         match property {
             "LocalPlayer" | "localPlayer" if receiver.is_service("Players") => {
@@ -180,8 +190,8 @@ impl<'a> Tracker<'a> {
             "PrimaryPart" if receiver.is_class("Model") || receiver.is_class("WorldModel") => {
                 Some(KnownInstance::Instance("BasePart".to_owned()))
             }
-            service if receiver.is_data_model() && is_roblox_service(service) => {
-                Some(KnownInstance::Service(service.to_owned()))
+            service if receiver.is_data_model() => {
+                canonical_service_name(service).map(KnownInstance::Service)
             }
             _ => None,
         }
@@ -223,13 +233,11 @@ impl<'a> Tracker<'a> {
                     .filter(|receiver| receiver.is_service("TweenService"))
                     .map(|_| KnownInstance::Instance("Tween".to_owned())),
                 "Wait" => {
-                    let Prefix::Field(event) = prefix else {
-                        return None;
-                    };
-                    if event.get_field().get_name() != "CharacterAdded" {
+                    let (base, event_name) = prefix_member_access(prefix)?;
+                    if event_name != "CharacterAdded" {
                         return None;
                     }
-                    self.infer_prefix(event.get_prefix())
+                    self.infer_prefix(base)
                         .filter(|receiver| receiver.is_class("Player"))
                         .map(|_| KnownInstance::Instance("Model".to_owned()))
                 }
@@ -251,11 +259,11 @@ impl<'a> Tracker<'a> {
             }
         }
 
-        if let Prefix::Field(field) = call.get_prefix() {
-            let Prefix::Identifier(namespace) = field.get_prefix() else {
+        if let Some((base, member)) = prefix_member_access(call.get_prefix()) {
+            let Prefix::Identifier(namespace) = base else {
                 return None;
             };
-            if field.get_field().get_name() == "new"
+            if member == "new"
                 && self
                     .model
                     .identifier_resolves_to_global(namespace, "Instance")
@@ -319,6 +327,15 @@ mod test {
                 "local probe = game:GetService(\"Players\").localPlayer",
                 instance("Player"),
             ),
+            (
+                "local probe = game[\"Run Service\"]",
+                Some(KnownInstance::Service("RunService".to_owned())),
+            ),
+            (
+                "local probe = game[\"Players\"][\"LocalPlayer\"]",
+                instance("Player"),
+            ),
+            ("local probe = Instance[\"new\"](\"Part\")", instance("Part")),
             (
                 "local probe = game:GetService(\"Workspace\"):FindFirstChildOfClass(\"Model\").PrimaryPart",
                 instance("BasePart"),

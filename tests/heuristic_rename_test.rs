@@ -169,7 +169,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ),
         (
             "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"PlayerData\")",
-            "local dataStore = DataStoreService:GetDataStore",
+            "local playerDataStore = DataStoreService:GetDataStore",
         ),
         (
             "local a = workspace:GetPartBoundsInBox(cf, size, params)",
@@ -203,11 +203,11 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local CollectionService = game:GetService(\"CollectionService\")\nfor _, a in CollectionService:GetTags(instance) do print(a) end",
             "for _, tag in CollectionService:GetTags",
         ),
-        // Rule 7: stdlib aliases, before compound properties.
+        // Rule 7: stdlib aliases (per-family naming policy), before compound properties.
         ("local a = math.floor", "local floor = math.floor"),
-        ("local a = table.insert", "local insert = table.insert"),
-        ("local a = string.format", "local format = string.format"),
-        ("local a = task.wait", "local wait = task.wait"),
+        ("local a = table.insert", "local tableInsert = table.insert"),
+        ("local a = string.format", "local stringFormat = string.format"),
+        ("local a = task.wait", "local taskWait = task.wait"),
         ("local a = bit32.band", "local band = bit32.band"),
         ("local a = vector.zero", "local zero = vector.zero"),
         // Rule 8: typed compound properties.
@@ -314,7 +314,10 @@ fn bare_global_aliases_are_named() {
         ("local a = warn", "local warn = warn"),
         ("local a = wait", "local wait = wait"),
         ("local a = task", "local task = task"),
-        ("local a = coroutine.close", "local close = coroutine.close"),
+        (
+            "local a = coroutine.close",
+            "local coroutineClose = coroutine.close",
+        ),
         (
             "local a = debug.getmemorycategory",
             "local getmemorycategory = debug.getmemorycategory",
@@ -1235,7 +1238,7 @@ fn single_symbol_entry_points_suggest_only_the_target() {
     );
     assert_eq!(
         suggest_symbol_name(&block, &model, b).expect("suggest b"),
-        Some("format".to_owned())
+        Some("stringFormat".to_owned())
     );
 
     let suggested = suggest_symbol_name(&block, &model, a)
@@ -1997,16 +2000,18 @@ fn mined_reference_examples_have_expected_exact_and_open_outcomes() {
         ("math.max", "max"),
         ("math.abs", "abs"),
         ("math.min", "min"),
-        ("string.sub", "sub"),
-        ("string.find", "find"),
-        ("string.gsub", "gsub"),
-        ("string.lower", "lower"),
-        ("string.char", "char"),
-        ("table.concat", "concat"),
-        ("table.remove", "remove"),
-        ("table.sort", "sort"),
+        ("string.sub", "stringSub"),
+        ("string.find", "stringFind"),
+        ("string.gsub", "stringGsub"),
+        ("string.lower", "stringLower"),
+        ("string.char", "stringChar"),
+        ("table.concat", "tableConcat"),
+        ("table.remove", "tableRemove"),
+        ("table.sort", "tableSort"),
         ("bit32.bor", "bor"),
-        ("os.clock", "clock"),
+        ("os.clock", "osClock"),
+        ("os.time", "osTime"),
+        ("os.date", "osDate"),
     ] {
         let code = format!("local a = {member}");
         let (output, count) = rename(&code);
@@ -2403,7 +2408,10 @@ fn exact_open_string_and_none_contexts_are_distinct() {
             "for _, player in",
         ),
         ("local a = math.floor", "local floor = math.floor"),
-        ("local a = table.insert", "local insert = table.insert"),
+        (
+            "local a = table.insert",
+            "local tableInsert = table.insert",
+        ),
     ] {
         let (output, count) = rename(code);
         assert!(count > 0, "exact context `{code}` must rename:\n{output}");
@@ -2696,4 +2704,105 @@ fn names_that_already_match_are_no_ops() {
     let (block, model) = analyze("local Players = game:GetService(\"Players\")");
     let suggestions = suggest_names(&block, &model).expect("no-op must succeed");
     assert!(suggestions.is_empty());
+}
+
+#[test]
+fn bracket_indexing_works_across_services_stdlib_getters_properties_and_callbacks() {
+    for (code, expected) in [
+        (
+            "local a = game['Run Service']",
+            "local RunService = game['Run Service']",
+        ),
+        ("local a = math['floor']", "local floor = math['floor']"),
+        (
+            "local a = table['insert']",
+            "local tableInsert = table['insert']",
+        ),
+        ("local a = os['time']", "local osTime = os['time']"),
+        (
+            "local a = game['Players']['LocalPlayer']",
+            "local localPlayer = game['Players']['LocalPlayer']",
+        ),
+        (
+            "local humanoid: Humanoid = nil\nlocal a = humanoid['WalkSpeed']",
+            "local humanoidWalkSpeed = humanoid['WalkSpeed']",
+        ),
+        ("local a = script['Tools']", "local tools = script['Tools']"),
+        (
+            "game['Run Service']['Stepped']:connect(function(a, b) print(a, b) end)",
+            "function(time, deltaTime)",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    let rule = CustomHeuristicRule::new("Compute", "customValue").with_receiver("math");
+    let options = HeuristicOptions {
+        custom_rules: vec![rule],
+        ..HeuristicOptions::default()
+    };
+    let (output, count) = rename_with_options("local a = math['Compute']\nreturn a", &options);
+    assert_eq!(count, 1, "{output}");
+    assert!(
+        output.contains("local customValue = math['Compute']"),
+        "{output}"
+    );
+}
+
+#[test]
+fn cached_roblox_api_methods_fail_closed_consistently() {
+    let code = r#"
+        local a, b, c = script.FindFirstChild, script.FindFirstChildOfClass, script.WaitForChild
+        local d, e = script.Clone, script.Destroy
+        local f = script.GetChildren
+        local g = script.IsA
+        local h = workspace.FindPartsInRegion3
+        return a, b, c, d, e, f, g, h
+    "#;
+    let (output, count) = rename(code);
+    assert_eq!(
+        count, 0,
+        "cached Roblox methods must consistently fail closed:\n{output}"
+    );
+}
+
+#[test]
+fn actor_container_and_receiver_aware_lookups_avoid_collisions() {
+    let code = r#"
+        local ReplicatedStorage = game:GetService("ReplicatedStorage")
+        local Players = game:GetService("Players")
+        local localPlayer = Players.LocalPlayer
+        local a = ReplicatedStorage:WaitForChild("Values")
+        local b = localPlayer:WaitForChild("Values")
+        local mainTarget: Instance = nil
+        local otherTarget: Instance = nil
+        local c = mainTarget:FindFirstChildWhichIsA("Frame")
+        local d = otherTarget:FindFirstChildWhichIsA("Frame")
+        return a, b, c, d
+    "#;
+    let (output, count) = rename(code);
+    assert_eq!(count, 4, "{output}");
+    assert!(
+        output.contains("local values = ReplicatedStorage:WaitForChild('Values')")
+            || output.contains("local values = ReplicatedStorage:WaitForChild(\"Values\")"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local playerValues = localPlayer:WaitForChild('Values')")
+            || output.contains("local playerValues = localPlayer:WaitForChild(\"Values\")"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local mainTargetFrame = mainTarget:FindFirstChildWhichIsA"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local otherTargetFrame = otherTarget:FindFirstChildWhichIsA"),
+        "{output}"
+    );
 }
