@@ -1582,7 +1582,7 @@ fn current_camera_is_limited_to_workspace_and_viewport_frames() {
     let code = r#"
         local viewport: ViewportFrame = nil
         local a = viewport.CurrentCamera
-        local b = a:FindFirstChild("Lens")
+        local b = a:FindFirstChild("Marker")
         return a, b
     "#;
     let (output, count) = rename(code);
@@ -1592,7 +1592,7 @@ fn current_camera_is_limited_to_workspace_and_viewport_frames() {
         "{output}"
     );
     assert!(
-        output.contains("local lens = camera:FindFirstChild"),
+        output.contains("local marker = camera:FindFirstChild"),
         "{output}"
     );
 }
