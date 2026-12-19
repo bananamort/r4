@@ -12,9 +12,12 @@
 //!   and n-gram decoder with zero AST/semantic imports.
 
 mod chains;
+mod context;
+mod dependencies;
 mod exact;
 mod names;
 mod open;
+mod pipeline;
 mod sanitize;
 mod support;
 mod tracker;
@@ -31,12 +34,19 @@ use crate::rules::rename::globals::ENVIRONMENT_NAME;
 use crate::rules::rename::variables::{validate_identifiers, RenameError};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
+use self::context::UsageIndex;
 use self::exact::callbacks::{self, CallbackMatch};
 use self::exact::properties::match_expression as match_exact_property;
 use self::open::properties::match_expression as match_open_property;
 use self::tracker::{KnownInstance, Tracker};
 
+pub use context::{extract_symbol_context, SymbolContextOptions, UnresolvedSymbolContext};
+pub use dependencies::{classify_unresolved_bindings, BindingDependencies, DependentBinding};
 pub use names::NamingStyle;
+pub use pipeline::{
+    rename_top_down_with_resolver, HybridRenameError, HybridRenameOptions, HybridRenameReport,
+    RenameEvent, RenameSource,
+};
 
 /// A caller-defined pattern that takes precedence over the built-in rules.
 ///
@@ -140,6 +150,7 @@ pub(crate) enum NameKind {
     Default,
     Service,
     StdlibGlobal,
+    WeakRoot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +183,12 @@ pub(crate) struct QualifiedMatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChildLookupMatch {
+    pub(crate) receiver: Option<SymbolId>,
+    pub(crate) name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateMatch {
     Plain {
         text: String,
@@ -180,6 +197,7 @@ pub(crate) enum CandidateMatch {
     },
     Property(PropertyMatch),
     Qualified(QualifiedMatch),
+    ChildLookup(ChildLookupMatch),
 }
 
 pub(crate) fn plain(text: String, origin: CandidateOrigin, kind: NameKind) -> CandidateMatch {
@@ -206,7 +224,7 @@ impl MatchContext<'_, '_> {
             .or_else(|| match_open_property(self, expression))
     }
 
-    /// Formats a plain or qualified match for chain-agreement checks.
+    /// Formats a plain, qualified, or child-lookup match for chain-agreement checks.
     pub(crate) fn format_match(&self, candidate: &CandidateMatch) -> Option<String> {
         match candidate {
             CandidateMatch::Plain { text, origin, kind } => {
@@ -219,6 +237,9 @@ impl MatchContext<'_, '_> {
                 self.model,
                 self.options,
             ),
+            CandidateMatch::ChildLookup(child) => {
+                format_child_lookup(child, &HashMap::new(), self.model, self.options)
+            }
             CandidateMatch::Property(_) => None,
         }
     }
@@ -287,6 +308,7 @@ enum CandidateKind {
     },
     Property(PropertyMatch),
     Qualified(QualifiedMatch),
+    ChildLookup(ChildLookupMatch),
 }
 
 #[derive(Debug)]
@@ -299,16 +321,22 @@ struct Candidate {
 struct Collector<'a> {
     model: &'a SemanticModel,
     options: &'a HeuristicOptions,
+    usage_index: &'a UsageIndex,
     tracker: Tracker<'a>,
     seen: HashSet<SymbolId>,
     candidates: Vec<Candidate>,
 }
 
 impl<'a> Collector<'a> {
-    fn new(model: &'a SemanticModel, options: &'a HeuristicOptions) -> Self {
+    fn new(
+        model: &'a SemanticModel,
+        options: &'a HeuristicOptions,
+        usage_index: &'a UsageIndex,
+    ) -> Self {
         Self {
             model,
             options,
+            usage_index,
             tracker: Tracker::new(model),
             seen: HashSet::new(),
             candidates: Vec::new(),
@@ -373,6 +401,18 @@ impl<'a> Collector<'a> {
         });
     }
 
+    fn push_child_lookup_candidate(&mut self, symbol: SymbolId, child: ChildLookupMatch) {
+        if !self.seen.insert(symbol) {
+            return;
+        }
+        let current_name = self.model.symbol(symbol).name.clone();
+        self.candidates.push(Candidate {
+            symbol,
+            current_name,
+            kind: CandidateKind::ChildLookup(child),
+        });
+    }
+
     fn collect_local(&mut self, assignment: &VariableAssignment) {
         for (variable, value) in assignment.iter_variables().zip(assignment.iter_values()) {
             let Some(symbol) = self.model.resolve_identifier(variable.get_identifier()) else {
@@ -391,6 +431,24 @@ impl<'a> Collector<'a> {
                 context.match_candidate(value)
             };
             match matched {
+                Some(CandidateMatch::Plain {
+                    text,
+                    origin,
+                    kind: NameKind::WeakRoot,
+                }) => {
+                    if let Some(export_name) =
+                        self.usage_index.inferred_export_name(symbol, self.options)
+                    {
+                        self.push_candidate(
+                            symbol,
+                            export_name,
+                            CandidateOrigin::Exact,
+                            NameKind::Default,
+                        );
+                    } else if !is_descriptive_existing_name(&self.model.symbol(symbol).name) {
+                        self.push_candidate(symbol, text, origin, NameKind::WeakRoot);
+                    }
+                }
                 Some(CandidateMatch::Plain { text, origin, kind }) => {
                     self.push_candidate(symbol, text, origin, kind);
                 }
@@ -400,11 +458,44 @@ impl<'a> Collector<'a> {
                 Some(CandidateMatch::Qualified(qualified)) => {
                     self.push_qualified_candidate(symbol, qualified);
                 }
-                None => {}
+                Some(CandidateMatch::ChildLookup(child)) => {
+                    self.push_child_lookup_candidate(symbol, child);
+                }
+                None => {
+                    if self.model.try_is_immutable(symbol) == Some(true) {
+                        if let Some(export_name) =
+                            self.usage_index.inferred_export_name(symbol, self.options)
+                        {
+                            self.push_candidate(
+                                symbol,
+                                export_name,
+                                CandidateOrigin::Exact,
+                                NameKind::Default,
+                            );
+                        }
+                    }
+                }
             }
             if let Some(instance) = inferred {
                 self.tracker.track(symbol, instance);
             }
+        }
+    }
+
+    fn collect_local_function(&mut self, function: &crate::nodes::FunctionAssignment) {
+        let Some(symbol) = self.model.resolve_identifier(function.get_identifier()) else {
+            return;
+        };
+        if !self.eligible(symbol) || self.model.try_is_immutable(symbol) != Some(true) {
+            return;
+        }
+        if let Some(export_name) = self.usage_index.inferred_export_name(symbol, self.options) {
+            self.push_candidate(
+                symbol,
+                export_name,
+                CandidateOrigin::Exact,
+                NameKind::Default,
+            );
         }
     }
 
@@ -504,6 +595,7 @@ impl ImmutableProcessor for Collector<'_> {
     fn process_statement(&mut self, statement: &Statement) {
         match statement {
             Statement::LocalAssign(assignment) => self.collect_local(assignment),
+            Statement::LocalFunction(function) => self.collect_local_function(function),
             Statement::GenericFor(statement) => self.collect_generic_for(statement),
             Statement::Assign(assignment) => {
                 let matches = {
@@ -532,8 +624,13 @@ impl ImmutableProcessor for Collector<'_> {
     }
 }
 
+fn is_descriptive_existing_name(name: &str) -> bool {
+    name.len() >= 4 && names::clean_receiver(name)
+}
+
 fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> Vec<Candidate> {
-    let mut collector = Collector::new(model, options);
+    let usage_index = UsageIndex::build(block, model);
+    let mut collector = Collector::new(model, options, &usage_index);
     for statement in block.iter_statements() {
         Walk::visit_statement(statement, &mut collector);
         if let Statement::Assign(assignment) = statement {
@@ -634,10 +731,12 @@ fn format_candidate_name(
             NamingStyle::Conventional => NamingStyle::PascalCase,
             style => style,
         },
-        NameKind::Default | NameKind::StdlibGlobal => match options.naming_style {
-            NamingStyle::Conventional => NamingStyle::CamelCase,
-            style => style,
-        },
+        NameKind::Default | NameKind::StdlibGlobal | NameKind::WeakRoot => {
+            match options.naming_style {
+                NamingStyle::Conventional => NamingStyle::CamelCase,
+                style => style,
+            }
+        }
     };
     match origin {
         CandidateOrigin::Exact => names::format_exact_text(text, style),
@@ -666,6 +765,30 @@ fn exact_receiver_names(
             _ => None,
         })
         .collect()
+}
+
+fn format_child_lookup(
+    child: &ChildLookupMatch,
+    suggested: &HashMap<SymbolId, String>,
+    model: &SemanticModel,
+    options: &HeuristicOptions,
+) -> Option<String> {
+    let formatted = format_candidate_name(
+        &child.name,
+        CandidateOrigin::OpenString,
+        NameKind::Default,
+        options,
+    )?;
+    if let Some(receiver) = child.receiver {
+        let receiver_name = suggested
+            .get(&receiver)
+            .cloned()
+            .unwrap_or_else(|| model.symbol(receiver).name.clone());
+        if formatted.eq_ignore_ascii_case(&receiver_name) {
+            return None;
+        }
+    }
+    Some(formatted)
 }
 
 fn candidate_preferred_name(
@@ -700,6 +823,9 @@ fn candidate_preferred_name(
         }
         CandidateKind::Qualified(qualified) => {
             format_qualified_match(qualified, suggested, exact_receivers, model, options)?
+        }
+        CandidateKind::ChildLookup(child) => {
+            format_child_lookup(child, suggested, model, options)?
         }
     };
     let is_stdlib_global = matches!(
@@ -797,6 +923,69 @@ pub fn suggest_symbol_name_with_options(
     Ok((preferred != candidate.current_name).then_some(preferred))
 }
 
+pub(crate) fn resolved_symbol_set(
+    block: &Block,
+    model: &SemanticModel,
+    options: &HeuristicOptions,
+) -> HashSet<SymbolId> {
+    let candidates = collect(block, model, options);
+    let exact_receivers = exact_receiver_names(&candidates, model, options);
+    let mut suggested_by_symbol = HashMap::new();
+    let mut resolved = HashSet::new();
+
+    for candidate in candidates {
+        let Some(preferred) = candidate_preferred_name(
+            &candidate,
+            &suggested_by_symbol,
+            &exact_receivers,
+            model,
+            options,
+        ) else {
+            continue;
+        };
+        resolved.insert(candidate.symbol);
+        if preferred != candidate.current_name {
+            suggested_by_symbol.insert(candidate.symbol, preferred);
+        }
+    }
+
+    resolved
+}
+
+pub(crate) fn suggest_symbol_candidate(
+    block: &Block,
+    model: &SemanticModel,
+    symbol: SymbolId,
+    options: &HeuristicOptions,
+) -> Result<Option<(String, bool)>, HeuristicError> {
+    if model.symbols.get(symbol.index()).map(|info| info.id) != Some(symbol) {
+        return Err(HeuristicError::UnknownSymbol);
+    }
+    validate_identifiers(block, model)?;
+
+    let candidates = collect(block, model, options);
+    let exact_receivers = exact_receiver_names(&candidates, model, options);
+    let Some(candidate) = candidates
+        .iter()
+        .find(|candidate| candidate.symbol == symbol)
+    else {
+        return Ok(None);
+    };
+    let Some(preferred) =
+        candidate_preferred_name(candidate, &HashMap::new(), &exact_receivers, model, options)
+    else {
+        return Ok(None);
+    };
+    let is_weak = matches!(
+        &candidate.kind,
+        CandidateKind::Name {
+            kind: NameKind::WeakRoot,
+            ..
+        }
+    );
+    Ok(Some((preferred, is_weak)))
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -813,6 +1002,7 @@ mod test {
                 }
             }
             CandidateKind::Qualified(qualified) => qualified.origin,
+            CandidateKind::ChildLookup(_) => CandidateOrigin::OpenString,
         }
     }
 
