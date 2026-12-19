@@ -50,8 +50,12 @@ pub(super) enum NamingPolicy {
     Prefixed,
 }
 
-pub(crate) fn is_stdlib_table_name(name: &str) -> bool {
-    globals::STDLIB_TABLES.contains(&name)
+pub(crate) fn is_stdlib_table_name(name: &str, dialect: Dialect) -> bool {
+    if dialect == Dialect::Default {
+        globals::STDLIB_TABLES.contains(&name)
+    } else {
+        globals::concrete_table_in(name, dialect)
+    }
 }
 
 pub(super) fn contains(sorted: &[&str], value: &str) -> bool {

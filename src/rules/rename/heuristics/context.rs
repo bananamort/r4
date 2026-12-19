@@ -12,9 +12,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::generator::{LuaGenerator, ReadableLuaGenerator};
 use crate::nodes::{
-    AssignStatement, Block, Expression, FunctionAssignment, FunctionCall, FunctionExpression,
-    FunctionStatement, GenericForStatement, Identifier, LastStatement, NumericForStatement, Prefix,
-    Statement, TableEntry, TableExpression, Variable, VariableAssignment,
+    Arguments, AssignStatement, Block, Expression, FunctionAssignment, FunctionCall,
+    FunctionExpression, FunctionReturnType, FunctionStatement, FunctionVariadicType,
+    GenericForStatement, Identifier, InterpolationSegment, LastStatement, NumericForStatement,
+    Prefix, Statement, TableEntry, TableExpression, Type, TypedIdentifier, Variable,
+    VariableAssignment,
 };
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::rules::rename::globals::ENVIRONMENT_NAME;
@@ -137,6 +139,7 @@ impl UsageIndex {
     pub(crate) fn inferred_export_name(
         &self,
         symbol: SymbolId,
+        model: &SemanticModel,
         options: &HeuristicOptions,
     ) -> Option<String> {
         let fields = self.module_exports.get(&symbol)?;
@@ -161,7 +164,7 @@ impl UsageIndex {
                 return None;
             }
             let formatted = names::format_text(field, style)?;
-            if formatted == ENVIRONMENT_NAME || is_stdlib_table_name(&formatted) {
+            if formatted == ENVIRONMENT_NAME || is_stdlib_table_name(&formatted, model.dialect()) {
                 return None;
             }
             match &agreed {
@@ -433,6 +436,7 @@ impl IndexBuilder<'_> {
                 }
                 for variable in assign.iter_variables() {
                     self.scan_signals_in_variable(variable);
+                    self.walk_nested_functions_in_variable(variable);
                 }
                 for value in assign.iter_values() {
                     self.scan_signals_in_expression(value);
@@ -448,6 +452,7 @@ impl IndexBuilder<'_> {
                     self.index.record_forward_usage(sym, line.clone());
                 }
                 self.scan_signals_in_variable(assign.get_variable());
+                self.walk_nested_functions_in_variable(assign.get_variable());
                 self.scan_signals_in_expression(assign.get_value());
                 self.walk_nested_functions_in_expression(assign.get_value());
             }
@@ -535,6 +540,10 @@ impl IndexBuilder<'_> {
     fn record_local_assign(&mut self, assign: &VariableAssignment) {
         let full_line = render_statement(&Statement::LocalAssign(assign.clone()));
         let values: Vec<&Expression> = assign.iter_values().collect();
+        let multi_return_tail = values
+            .last()
+            .copied()
+            .filter(|value| expression_can_multi_return(value));
         let mut declared = HashSet::new();
 
         for (position, variable) in assign.iter_variables().enumerate() {
@@ -545,13 +554,23 @@ impl IndexBuilder<'_> {
             let mut refs = Vec::new();
             let decl = if let Some(value) = values.get(position) {
                 collect_expression_refs(value, self.model, &mut refs);
-                format!(
-                    "local {} = {}",
-                    variable.get_identifier().get_name(),
-                    render_expression(value)
-                )
+                if position + 1 == values.len()
+                    && values.len() < assign.variables_len()
+                    && multi_return_tail.is_some()
+                {
+                    full_line.clone()
+                } else {
+                    format!(
+                        "local {} = {}",
+                        render_typed_identifier(variable),
+                        render_expression(value)
+                    )
+                }
+            } else if let Some(tail) = multi_return_tail {
+                collect_expression_refs(tail, self.model, &mut refs);
+                full_line.clone()
             } else {
-                format!("local {}", variable.get_identifier().get_name())
+                format!("local {}", render_typed_identifier(variable))
             };
             self.index
                 .record_declaration(self.model, symbol, decl, refs);
@@ -569,14 +588,15 @@ impl IndexBuilder<'_> {
     }
 
     fn record_local_function(&mut self, function: &FunctionAssignment) {
-        let params: Vec<&str> = function
-            .iter_parameters()
-            .map(|p| p.get_identifier().get_name().as_str())
-            .collect();
+        let signature = render_function_signature(
+            function.iter_parameters(),
+            function.is_variadic(),
+            function.get_variadic_type(),
+            function.get_return_type(),
+        );
         let header = format!(
-            "local function {}({})",
-            function.get_identifier().get_name(),
-            params.join(", ")
+            "local function {}{signature}",
+            function.get_identifier().get_name()
         );
         if let Some(symbol) = self.model.resolve_identifier(function.get_identifier()) {
             self.index
@@ -591,10 +611,12 @@ impl IndexBuilder<'_> {
     }
 
     fn record_function_statement(&mut self, function: &FunctionStatement) {
-        let params: Vec<&str> = function
-            .iter_parameters()
-            .map(|p| p.get_identifier().get_name().as_str())
-            .collect();
+        let signature = render_function_signature(
+            function.iter_parameters(),
+            function.is_variadic(),
+            function.get_variadic_type(),
+            function.get_return_type(),
+        );
         let mut header_name = function.get_name().get_name().get_name().clone();
         for field in function.get_name().get_field_names() {
             header_name.push('.');
@@ -604,7 +626,7 @@ impl IndexBuilder<'_> {
             header_name.push(':');
             header_name.push_str(method.get_name());
         }
-        let header = format!("function {header_name}({})", params.join(", "));
+        let header = format!("function {header_name}{signature}");
         let mut name_refs = Vec::new();
         if let Some(base) = self
             .model
@@ -630,7 +652,7 @@ impl IndexBuilder<'_> {
     fn record_numeric_for(&mut self, for_stmt: &NumericForStatement) {
         let mut header = format!(
             "for {} = {}, {}",
-            for_stmt.get_identifier().get_identifier().get_name(),
+            render_typed_identifier(for_stmt.get_identifier()),
             render_expression(for_stmt.get_start()),
             render_expression(for_stmt.get_end())
         );
@@ -654,16 +676,19 @@ impl IndexBuilder<'_> {
                 .record_declaration(self.model, symbol, header, refs);
         }
         self.scan_signals_in_expression(for_stmt.get_start());
+        self.walk_nested_functions_in_expression(for_stmt.get_start());
         self.scan_signals_in_expression(for_stmt.get_end());
+        self.walk_nested_functions_in_expression(for_stmt.get_end());
         if let Some(step) = for_stmt.get_step() {
             self.scan_signals_in_expression(step);
+            self.walk_nested_functions_in_expression(step);
         }
     }
 
     fn record_generic_for(&mut self, for_stmt: &GenericForStatement) {
-        let names: Vec<&str> = for_stmt
+        let names: Vec<String> = for_stmt
             .iter_identifiers()
-            .map(|id| id.get_identifier().get_name().as_str())
+            .map(render_typed_identifier)
             .collect();
         let exprs: Vec<String> = for_stmt.iter_expressions().map(render_expression).collect();
         let header = format!("for {} in {} do", names.join(", "), exprs.join(", "));
@@ -735,31 +760,132 @@ impl IndexBuilder<'_> {
     }
 
     fn walk_nested_functions_in_expression(&mut self, expression: &Expression) {
-        let mut functions = Vec::new();
-        collect_direct_functions(expression, &mut functions);
-        for (function, context_refs, header_prefix) in functions {
-            self.record_function_expression(function, &context_refs, header_prefix.as_deref());
-            self.walk_block(function.get_block());
+        match expression {
+            Expression::Function(function) => self.visit_function_expression(function, &[], None),
+            Expression::Call(call) => self.walk_nested_functions_in_call(call),
+            Expression::Field(field) => self.walk_nested_functions_in_prefix(field.get_prefix()),
+            Expression::Index(index) => {
+                self.walk_nested_functions_in_prefix(index.get_prefix());
+                self.walk_nested_functions_in_expression(index.get_index());
+            }
+            Expression::Binary(binary) => {
+                self.walk_nested_functions_in_expression(binary.left());
+                self.walk_nested_functions_in_expression(binary.right());
+            }
+            Expression::Unary(unary) => {
+                self.walk_nested_functions_in_expression(unary.get_expression());
+            }
+            Expression::Parenthese(parenthese) => {
+                self.walk_nested_functions_in_expression(parenthese.inner_expression());
+            }
+            Expression::TypeCast(cast) => {
+                self.walk_nested_functions_in_expression(cast.get_expression());
+            }
+            Expression::TypeInstantiation(inst) => {
+                self.walk_nested_functions_in_prefix(inst.get_prefix());
+            }
+            Expression::If(if_expr) => {
+                self.walk_nested_functions_in_expression(if_expr.get_condition());
+                self.walk_nested_functions_in_expression(if_expr.get_result());
+                for branch in if_expr.iter_branches() {
+                    self.walk_nested_functions_in_expression(branch.get_condition());
+                    self.walk_nested_functions_in_expression(branch.get_result());
+                }
+                self.walk_nested_functions_in_expression(if_expr.get_else_result());
+            }
+            Expression::Table(table) => self.walk_nested_functions_in_table(table),
+            Expression::InterpolatedString(string) => {
+                for segment in string.iter_segments() {
+                    if let InterpolationSegment::Value(value) = segment {
+                        self.walk_nested_functions_in_expression(value.get_expression());
+                    }
+                }
+            }
+            Expression::False(_)
+            | Expression::Identifier(_)
+            | Expression::Nil(_)
+            | Expression::Number(_)
+            | Expression::String(_)
+            | Expression::True(_)
+            | Expression::VariableArguments(_) => {}
+        }
+    }
+
+    fn walk_nested_functions_in_prefix(&mut self, prefix: &Prefix) {
+        match prefix {
+            Prefix::Call(call) => self.walk_nested_functions_in_call(call),
+            Prefix::Field(field) => self.walk_nested_functions_in_prefix(field.get_prefix()),
+            Prefix::Index(index) => {
+                self.walk_nested_functions_in_prefix(index.get_prefix());
+                self.walk_nested_functions_in_expression(index.get_index());
+            }
+            Prefix::Parenthese(parenthese) => {
+                self.walk_nested_functions_in_expression(parenthese.inner_expression());
+            }
+            Prefix::TypeInstantiation(inst) => {
+                self.walk_nested_functions_in_prefix(inst.get_prefix());
+            }
+            Prefix::Identifier(_) => {}
+        }
+    }
+
+    fn walk_nested_functions_in_variable(&mut self, variable: &Variable) {
+        match variable {
+            Variable::Field(field) => self.walk_nested_functions_in_prefix(field.get_prefix()),
+            Variable::Index(index) => {
+                self.walk_nested_functions_in_prefix(index.get_prefix());
+                self.walk_nested_functions_in_expression(index.get_index());
+            }
+            Variable::Identifier(_) => {}
+        }
+    }
+
+    fn walk_nested_functions_in_table(&mut self, table: &TableExpression) {
+        for entry in table.iter_entries() {
+            match entry {
+                TableEntry::Field(field) => {
+                    self.walk_nested_functions_in_expression(field.get_value());
+                }
+                TableEntry::Index(index) => {
+                    self.walk_nested_functions_in_expression(index.get_key());
+                    self.walk_nested_functions_in_expression(index.get_value());
+                }
+                TableEntry::Value(value) => self.walk_nested_functions_in_expression(value),
+            }
         }
     }
 
     fn walk_nested_functions_in_call(&mut self, call: &FunctionCall) {
+        self.walk_nested_functions_in_prefix(call.get_prefix());
         let mut call_refs = Vec::new();
         collect_prefix_refs(call.get_prefix(), self.model, &mut call_refs);
         let prefix_text = render_prefix(call.get_prefix());
         let header_prefix = call.get_method().map_or(prefix_text.clone(), |method| {
             format!("{prefix_text}:{}", method.get_name())
         });
-        if let crate::nodes::Arguments::Tuple(tuple) = call.get_arguments() {
-            for arg in tuple.iter_values() {
-                if let Expression::Function(function) = unwrap_expression(arg) {
-                    self.record_function_expression(function, &call_refs, Some(&header_prefix));
-                    self.walk_block(function.get_block());
-                } else {
-                    self.walk_nested_functions_in_expression(arg);
+        match call.get_arguments() {
+            Arguments::Tuple(tuple) => {
+                for arg in tuple.iter_values() {
+                    if let Expression::Function(function) = unwrap_expression(arg) {
+                        self.visit_function_expression(function, &call_refs, Some(&header_prefix));
+                    } else {
+                        self.walk_nested_functions_in_expression(arg);
+                    }
                 }
             }
+            Arguments::Table(table) => self.walk_nested_functions_in_table(table),
+            Arguments::String(_) => {}
         }
+    }
+
+    fn visit_function_expression(
+        &mut self,
+        function: &FunctionExpression,
+        context_refs: &[SymbolId],
+        header_prefix: Option<&str>,
+    ) {
+        self.record_function_expression(function, context_refs, header_prefix);
+        self.walk_block(function.get_block());
     }
 
     fn record_function_expression(
@@ -768,13 +894,15 @@ impl IndexBuilder<'_> {
         context_refs: &[SymbolId],
         header_prefix: Option<&str>,
     ) {
-        let params: Vec<&str> = function
-            .iter_parameters()
-            .map(|p| p.get_identifier().get_name().as_str())
-            .collect();
+        let signature = render_function_signature(
+            function.iter_parameters(),
+            function.is_variadic(),
+            function.get_variadic_type(),
+            function.get_return_type(),
+        );
         let header = match header_prefix {
-            Some(prefix) => format!("{prefix}(function({}))", params.join(", ")),
-            None => format!("function({})", params.join(", ")),
+            Some(prefix) => format!("{prefix}(function{signature})"),
+            None => format!("function{signature}"),
         };
         for param in function.iter_parameters() {
             if let Some(symbol) = self.model.resolve_identifier(param.get_identifier()) {
@@ -827,18 +955,23 @@ impl ImmutableProcessor for SignalScanner<'_> {
     }
 }
 
-struct RefCollector<'a> {
-    model: &'a SemanticModel,
-    refs: &'a mut Vec<SymbolId>,
+fn expression_can_multi_return(expression: &Expression) -> bool {
+    let mut current = expression;
+    while let Expression::TypeCast(cast) = current {
+        current = cast.get_expression();
+    }
+    matches!(
+        current,
+        Expression::Call(_) | Expression::VariableArguments(_)
+    )
 }
 
-impl ImmutableProcessor for RefCollector<'_> {
-    fn process_identifier(&mut self, identifier: &Identifier) {
-        if let Some(symbol) = self.model.resolve_identifier(identifier) {
-            if is_renamable_symbol(self.model, symbol) && !self.refs.contains(&symbol) {
-                self.refs.push(symbol);
-            }
-        }
+fn push_symbol_ref(identifier: &Identifier, model: &SemanticModel, refs: &mut Vec<SymbolId>) {
+    let Some(symbol) = model.resolve_identifier(identifier) else {
+        return;
+    };
+    if is_renamable_symbol(model, symbol) && !refs.contains(&symbol) {
+        refs.push(symbol);
     }
 }
 
@@ -847,60 +980,156 @@ fn collect_expression_refs(
     model: &SemanticModel,
     refs: &mut Vec<SymbolId>,
 ) {
-    if matches!(unwrap_expression(expression), Expression::Function(_)) {
-        return;
+    match expression {
+        Expression::Function(_) => {}
+        Expression::Identifier(identifier) => push_symbol_ref(identifier, model, refs),
+        Expression::Call(call) => collect_call_refs(call, model, refs),
+        Expression::Field(field) => collect_prefix_refs(field.get_prefix(), model, refs),
+        Expression::Index(index) => {
+            collect_prefix_refs(index.get_prefix(), model, refs);
+            collect_expression_refs(index.get_index(), model, refs);
+        }
+        Expression::Binary(binary) => {
+            collect_expression_refs(binary.left(), model, refs);
+            collect_expression_refs(binary.right(), model, refs);
+        }
+        Expression::Unary(unary) => collect_expression_refs(unary.get_expression(), model, refs),
+        Expression::Parenthese(parenthese) => {
+            collect_expression_refs(parenthese.inner_expression(), model, refs);
+        }
+        Expression::TypeCast(cast) => collect_expression_refs(cast.get_expression(), model, refs),
+        Expression::TypeInstantiation(inst) => collect_prefix_refs(inst.get_prefix(), model, refs),
+        Expression::If(if_expr) => {
+            collect_expression_refs(if_expr.get_condition(), model, refs);
+            collect_expression_refs(if_expr.get_result(), model, refs);
+            for branch in if_expr.iter_branches() {
+                collect_expression_refs(branch.get_condition(), model, refs);
+                collect_expression_refs(branch.get_result(), model, refs);
+            }
+            collect_expression_refs(if_expr.get_else_result(), model, refs);
+        }
+        Expression::Table(table) => collect_table_refs(table, model, refs),
+        Expression::InterpolatedString(string) => {
+            for segment in string.iter_segments() {
+                if let InterpolationSegment::Value(value) = segment {
+                    collect_expression_refs(value.get_expression(), model, refs);
+                }
+            }
+        }
+        Expression::False(_)
+        | Expression::Nil(_)
+        | Expression::Number(_)
+        | Expression::String(_)
+        | Expression::True(_)
+        | Expression::VariableArguments(_) => {}
     }
-    let mut collector = RefCollector { model, refs };
-    Walk::visit_expression(expression, &mut collector);
 }
 
 fn collect_variable_refs(variable: &Variable, model: &SemanticModel, refs: &mut Vec<SymbolId>) {
-    let mut collector = RefCollector { model, refs };
-    Walk::visit_variable(variable, &mut collector);
+    match variable {
+        Variable::Identifier(identifier) => push_symbol_ref(identifier, model, refs),
+        Variable::Field(field) => collect_prefix_refs(field.get_prefix(), model, refs),
+        Variable::Index(index) => {
+            collect_prefix_refs(index.get_prefix(), model, refs);
+            collect_expression_refs(index.get_index(), model, refs);
+        }
+    }
 }
 
 fn collect_prefix_refs(prefix: &Prefix, model: &SemanticModel, refs: &mut Vec<SymbolId>) {
-    let mut collector = RefCollector { model, refs };
-    Walk::visit_prefix(prefix, &mut collector);
+    match prefix {
+        Prefix::Identifier(identifier) => push_symbol_ref(identifier, model, refs),
+        Prefix::Call(call) => collect_call_refs(call, model, refs),
+        Prefix::Field(field) => collect_prefix_refs(field.get_prefix(), model, refs),
+        Prefix::Index(index) => {
+            collect_prefix_refs(index.get_prefix(), model, refs);
+            collect_expression_refs(index.get_index(), model, refs);
+        }
+        Prefix::Parenthese(parenthese) => {
+            collect_expression_refs(parenthese.inner_expression(), model, refs);
+        }
+        Prefix::TypeInstantiation(inst) => collect_prefix_refs(inst.get_prefix(), model, refs),
+    }
+}
+
+fn collect_table_refs(table: &TableExpression, model: &SemanticModel, refs: &mut Vec<SymbolId>) {
+    for entry in table.iter_entries() {
+        match entry {
+            TableEntry::Field(field) => collect_expression_refs(field.get_value(), model, refs),
+            TableEntry::Index(index) => {
+                collect_expression_refs(index.get_key(), model, refs);
+                collect_expression_refs(index.get_value(), model, refs);
+            }
+            TableEntry::Value(value) => collect_expression_refs(value, model, refs),
+        }
+    }
 }
 
 fn collect_call_refs(call: &FunctionCall, model: &SemanticModel, refs: &mut Vec<SymbolId>) {
     collect_prefix_refs(call.get_prefix(), model, refs);
-    if let crate::nodes::Arguments::Tuple(tuple) = call.get_arguments() {
-        for arg in tuple.iter_values() {
-            collect_expression_refs(arg, model, refs);
+    match call.get_arguments() {
+        Arguments::Tuple(tuple) => {
+            for arg in tuple.iter_values() {
+                collect_expression_refs(arg, model, refs);
+            }
         }
+        Arguments::Table(table) => collect_table_refs(table, model, refs),
+        Arguments::String(_) => {}
     }
 }
 
-fn collect_direct_functions<'a>(
-    expression: &'a Expression,
-    out: &mut Vec<(&'a FunctionExpression, Vec<SymbolId>, Option<String>)>,
-) {
-    match unwrap_expression(expression) {
-        Expression::Function(function) => out.push((function, Vec::new(), None)),
-        Expression::Call(call) => {
-            if let crate::nodes::Arguments::Tuple(tuple) = call.get_arguments() {
-                for arg in tuple.iter_values() {
-                    collect_direct_functions(arg, out);
-                }
-            }
-        }
-        Expression::Table(table) => {
-            for entry in table.iter_entries() {
-                match entry {
-                    TableEntry::Field(field) => collect_direct_functions(field.get_value(), out),
-                    TableEntry::Index(index) => collect_direct_functions(index.get_value(), out),
-                    TableEntry::Value(value) => collect_direct_functions(value, out),
-                }
-            }
-        }
-        Expression::Binary(binary) => {
-            collect_direct_functions(binary.left(), out);
-            collect_direct_functions(binary.right(), out);
-        }
-        _ => {}
+fn render_typed_identifier(variable: &TypedIdentifier) -> String {
+    let mut out = variable.get_identifier().get_name().clone();
+    if let Some(attribute) = variable.get_attribute() {
+        out.push_str(" <");
+        out.push_str(attribute);
+        out.push('>');
     }
+    if let Some(r#type) = variable.get_type() {
+        out.push_str(": ");
+        out.push_str(&render_type(r#type));
+    }
+    out
+}
+
+fn render_function_signature<'a>(
+    params: impl Iterator<Item = &'a TypedIdentifier>,
+    is_variadic: bool,
+    variadic_type: Option<&FunctionVariadicType>,
+    return_type: Option<&FunctionReturnType>,
+) -> String {
+    let mut parts: Vec<String> = params.map(render_typed_identifier).collect();
+    if is_variadic {
+        let variadic = match variadic_type {
+            Some(r#type) => format!("...: {}", render_variadic_type(r#type)),
+            None => "...".to_owned(),
+        };
+        parts.push(variadic);
+    }
+    let mut signature = format!("({})", parts.join(", "));
+    if let Some(ret) = return_type {
+        signature.push_str(": ");
+        signature.push_str(&render_return_type(ret));
+    }
+    signature
+}
+
+fn render_type(r#type: &Type) -> String {
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_type(r#type);
+    compact_snippet(&generator.into_string())
+}
+
+fn render_return_type(return_type: &FunctionReturnType) -> String {
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_function_return_type(return_type);
+    compact_snippet(&generator.into_string())
+}
+
+fn render_variadic_type(variadic_type: &FunctionVariadicType) -> String {
+    let mut generator = ReadableLuaGenerator::default();
+    generator.write_function_variadic_type(variadic_type);
+    compact_snippet(&generator.into_string())
 }
 
 fn render_statement(statement: &Statement) -> String {
@@ -1079,19 +1308,19 @@ mod test {
 
         assert_eq!(
             index
-                .inferred_export_name(named(&model, "v0"), &options)
+                .inferred_export_name(named(&model, "v0"), &model, &options)
                 .as_deref(),
             Some("runner")
         );
         assert_eq!(
             index
-                .inferred_export_name(named(&model, "v1"), &options)
+                .inferred_export_name(named(&model, "v1"), &model, &options)
                 .as_deref(),
             Some("settingsStore")
         );
         assert_eq!(
             index
-                .inferred_export_name(named(&model, "helper"), &options)
+                .inferred_export_name(named(&model, "helper"), &model, &options)
                 .as_deref(),
             Some("helper")
         );
@@ -1131,10 +1360,236 @@ mod test {
         let options = HeuristicOptions::default();
         for name in ["a", "b", "c", "d", "e"] {
             assert_eq!(
-                index.inferred_export_name(named(&model, name), &options),
+                index.inferred_export_name(named(&model, name), &model, &options),
                 None,
                 "export for `{name}` must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn traverses_nested_functions_across_all_expression_forms_without_leaking_closure_refs() {
+        let code = r#"
+            local enabled = true
+            local signal = makeSignal()
+            local helper = makeHelper()
+            local tbl = {}
+            local a = (function()
+                local insideIife = script.Parent
+                return insideIife
+            end)()
+            local b = helper(function(prefixParam)
+                return prefixParam
+            end).field
+            local c = if enabled then signal.Event:Connect(function(ifParam)
+                return ifParam
+            end) elseif not enabled then (function(elseIfParam)
+                return elseIfParam
+            end) else (function(elseParam)
+                return elseParam
+            end)
+            handler {
+                onEvent = function(tableCallParam)
+                    return tableCallParam
+                end,
+                [helper(function(keyParam)
+                    return keyParam
+                end)] = helper "tag",
+                value = signal,
+            }
+            for idx = 1, helper(function(boundParam)
+                return boundParam
+            end), helper(function(stepParam)
+                return stepParam
+            end) do
+                tbl[helper(function(lhsParam)
+                    return lhsParam
+                end)] = idx
+                tbl[helper(function(compParam)
+                    return compParam
+                end)] += 1
+            end
+            local conn = signal.Event:Connect(function(cbArg)
+                local innerLocal = 1
+                return cbArg, innerLocal
+            end)
+            local interp = `text {helper(function(interpParam)
+                return interpParam
+            end)}`
+            local inst = helper<<number>>(function(instParam)
+                return instParam
+            end)
+            local instRef = helper<<number>>
+            local neg = -(helper(function(unaryParam)
+                return unaryParam
+            end) :: number)
+            return a, b, c, conn, interp, inst, instRef, neg
+        "#;
+        let (block, model) = analyze_luau_with_tokens(code);
+        let index = UsageIndex::build(&block, &model);
+        let opts = SymbolContextOptions::default();
+
+        for name in [
+            "insideIife",
+            "prefixParam",
+            "ifParam",
+            "elseIfParam",
+            "elseParam",
+            "tableCallParam",
+            "keyParam",
+            "boundParam",
+            "stepParam",
+            "lhsParam",
+            "compParam",
+            "cbArg",
+            "innerLocal",
+            "interpParam",
+            "instParam",
+            "unaryParam",
+        ] {
+            let sym = named(&model, name);
+            assert!(
+                index.declaration_order().contains(&sym),
+                "`{name}` must appear in declaration_order"
+            );
+            let ctx = index.extract_context(&model, sym, &opts);
+            assert!(
+                !ctx.declaration.is_empty(),
+                "`{name}` must have a non-empty declaration"
+            );
+        }
+
+        let if_param_ctx = index.extract_context(&model, named(&model, "ifParam"), &opts);
+        assert!(
+            if_param_ctx
+                .declaration
+                .contains("signal.Event:Connect(function(ifParam))"),
+            "{}",
+            if_param_ctx.declaration
+        );
+        assert!(index
+            .declaration_refs(named(&model, "ifParam"))
+            .contains(&named(&model, "signal")));
+
+        let cb_arg_ctx = index.extract_context(&model, named(&model, "cbArg"), &opts);
+        assert!(
+            cb_arg_ctx
+                .declaration
+                .contains("signal.Event:Connect(function(cbArg))"),
+            "{}",
+            cb_arg_ctx.declaration
+        );
+        assert!(index
+            .declaration_refs(named(&model, "cbArg"))
+            .contains(&named(&model, "signal")));
+
+        let conn_refs = index.declaration_refs(named(&model, "conn"));
+        assert_eq!(conn_refs, &[named(&model, "signal")]);
+
+        let signal_ctx = index.extract_context(&model, named(&model, "signal"), &opts);
+        assert!(
+            signal_ctx
+                .forward_usages
+                .iter()
+                .any(|line| line.contains("handler")),
+            "{:?}",
+            signal_ctx.forward_usages
+        );
+    }
+
+    #[test]
+    fn preserves_multi_return_rhs_and_luau_type_annotations() {
+        let code = r#"
+            local function loadConfig(seed: number, ...: string): boolean
+                return seed > 0
+            end
+            local ok, result = pcall(loadConfig)
+            local first, second = (loadConfig(1))
+            local literalA, literalB = 1
+            local target: Model = nil
+            local M = {}
+            function M:apply(hit: BasePart, ...): Model
+                local a, b = ...
+                for idx: number = 1, 3 do
+                    for key: string, item: Instance in pairs(M) do
+                        print(a, b, idx, key, item, hit)
+                    end
+                end
+                return target
+            end
+            M.Changed:Connect(function(delta: number): ()
+                print(delta)
+            end)
+            return ok, result, first, second, literalA, literalB, target, M
+        "#;
+        let (block, model) = analyze_luau_with_tokens(code);
+        let index = UsageIndex::build(&block, &model);
+        let opts = SymbolContextOptions::default();
+
+        let load_config = named(&model, "loadConfig");
+        let ok_ctx = index.extract_context(&model, named(&model, "ok"), &opts);
+        let result_ctx = index.extract_context(&model, named(&model, "result"), &opts);
+        assert_eq!(ok_ctx.declaration, "local ok, result = pcall(loadConfig)");
+        assert_eq!(
+            result_ctx.declaration,
+            "local ok, result = pcall(loadConfig)"
+        );
+        assert_eq!(
+            index.declaration_refs(named(&model, "result")),
+            &[load_config]
+        );
+        let expected_sig = "local function loadConfig(seed: number, ...: string): boolean";
+        assert!(
+            result_ctx
+                .upstream_definitions
+                .iter()
+                .any(|line| line.contains(expected_sig)),
+            "{:?}",
+            result_ctx.upstream_definitions
+        );
+
+        let second_ctx = index.extract_context(&model, named(&model, "second"), &opts);
+        assert_eq!(second_ctx.declaration, "local second");
+        assert!(index.declaration_refs(named(&model, "second")).is_empty());
+
+        let literal_b_ctx = index.extract_context(&model, named(&model, "literalB"), &opts);
+        assert_eq!(literal_b_ctx.declaration, "local literalB");
+        assert!(index.declaration_refs(named(&model, "literalB")).is_empty());
+
+        let target_ctx = index.extract_context(&model, named(&model, "target"), &opts);
+        assert_eq!(target_ctx.declaration, "local target: Model = nil");
+
+        let hit_ctx = index.extract_context(&model, named(&model, "hit"), &opts);
+        assert_eq!(
+            hit_ctx.declaration,
+            "function M:apply(hit: BasePart, ...): Model"
+        );
+
+        let vararg_b_ctx = index.extract_context(&model, named(&model, "b"), &opts);
+        assert_eq!(vararg_b_ctx.declaration, "local a, b = ...");
+
+        let idx_ctx = index.extract_context(&model, named(&model, "idx"), &opts);
+        assert_eq!(idx_ctx.declaration, "for idx: number = 1, 3 do");
+
+        let item_ctx = index.extract_context(&model, named(&model, "item"), &opts);
+        assert_eq!(
+            item_ctx.declaration,
+            "for key: string, item: Instance in pairs(M) do"
+        );
+
+        let delta_ctx = index.extract_context(&model, named(&model, "delta"), &opts);
+        assert_eq!(
+            delta_ctx.declaration,
+            "M.Changed:Connect(function(delta: number): ())"
+        );
+
+        let (lua54_block, lua54_model) = crate::Parser::default()
+            .lua54()
+            .parse_analyzed("local limit <const> = 10\nreturn limit")
+            .expect("valid Lua 5.4 const local");
+        let limit = named(&lua54_model, "limit");
+        let limit_ctx = extract_symbol_context(&lua54_block, &lua54_model, limit, &opts)
+            .expect("context extraction must succeed");
+        assert_eq!(limit_ctx.declaration, "local limit <const> = 10");
     }
 }

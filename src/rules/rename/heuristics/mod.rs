@@ -413,6 +413,14 @@ impl<'a> Collector<'a> {
         });
     }
 
+    fn inferred_immutable_export(&self, symbol: SymbolId) -> Option<String> {
+        if self.model.try_is_immutable(symbol) != Some(true) {
+            return None;
+        }
+        self.usage_index
+            .inferred_export_name(symbol, self.model, self.options)
+    }
+
     fn collect_local(&mut self, assignment: &VariableAssignment) {
         for (variable, value) in assignment.iter_variables().zip(assignment.iter_values()) {
             let Some(symbol) = self.model.resolve_identifier(variable.get_identifier()) else {
@@ -436,17 +444,18 @@ impl<'a> Collector<'a> {
                     origin,
                     kind: NameKind::WeakRoot,
                 }) => {
-                    if let Some(export_name) =
-                        self.usage_index.inferred_export_name(symbol, self.options)
-                    {
+                    if let Some(export_name) = self.inferred_immutable_export(symbol) {
                         self.push_candidate(
                             symbol,
                             export_name,
                             CandidateOrigin::Exact,
                             NameKind::Default,
                         );
-                    } else if !is_descriptive_existing_name(&self.model.symbol(symbol).name) {
-                        self.push_candidate(symbol, text, origin, NameKind::WeakRoot);
+                    } else {
+                        let existing = &self.model.symbol(symbol).name;
+                        if existing == &text || !is_descriptive_existing_name(existing) {
+                            self.push_candidate(symbol, text, origin, NameKind::WeakRoot);
+                        }
                     }
                 }
                 Some(CandidateMatch::Plain { text, origin, kind }) => {
@@ -462,17 +471,13 @@ impl<'a> Collector<'a> {
                     self.push_child_lookup_candidate(symbol, child);
                 }
                 None => {
-                    if self.model.try_is_immutable(symbol) == Some(true) {
-                        if let Some(export_name) =
-                            self.usage_index.inferred_export_name(symbol, self.options)
-                        {
-                            self.push_candidate(
-                                symbol,
-                                export_name,
-                                CandidateOrigin::Exact,
-                                NameKind::Default,
-                            );
-                        }
+                    if let Some(export_name) = self.inferred_immutable_export(symbol) {
+                        self.push_candidate(
+                            symbol,
+                            export_name,
+                            CandidateOrigin::Exact,
+                            NameKind::Default,
+                        );
                     }
                 }
             }
@@ -486,10 +491,10 @@ impl<'a> Collector<'a> {
         let Some(symbol) = self.model.resolve_identifier(function.get_identifier()) else {
             return;
         };
-        if !self.eligible(symbol) || self.model.try_is_immutable(symbol) != Some(true) {
+        if !self.eligible(symbol) {
             return;
         }
-        if let Some(export_name) = self.usage_index.inferred_export_name(symbol, self.options) {
+        if let Some(export_name) = self.inferred_immutable_export(symbol) {
             self.push_candidate(
                 symbol,
                 export_name,
@@ -744,27 +749,37 @@ fn format_candidate_name(
     }
 }
 
+fn is_exact_candidate(candidate: &Candidate) -> bool {
+    matches!(
+        &candidate.kind,
+        CandidateKind::Name {
+            origin: CandidateOrigin::Exact,
+            ..
+        } | CandidateKind::Qualified(QualifiedMatch {
+            origin: CandidateOrigin::Exact,
+            ..
+        })
+    )
+}
+
 fn exact_receiver_names(
     candidates: &[Candidate],
     model: &SemanticModel,
     options: &HeuristicOptions,
 ) -> HashMap<SymbolId, String> {
-    candidates
-        .iter()
-        .filter_map(|candidate| match &candidate.kind {
-            CandidateKind::Name {
-                text,
-                origin: CandidateOrigin::Exact,
-                kind,
-            } => format_candidate_name(text, CandidateOrigin::Exact, *kind, options)
-                .map(|name| (candidate.symbol, name)),
-            CandidateKind::Qualified(qualified) if qualified.origin == CandidateOrigin::Exact => {
-                format_qualified_match(qualified, &HashMap::new(), &HashMap::new(), model, options)
-                    .map(|name| (candidate.symbol, name))
-            }
-            _ => None,
-        })
-        .collect()
+    let empty = HashMap::new();
+    let mut exact_receivers = HashMap::new();
+    for candidate in candidates {
+        if !is_exact_candidate(candidate) {
+            continue;
+        }
+        if let Some(name) =
+            candidate_preferred_name(candidate, &empty, &exact_receivers, model, options)
+        {
+            exact_receivers.insert(candidate.symbol, name);
+        }
+    }
+    exact_receivers
 }
 
 fn format_child_lookup(
@@ -833,7 +848,7 @@ fn candidate_preferred_name(
             ..
         }
     );
-    if !is_stdlib_global && exact::stdlib::is_stdlib_table_name(&name) {
+    if !is_stdlib_global && exact::stdlib::is_stdlib_table_name(&name, model.dialect()) {
         return None;
     }
     (name != ENVIRONMENT_NAME && is_valid_binding_identifier(&name)).then_some(name)
@@ -856,7 +871,7 @@ pub fn suggest_names_with_options(
 ) -> Result<Vec<NameSuggestion>, HeuristicError> {
     validate_identifiers(block, model)?;
     let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_names(&candidates, model, options);
+    let mut exact_receivers = HashMap::new();
     let mut suggested_by_symbol = HashMap::new();
     let mut suggestions = Vec::new();
 
@@ -870,6 +885,9 @@ pub fn suggest_names_with_options(
         ) else {
             continue;
         };
+        if is_exact_candidate(&candidate) {
+            exact_receivers.insert(candidate.symbol, preferred.clone());
+        }
         if preferred == candidate.current_name {
             continue;
         }
@@ -927,7 +945,7 @@ pub(crate) fn resolved_symbol_set(
     options: &HeuristicOptions,
 ) -> HashSet<SymbolId> {
     let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_names(&candidates, model, options);
+    let mut exact_receivers = HashMap::new();
     let mut suggested_by_symbol = HashMap::new();
     let mut resolved = HashSet::new();
 
@@ -941,6 +959,9 @@ pub(crate) fn resolved_symbol_set(
         ) else {
             continue;
         };
+        if is_exact_candidate(&candidate) {
+            exact_receivers.insert(candidate.symbol, preferred.clone());
+        }
         resolved.insert(candidate.symbol);
         if preferred != candidate.current_name {
             suggested_by_symbol.insert(candidate.symbol, preferred);
@@ -1099,5 +1120,87 @@ mod test {
             suggest_symbol_name(&block, &model, d).expect("single-symbol suggestion"),
             Some("sourceHealth".to_owned())
         );
+    }
+
+    #[test]
+    fn chained_qualified_exact_receivers_dialect_stdlib_guards_and_mutable_roots() {
+        let chained = r#"
+            local v0 = game:GetService("IXPService")
+            local v1 = v0:FindFirstChildOfClass("Folder")
+            local v2 = v1.Adornee
+            return v2
+        "#;
+        let (block, model) = analyze_luau_with_tokens(chained);
+        let by_name: HashMap<_, _> = suggest_names(&block, &model)
+            .expect("chained exact receivers must suggest")
+            .into_iter()
+            .map(|item| (item.current_name, item.suggested_name))
+            .collect();
+        assert_eq!(
+            by_name.get("v1").map(String::as_str),
+            Some("ixpServiceFolder")
+        );
+        assert_eq!(
+            by_name.get("v2").map(String::as_str),
+            Some("ixpServiceFolderAdornee")
+        );
+
+        let finalized = r#"
+            local IXPService = game:GetService("IXPService")
+            local ixpServiceFolder = IXPService:FindFirstChildOfClass("Folder")
+            local v2 = ixpServiceFolder.Adornee
+            return v2
+        "#;
+        let (block, model) = analyze_luau_with_tokens(finalized);
+        assert_eq!(
+            suggest_symbol_name(&block, &model, named(&model, "v2"))
+                .expect("single-symbol chained exact receiver"),
+            Some("ixpServiceFolderAdornee".to_owned())
+        );
+
+        let mutable_root = r#"
+            local v0 = script
+            v0 = other
+            return { Runner = v0 }
+        "#;
+        let (block, model) = analyze_luau_with_tokens(mutable_root);
+        let by_name: HashMap<_, _> = suggest_names(&block, &model)
+            .expect("mutable root must suggest")
+            .into_iter()
+            .map(|item| (item.current_name, item.suggested_name))
+            .collect();
+        assert_eq!(by_name.get("v0").map(String::as_str), Some("script"));
+
+        let dialect_probe = r#"
+            local rs = game:GetService("ReplicatedStorage")
+            local a = rs:WaitForChild("Package")
+            local b = rs:WaitForChild("Task")
+            return a, b
+        "#;
+        for (dialect, expected_a, expected_b) in [
+            (crate::Dialect::Luau, Some("package"), None),
+            (crate::Dialect::Lua54, None, Some("task")),
+            (crate::Dialect::Default, None, None),
+        ] {
+            let (block, model) = crate::Parser::default()
+                .dialect(dialect)
+                .parse_analyzed(dialect_probe)
+                .expect("valid probe");
+            let by_name: HashMap<_, _> = suggest_names(&block, &model)
+                .expect("dialect stdlib guard must succeed")
+                .into_iter()
+                .map(|item| (item.current_name, item.suggested_name))
+                .collect();
+            assert_eq!(
+                by_name.get("a").map(String::as_str),
+                expected_a,
+                "a in {dialect:?}"
+            );
+            assert_eq!(
+                by_name.get("b").map(String::as_str),
+                expected_b,
+                "b in {dialect:?}"
+            );
+        }
     }
 }

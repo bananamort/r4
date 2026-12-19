@@ -91,7 +91,7 @@ fn extract_receiver_qualifier(
     {
         return Some(Qualifier::ExactText("localPlayer"));
     }
-    if member == "Workspace"
+    if matches!(member.as_str(), "Workspace" | "workspace")
         && context
             .tracker
             .infer_prefix(inner)

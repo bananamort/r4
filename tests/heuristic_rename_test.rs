@@ -3200,3 +3200,62 @@ fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end
         "{output}"
     );
 }
+
+#[test]
+fn top_down_pipeline_handles_iifes_typed_declarations_multi_return_and_root_aliases() {
+    use r4::rules::rename::heuristics::{rename_top_down_with_resolver, HybridRenameOptions};
+
+    let code = r#"
+        local script = script
+        local v0: Model = nil
+        local v1, v2 = pcall(loadConfig)
+        local v3 = (function()
+            local v4 = game:GetService("Players")
+            return v4
+        end)()
+        return script, v0, v1, v2, v3
+    "#;
+    let mut block = Parser::default()
+        .luau()
+        .parse(code)
+        .expect("valid Luau script");
+
+    let mut queried = Vec::new();
+    let report = rename_top_down_with_resolver(
+        &mut block,
+        Dialect::Luau,
+        &HybridRenameOptions::default(),
+        |ctx| {
+            queried.push((ctx.current_name.clone(), ctx.declaration.clone()));
+            if ctx.declaration.contains(": Model") {
+                Some("targetModel".to_owned())
+            } else if ctx.current_name == "v2" && ctx.declaration.contains("pcall(loadConfig)") {
+                Some("loadedConfig".to_owned())
+            } else {
+                None
+            }
+        },
+    )
+    .expect("top-down hybrid rename must succeed");
+
+    assert!(
+        queried.iter().all(|(name, _)| name != "script"),
+        "already-named root alias must not be sent to resolver: {queried:?}"
+    );
+    assert_eq!(report.heuristic_renames, 1, "{report:?}");
+    assert_eq!(report.resolver_renames, 2, "{report:?}");
+
+    let output = generate(&block);
+    assert!(
+        output.contains("local targetModel: Model = nil"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local v1, loadedConfig = pcall(loadConfig)"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local Players = game:GetService"),
+        "{output}"
+    );
+}
