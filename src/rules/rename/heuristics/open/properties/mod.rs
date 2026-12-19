@@ -9,7 +9,9 @@ mod member_fields;
 
 use crate::nodes::Expression;
 
-use super::super::exact::catalog::{is_roblox_api_method, is_roblox_api_property};
+use super::super::exact::catalog::{
+    is_roblox_api_event, is_roblox_api_method, is_roblox_api_property,
+};
 use super::super::exact::properties::extract_instance_member;
 use super::super::{CandidateMatch, MatchContext};
 
@@ -18,7 +20,11 @@ pub(crate) fn match_expression(
     expression: &Expression,
 ) -> Option<CandidateMatch> {
     let (receiver, instance, property) = extract_instance_member(context, expression)?;
-    if is_roblox_api_property(&property) || is_roblox_api_method(&property) {
+    if property.starts_with('_')
+        || is_roblox_api_property(&property)
+        || is_roblox_api_method(&property)
+        || is_roblox_api_event(&property)
+    {
         return None;
     }
     container_children::match_member(&instance, &property)

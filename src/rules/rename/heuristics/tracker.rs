@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use crate::nodes::{Arguments, Expression, FunctionCall, Prefix, Type};
 use crate::semantic::{SemanticModel, SymbolId};
 
-use super::exact::catalog::{canonical_service_name, is_roblox_class, is_roblox_service};
+use super::exact::catalog::{
+    canonical_service_name, is_roblox_api_event, is_roblox_api_method, is_roblox_api_property,
+    is_roblox_class, is_roblox_service,
+};
 use super::support::{
     constant_string, first_string_argument, method_call_parts, prefix_member_access,
     single_string_argument,
@@ -77,6 +80,20 @@ impl<'a> Tracker<'a> {
     /// Records a shape only while the symbol is provably immutable.
     pub(crate) fn track(&mut self, symbol: SymbolId, instance: KnownInstance) {
         if self.model.try_is_immutable(symbol) == Some(true) {
+            self.known.insert(symbol, instance);
+        }
+    }
+
+    /// Records read-only provenance for a chunk-level global assigned once
+    /// (e.g. `sp = script.Parent`) while the global environment is closed.
+    pub(crate) fn track_single_write_global(&mut self, symbol: SymbolId, instance: KnownInstance) {
+        let Some(info) = self.model.try_symbol(symbol) else {
+            return;
+        };
+        if info.kind == crate::semantic::SymbolKind::Global
+            && info.write_count == 1
+            && !self.model.global_environment_is_open()
+        {
             self.known.insert(symbol, instance);
         }
     }
@@ -192,6 +209,16 @@ impl<'a> Tracker<'a> {
             }
             service if receiver.is_data_model() => {
                 canonical_service_name(service).map(KnownInstance::Service)
+            }
+            child
+                if receiver.is_any_instance()
+                    && !receiver.is_data_model()
+                    && !child.starts_with('_')
+                    && !is_roblox_api_property(child)
+                    && !is_roblox_api_method(child)
+                    && !is_roblox_api_event(child) =>
+            {
+                Some(KnownInstance::Instance("Instance".to_owned()))
             }
             _ => None,
         }

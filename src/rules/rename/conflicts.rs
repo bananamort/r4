@@ -242,6 +242,9 @@ impl<'a> RenamePlanCache<'a> {
         }
 
         for &global in globals {
+            if !strict && is_transparent_global_alias(self.model, symbol, global) {
+                continue;
+            }
             let conflict =
                 match context.global_conflict(self.model, closure_facts, symbol, global, strict) {
                     Some(conflict) => conflict,
@@ -299,6 +302,20 @@ pub(super) fn rename_would_conflict(
 
     let mut cache = RenamePlanCache::new(block, model);
     cache.conflict(symbol, &targets, &globals, false)
+}
+
+fn is_transparent_global_alias(model: &SemanticModel, symbol: SymbolId, global: SymbolId) -> bool {
+    let Some(info) = model.try_symbol(symbol) else {
+        return false;
+    };
+    let Some(global_info) = model.try_symbol(global) else {
+        return false;
+    };
+    info.kind == SymbolKind::Local
+        && global_info.kind == SymbolKind::Global
+        && model.try_is_immutable(symbol) == Some(true)
+        && model.try_immutable_alias_root(symbol) == Some(global)
+        && model.global_binding_is_stable(&global_info.name)
 }
 
 fn scope_order(model: &SemanticModel, scope: ScopeId, symbol: SymbolId) -> Option<usize> {

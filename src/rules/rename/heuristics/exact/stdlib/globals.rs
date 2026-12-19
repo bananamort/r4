@@ -138,6 +138,6 @@ pub(super) fn match_identifier(
     Some(plain(
         name.to_owned(),
         CandidateOrigin::Exact,
-        NameKind::Default,
+        NameKind::StdlibGlobal,
     ))
 }

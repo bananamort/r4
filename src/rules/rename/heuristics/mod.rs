@@ -23,8 +23,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::nodes::{
-    is_valid_binding_identifier, Block, Expression, FunctionCall, Prefix, Statement,
-    VariableAssignment,
+    is_valid_binding_identifier, AssignStatement, Block, Expression, FunctionCall, Prefix,
+    Statement, Variable, VariableAssignment,
 };
 use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::rules::rename::globals::ENVIRONMENT_NAME;
@@ -139,6 +139,7 @@ impl From<RenameError> for HeuristicError {
 pub(crate) enum NameKind {
     Default,
     Service,
+    StdlibGlobal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,6 +408,20 @@ impl<'a> Collector<'a> {
         }
     }
 
+    fn track_global_assign(&mut self, assignment: &AssignStatement) {
+        for (variable, value) in assignment.iter_variables().zip(assignment.iter_values()) {
+            let Variable::Identifier(identifier) = variable else {
+                continue;
+            };
+            let Some(symbol) = self.model.resolve_identifier(identifier) else {
+                continue;
+            };
+            if let Some(instance) = self.tracker.infer_expression(value) {
+                self.tracker.track_single_write_global(symbol, instance);
+            }
+        }
+    }
+
     fn collect_generic_for(&mut self, statement: &crate::nodes::GenericForStatement) {
         let Some(role) = self.iterator_role(statement) else {
             return;
@@ -519,7 +534,15 @@ impl ImmutableProcessor for Collector<'_> {
 
 fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> Vec<Candidate> {
     let mut collector = Collector::new(model, options);
-    Walk::visit_block(block, &mut collector);
+    for statement in block.iter_statements() {
+        Walk::visit_statement(statement, &mut collector);
+        if let Statement::Assign(assignment) = statement {
+            collector.track_global_assign(assignment);
+        }
+    }
+    if let Some(last_statement) = block.get_last_statement() {
+        Walk::visit_last_statement(last_statement, &mut collector);
+    }
     collector.candidates
 }
 
@@ -611,7 +634,7 @@ fn format_candidate_name(
             NamingStyle::Conventional => NamingStyle::PascalCase,
             style => style,
         },
-        NameKind::Default => match options.naming_style {
+        NameKind::Default | NameKind::StdlibGlobal => match options.naming_style {
             NamingStyle::Conventional => NamingStyle::CamelCase,
             style => style,
         },
@@ -664,6 +687,9 @@ fn candidate_preferred_name(
             let receiver_exact = exact_receivers
                 .get(&property.receiver)
                 .is_some_and(|exact| receiver_name == exact.as_str());
+            if !receiver_exact && receiver_name.len() < 3 {
+                return None;
+            }
             names::format_property_compound(
                 &receiver_name,
                 receiver_exact,
@@ -676,6 +702,16 @@ fn candidate_preferred_name(
             format_qualified_match(qualified, suggested, exact_receivers, model, options)?
         }
     };
+    let is_stdlib_global = matches!(
+        &candidate.kind,
+        CandidateKind::Name {
+            kind: NameKind::StdlibGlobal,
+            ..
+        }
+    );
+    if !is_stdlib_global && exact::stdlib::is_stdlib_table_name(&name) {
+        return None;
+    }
     (name != ENVIRONMENT_NAME && is_valid_binding_identifier(&name)).then_some(name)
 }
 

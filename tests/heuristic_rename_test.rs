@@ -2920,3 +2920,148 @@ fn unresolved_argument_and_receiver_lookups_fail_closed_while_clean_chains_renam
         "{output}"
     );
 }
+
+#[test]
+fn read_only_global_aliases_rename_even_when_global_is_used_below() {
+    let code = r#"
+        local b = script
+        repeat
+            wait(0)
+        until script and script.Parent
+        local c = workspace
+        local d = next
+        return b, c, d, workspace, next
+    "#;
+    let (output, count) = rename(code);
+    assert_eq!(count, 3, "{output}");
+    assert!(output.contains("local script = script"), "{output}");
+    assert!(output.contains("local workspace = workspace"), "{output}");
+    assert!(output.contains("local next = next"), "{output}");
+}
+
+#[test]
+fn single_write_globals_and_uncataloged_child_reads_track_provenance() {
+    let code = r#"
+        sp = script.Parent
+        sp.Handle.Touched:connect(function(a)
+            local b = sp.Parent:FindFirstChild("Humanoid")
+            local c = a.Parent:FindFirstChild("Right Arm")
+            local d = a.Parent:FindFirstChildWhichIsA("Humanoid")
+            local e = game.Players:GetPlayerFromCharacter(a.Parent)
+            local f = game.Players:GetPlayerFromCharacter(sp.Parent)
+            local g = sp.Handle
+            return b, c, d, e, f, g
+        end)
+    "#;
+    let (output, count) = rename(code);
+    assert_eq!(count, 5, "{output}");
+    assert!(output.contains("function(hit)"), "{output}");
+    assert!(
+        output.contains("local humanoid = sp.Parent:FindFirstChild"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local rightArm = hit.Parent:FindFirstChild"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local hitHumanoid = hit.Parent:FindFirstChildWhichIsA"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local hitPlayer = game.Players:GetPlayerFromCharacter(hit.Parent)"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local f = game.Players:GetPlayerFromCharacter(sp.Parent)"),
+        "{output}"
+    );
+    assert!(output.contains("local g = sp.Handle"), "{output}");
+
+    let chained = r#"
+        local ReplicatedStorage = game:GetService("ReplicatedStorage")
+        ReplicatedStorage.Remotes.DamageEvent.OnServerEvent:Connect(function(p, amount)
+            return p, amount
+        end)
+        local Players = game:GetService("Players")
+        local character = Players.LocalPlayer.Character
+        local j = character.HumanoidRootPart:WaitForChild("RootJoint")
+        return j
+    "#;
+    let (output, count) = rename(chained);
+    assert_eq!(count, 2, "{output}");
+    assert!(output.contains("return player, amount"), "{output}");
+    assert!(
+        output.contains("local rootJoint = character.HumanoidRootPart:WaitForChild"),
+        "{output}"
+    );
+
+    let unsafe_globals = r#"
+        sp = script.Parent
+        sp = other
+        sp.Handle.Touched:connect(function(a)
+            return a
+        end)
+        local p = script._private
+        p.Touched:Connect(function(b)
+            return b
+        end)
+        local part: Part = nil
+        local pos = part.Position
+        local x = pos:FindFirstChild("Child")
+        local sig = part.Touched
+        local y = sig:FindFirstChild("Child")
+        return x, y
+    "#;
+    let (output, count) = rename(unsafe_globals);
+    assert_eq!(
+        count, 1,
+        "only `pos` (part.Position) should rename:\n{output}"
+    );
+    assert!(
+        output.contains("local partPosition = part.Position"),
+        "{output}"
+    );
+    assert!(output.contains("function(a)"), "{output}");
+    assert!(output.contains("function(b)"), "{output}");
+    assert!(
+        output.contains("local x = partPosition:FindFirstChild"),
+        "{output}"
+    );
+    assert!(output.contains("local y = sig:FindFirstChild"), "{output}");
+}
+
+#[test]
+fn non_stdlib_bindings_cannot_claim_stdlib_global_table_names() {
+    for child in [
+        "Table",
+        "Math",
+        "String",
+        "Debug",
+        "Task",
+        "Buffer",
+        "Vector",
+        "Coroutine",
+    ] {
+        let code = format!("local a = script:WaitForChild(\"{child}\")\nreturn a");
+        let (output, count) = rename(&code);
+        assert_eq!(
+            count, 0,
+            "non-stdlib child `{child}` must not claim stdlib global:\n{output}"
+        );
+    }
+
+    let stdlib_aliases = r#"
+        local a = table
+        local b = math
+        local c = string
+        local d = task
+        return a, b, c, d
+    "#;
+    let (output, count) = rename(stdlib_aliases);
+    assert_eq!(count, 4, "{output}");
+    assert!(output.contains("local table = table"), "{output}");
+    assert!(output.contains("local math = math"), "{output}");
+    assert!(output.contains("local string = string"), "{output}");
+    assert!(output.contains("local task = task"), "{output}");
+}
