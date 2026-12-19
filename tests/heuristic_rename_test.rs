@@ -2990,7 +2990,7 @@ fn single_write_globals_and_uncataloged_child_reads_track_provenance() {
     "#;
     let (output, count) = rename(chained);
     assert_eq!(count, 2, "{output}");
-    assert!(output.contains("function(player, amount)"), "{output}");
+    assert!(output.contains("return player, amount"), "{output}");
     assert!(
         output.contains("local rootJoint = character.HumanoidRootPart:WaitForChild"),
         "{output}"
