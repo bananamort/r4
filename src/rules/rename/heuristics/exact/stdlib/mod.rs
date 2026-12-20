@@ -57,6 +57,23 @@ pub(crate) fn is_stdlib_table_name(name: &str, dialect: Dialect) -> bool {
     }
 }
 
+fn is_reserved_luau_global_name(name: &str) -> bool {
+    matches!(
+        name,
+        "UserSettings"
+            | "delay"
+            | "elapsedTime"
+            | "printidentity"
+            | "spawn"
+            | "stats"
+            | "tick"
+            | "time"
+            | "version"
+            | "wait"
+            | "ypcall"
+    )
+}
+
 pub(crate) fn is_reserved_global_name(name: &str, dialect: Dialect) -> bool {
     if dialect == Dialect::Default {
         return is_stdlib_table_name(name, dialect)
@@ -64,12 +81,11 @@ pub(crate) fn is_reserved_global_name(name: &str, dialect: Dialect) -> bool {
                 && ALL_DIALECTS
                     .iter()
                     .any(|concrete| globals::concrete_lua_global_in(name, *concrete)))
-            || matches!(name, "wait" | "spawn" | "delay" | "tick");
+            || is_reserved_luau_global_name(name);
     }
     is_stdlib_table_name(name, dialect)
         || globals::lua_global_in(name, dialect)
-        || (dialect == Dialect::Luau
-            && matches!(name, "load" | "wait" | "spawn" | "delay" | "tick"))
+        || (dialect == Dialect::Luau && (name == "load" || is_reserved_luau_global_name(name)))
 }
 
 pub(super) fn contains(sorted: &[&str], value: &str) -> bool {
@@ -631,5 +647,28 @@ mod test {
             );
         }
         assert!(!is_reserved_global_name("settings", Dialect::Default));
+        for reserved in [
+            "time",
+            "elapsedTime",
+            "version",
+            "stats",
+            "ypcall",
+            "printidentity",
+            "UserSettings",
+        ] {
+            assert!(
+                is_reserved_global_name(reserved, Dialect::Luau),
+                "`{reserved}` must be reserved under Dialect::Luau"
+            );
+            assert!(
+                is_reserved_global_name(reserved, Dialect::Default),
+                "`{reserved}` must be reserved under Dialect::Default"
+            );
+            assert!(
+                !is_reserved_global_name(reserved, Dialect::Lua54),
+                "`{reserved}` must not be reserved under Dialect::Lua54"
+            );
+        }
+        assert!(!is_reserved_global_name("settings", Dialect::Lua54));
     }
 }

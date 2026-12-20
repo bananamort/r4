@@ -1,7 +1,7 @@
 //! Tests for node-keyed semantic queries and their typed errors.
 
-use r4::nodes::{Block, Identifier, Statement};
-use r4::semantic::{ScopeId, ScopeKind, SemanticModel, SemanticQueryError, SymbolId};
+use r4::nodes::{Block, Expression, Identifier, Statement};
+use r4::semantic::{ScopeId, ScopeKind, SemanticModel, SemanticQueryError, SymbolId, SymbolKind};
 use r4::Parser;
 
 fn analyze(code: &str) -> (Block, SemanticModel) {
@@ -266,6 +266,76 @@ fn scope_of_kind(model: &SemanticModel, kind: ScopeKind) -> ScopeId {
         .find(|scope| scope.kind == kind)
         .unwrap_or_else(|| panic!("the model has no {kind:?} scope"))
         .id
+}
+
+#[test]
+fn initializer_aliases_unwrap_casts_and_parentheses_and_walk_types() {
+    let (block, model) = Parser::default()
+        .luau()
+        .parse_analyzed(
+            r#"
+            type Payload = { value: number }
+            local marker = 1
+            local req = require :: typeof(marker)
+            local m = (math)
+            local nested = ((req) :: any) :: any
+            local loaded = require("module") :: Payload
+            return req, m, nested, loaded
+            "#,
+        )
+        .expect("valid Luau");
+
+    let local_named = |name: &str| {
+        model
+            .symbols
+            .iter()
+            .find(|symbol| symbol.kind == SymbolKind::Local && symbol.name == name)
+            .unwrap_or_else(|| panic!("no local named `{name}`"))
+            .id
+    };
+    let require_global = model.global_symbol("require").expect("require global");
+    let math_global = model.global_symbol("math").expect("math global");
+    let marker = local_named("marker");
+    let req = local_named("req");
+    let m = local_named("m");
+    let nested = local_named("nested");
+    let loaded = local_named("loaded");
+
+    assert_eq!(model.symbol(req).initializer, Some(require_global));
+    assert_eq!(model.try_immutable_alias_root(req), Some(require_global));
+    assert_eq!(model.try_immutable_global_alias(req), Some(require_global));
+    assert_eq!(model.symbol(m).initializer, Some(math_global));
+    assert_eq!(model.try_immutable_alias_root(m), Some(math_global));
+    assert_eq!(model.symbol(nested).initializer, Some(req));
+    assert_eq!(model.try_immutable_alias_root(nested), Some(require_global));
+    assert_eq!(model.symbol(loaded).initializer, None);
+    assert_eq!(model.try_immutable_alias_root(loaded), None);
+
+    // The unwrapped cast type is still walked and the identifier is read once.
+    assert_eq!(model.symbol(marker).read_count, 1);
+    assert_eq!(model.symbol(require_global).read_count, 2);
+
+    let mut resolved_cast_type = false;
+    for statement in block.iter_statements() {
+        let Statement::LocalAssign(assignment) = statement else {
+            continue;
+        };
+        if !assignment
+            .iter_variables()
+            .any(|variable| variable.get_name() == "loaded")
+        {
+            continue;
+        }
+        let Some(Expression::TypeCast(cast)) = assignment.iter_values().next() else {
+            continue;
+        };
+        let r4::nodes::Type::Name(type_name) = cast.get_type() else {
+            continue;
+        };
+        assert!(model.type_of(type_name.get_type_name()).is_some());
+        resolved_cast_type = true;
+    }
+    assert!(resolved_cast_type, "the cast type must resolve");
 }
 
 #[test]

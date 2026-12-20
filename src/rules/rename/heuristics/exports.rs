@@ -11,8 +11,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::nodes::{
-    Block, Expression, LastStatement, Statement, TableEntry, TableExpression, Variable,
+    Block, Expression, Identifier, LastStatement, Prefix, Statement, TableEntry, TableExpression,
+    Variable,
 };
+use crate::process::{ImmutableProcessor, ImmutableVisitor, Walk};
 use crate::rules::rename::globals::ENVIRONMENT_NAME;
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
@@ -264,14 +266,17 @@ impl ExportIndex {
                 }
                 Statement::Assign(assignment) => {
                     for (index, variable) in assignment.iter_variables().enumerate() {
-                        let Some(prefix) = variable_prefix(variable) else {
+                        if !variable_roots_at(variable, model, module_symbol) {
                             continue;
+                        }
+                        let Some(prefix) = variable_prefix(variable) else {
+                            return;
                         };
                         let Some(base_id) = direct_identifier(prefix) else {
-                            continue;
+                            return;
                         };
                         if model.resolve_identifier(base_id) != Some(module_symbol) {
-                            continue;
+                            return;
                         }
                         let Some((_, field)) = variable_member_access(variable) else {
                             return;
@@ -284,21 +289,35 @@ impl ExportIndex {
                         }
                     }
                 }
+                Statement::CompoundAssign(assignment) => {
+                    if variable_roots_at(assignment.get_variable(), model, module_symbol) {
+                        return;
+                    }
+                }
                 Statement::Function(function) => {
                     let name = function.get_name();
-                    if model.resolve_identifier(name.get_name()) != Some(module_symbol) {
-                        continue;
+                    if model.resolve_identifier(name.get_name()) == Some(module_symbol) {
+                        if name.has_method() {
+                            return;
+                        }
+                        let [field] = name.get_field_names().as_slice() else {
+                            return;
+                        };
+                        tracker.mark_seen(field.get_name().clone());
                     }
-                    if name.has_method() {
-                        return;
-                    }
-                    let [field] = name.get_field_names().as_slice() else {
-                        return;
-                    };
-                    tracker.mark_seen(field.get_name().clone());
                 }
                 _ => {}
             }
+
+            if has_nested_module_write(statement, model, module_symbol) {
+                return;
+            }
+        }
+
+        if block.get_last_statement().is_some_and(|last_statement| {
+            has_nested_module_write_in_last(last_statement, model, module_symbol)
+        }) {
+            return;
         }
 
         if saw_table_init {
@@ -391,11 +410,112 @@ impl ExportTableTracker {
     }
 }
 
-fn variable_prefix(variable: &Variable) -> Option<&crate::nodes::Prefix> {
+fn variable_prefix(variable: &Variable) -> Option<&Prefix> {
     match variable {
         Variable::Field(field) => Some(field.get_prefix()),
         Variable::Index(index) => Some(index.get_prefix()),
         Variable::Identifier(_) => None,
+    }
+}
+
+struct ModuleWriteScanner<'a> {
+    model: &'a SemanticModel,
+    module_symbol: SymbolId,
+    found: bool,
+}
+
+impl ImmutableProcessor for ModuleWriteScanner<'_> {
+    fn process_statement(&mut self, statement: &Statement) {
+        if statement_writes_module(statement, self.model, self.module_symbol) {
+            self.found = true;
+        }
+    }
+}
+
+fn has_nested_module_write(
+    statement: &Statement,
+    model: &SemanticModel,
+    module_symbol: SymbolId,
+) -> bool {
+    let mut scanner = ModuleWriteScanner {
+        model,
+        module_symbol,
+        found: false,
+    };
+    Walk::visit_children(statement, &mut scanner);
+    scanner.found
+}
+
+fn has_nested_module_write_in_last(
+    statement: &LastStatement,
+    model: &SemanticModel,
+    module_symbol: SymbolId,
+) -> bool {
+    let mut scanner = ModuleWriteScanner {
+        model,
+        module_symbol,
+        found: false,
+    };
+    Walk::visit_last_statement(statement, &mut scanner);
+    scanner.found
+}
+
+fn statement_writes_module(
+    statement: &Statement,
+    model: &SemanticModel,
+    module_symbol: SymbolId,
+) -> bool {
+    match statement {
+        Statement::Assign(assignment) => assignment
+            .iter_variables()
+            .any(|variable| variable_roots_at(variable, model, module_symbol)),
+        Statement::CompoundAssign(assignment) => {
+            variable_roots_at(assignment.get_variable(), model, module_symbol)
+        }
+        Statement::Function(function) => {
+            model.resolve_identifier(function.get_name().get_name()) == Some(module_symbol)
+        }
+        _ => false,
+    }
+}
+
+fn variable_roots_at(variable: &Variable, model: &SemanticModel, module_symbol: SymbolId) -> bool {
+    variable_root_identifier(variable).and_then(|identifier| model.resolve_identifier(identifier))
+        == Some(module_symbol)
+}
+
+fn variable_root_identifier(variable: &Variable) -> Option<&Identifier> {
+    match variable {
+        Variable::Identifier(identifier) => Some(identifier),
+        Variable::Field(field) => prefix_root_identifier(field.get_prefix()),
+        Variable::Index(index) => prefix_root_identifier(index.get_prefix()),
+    }
+}
+
+fn prefix_root_identifier(prefix: &Prefix) -> Option<&Identifier> {
+    match prefix {
+        Prefix::Identifier(identifier) => Some(identifier),
+        Prefix::Field(field) => prefix_root_identifier(field.get_prefix()),
+        Prefix::Index(index) => prefix_root_identifier(index.get_prefix()),
+        Prefix::Parenthese(parenthese) => expression_root_identifier(parenthese.inner_expression()),
+        Prefix::Call(call) => prefix_root_identifier(call.get_prefix()),
+        Prefix::TypeInstantiation(instantiation) => {
+            prefix_root_identifier(instantiation.get_prefix())
+        }
+    }
+}
+
+fn expression_root_identifier(expression: &Expression) -> Option<&Identifier> {
+    match expression {
+        Expression::Identifier(identifier) => Some(identifier),
+        Expression::Field(field) => prefix_root_identifier(field.get_prefix()),
+        Expression::Index(index) => prefix_root_identifier(index.get_prefix()),
+        Expression::Parenthese(parenthese) => {
+            expression_root_identifier(parenthese.inner_expression())
+        }
+        Expression::TypeCast(type_cast) => expression_root_identifier(type_cast.get_expression()),
+        Expression::Call(call) => prefix_root_identifier(call.get_prefix()),
+        _ => None,
     }
 }
 
@@ -488,6 +608,38 @@ mod test {
             .as_deref(),
             Some("computeScore")
         );
+        assert_eq!(
+            export_name(
+                "local function v0() end\nlocal M = {}\nM.Helper()\nM.ComputeScore = v0\nreturn M",
+                "v0",
+            )
+            .as_deref(),
+            Some("computeScore")
+        );
+        assert_eq!(
+            export_name(
+                "local function v0() end\nlocal M = {}\nfunction M.Helper() end\nM.ComputeScore = v0\nreturn M",
+                "v0",
+            )
+            .as_deref(),
+            Some("computeScore")
+        );
+        assert_eq!(
+            export_name(
+                "local function v0() end\nlocal M = {}\nlocal value = M.Helper()\nM.ComputeScore = v0\nreturn M",
+                "v0",
+            )
+            .as_deref(),
+            Some("computeScore")
+        );
+        assert_eq!(
+            export_name(
+                "local function v0() end\nlocal M = {}\nlocal function init() M.Helper() end\nM.ComputeScore = v0\nreturn M",
+                "v0",
+            )
+            .as_deref(),
+            Some("computeScore")
+        );
     }
 
     #[test]
@@ -510,6 +662,27 @@ mod test {
             "local function fn() end\nlocal M = {}\nfunction M.Sub.Helper() end\nM.HandleClick = fn\nreturn M",
             "local function fn() end\nreturn { FirstName = fn, SecondName = fn }",
             "local function fn() end\nlocal M = {}\nif cond then M.HandleClick = fn end\nreturn M",
+            "local function fn() end\nlocal M = {}\nM.HandleClick = fn\nif cond then M.HandleClick = fn end\nreturn M",
+            "local function fn() end\nlocal M = {}\nif cond then M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\ndo M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nwhile cond do M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nrepeat M.event = \"Heartbeat\" until cond\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nfor _ = 1, 2 do M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nfor k in pairs(M) do M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nlocal function init() M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nlocal init = function() M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\ntask.spawn(function() M.event = \"Heartbeat\" end)\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nM.Sub.Field = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nM[\"Sub\"].Field = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(M).HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(M.Sub).Field = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(M[\"Sub\"]).Field = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(M :: any).Field = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nM.Helper().Field = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(M.Helper()).Field = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nM.Count += 1\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(M).Count += 1\nM.HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nfunction M.Helper() M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
             "local function fn() end\nfn = function() end\nreturn { HandleClick = fn }",
         ] {
             assert_eq!(export_name(code, "fn"), None, "`{code}` must fail closed");
