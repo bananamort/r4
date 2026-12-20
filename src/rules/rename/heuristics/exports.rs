@@ -19,7 +19,9 @@ use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 use super::exact::catalog::{is_roblox_api_event, is_roblox_api_method, is_roblox_api_property};
 use super::exact::stdlib::is_reserved_global_name;
 use super::names;
-use super::support::{constant_string, direct_identifier, unwrap_expression, variable_member_access};
+use super::support::{
+    constant_string, direct_identifier, unwrap_expression, variable_member_access,
+};
 use super::HeuristicOptions;
 
 const GENERIC_EXPORT_NAMES: &[&str] = &[
@@ -290,7 +292,7 @@ impl ExportIndex {
                     if name.has_method() {
                         return;
                     }
-                    let [field] = name.get_field_names() else {
+                    let [field] = name.get_field_names().as_slice() else {
                         return;
                     };
                     tracker.mark_seen(field.get_name().clone());

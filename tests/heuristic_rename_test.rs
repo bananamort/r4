@@ -407,7 +407,8 @@ fn game_workspace_tracks_downstream_chains_without_renaming_alias() {
         None
     );
 
-    let (output, count) = rename("local w = game.workspace\nlocal a = w.CurrentCamera\nreturn w, a");
+    let (output, count) =
+        rename("local w = game.workspace\nlocal a = w.CurrentCamera\nreturn w, a");
     assert_eq!(count, 1, "{output}");
     assert!(output.contains("local w = game.workspace"), "{output}");
     assert!(
@@ -552,9 +553,8 @@ fn callbacks_handle_function_statements_keyframes_and_methods() {
 #[test]
 fn subclasses_stay_tracked_while_removed_and_spatial_getters_fail_closed() {
     for class in ["Seat", "TriangleMeshPart", "FormFactorPart"] {
-        let code = format!(
-            "local part: {class} = nil\npart.Touched:Connect(function(a) print(a) end)"
-        );
+        let code =
+            format!("local part: {class} = nil\npart.Touched:Connect(function(a) print(a) end)");
         let (output, count) = rename(&code);
         assert_eq!(count, 1, "`{code}` must track into Touched:\n{output}");
         assert!(output.contains("function(hit)"), "{output}");
@@ -2841,9 +2841,8 @@ fn immutable_local_guard_and_callback_narrowing_fail_closed() {
     assert_eq!(count, 1, "{output}");
     assert!(output.contains("function(a, deltaTime)"), "{output}");
 
-    let (output, count) = rename(
-        "local box: TextBox = nil\nbox.FocusLost:Connect(function(a, b) print(a, b) end)",
-    );
+    let (output, count) =
+        rename("local box: TextBox = nil\nbox.FocusLost:Connect(function(a, b) print(a, b) end)");
     assert_eq!(count, 1, "{output}");
     assert!(output.contains("function(enterPressed, b)"), "{output}");
 }

@@ -2737,9 +2737,8 @@ fn bare_services_fail_closed_across_all_dialects() {
 #[test]
 fn exact_parent_classes_and_callback_kinds_are_consistent() {
     for class in ["TriangleMeshPart", "FormFactorPart"] {
-        let program = format!(
-            "local part: {class} = nil\npart.Touched:Connect(function(a) print(a) end)"
-        );
+        let program =
+            format!("local part: {class} = nil\npart.Touched:Connect(function(a) print(a) end)");
         let mut block = Parser::default()
             .luau()
             .parse(&program)

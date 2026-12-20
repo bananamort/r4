@@ -462,11 +462,7 @@ fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> 
     collector.candidates
 }
 
-fn format_candidate_name(
-    text: &str,
-    kind: NameKind,
-    options: &HeuristicOptions,
-) -> Option<String> {
+fn format_candidate_name(text: &str, kind: NameKind, options: &HeuristicOptions) -> Option<String> {
     let style = match kind {
         NameKind::Preformatted => return Some(text.to_owned()),
         NameKind::Service => match options.naming_style {
