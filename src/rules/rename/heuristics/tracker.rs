@@ -318,7 +318,11 @@ impl<'a> Tracker<'a> {
 }
 
 fn known_class(name: &str) -> Option<KnownInstance> {
-    is_roblox_class(name).then_some(KnownInstance::Instance(name.to_owned()))
+    if is_roblox_service(name) {
+        Some(KnownInstance::Service(name.to_owned()))
+    } else {
+        is_roblox_class(name).then_some(KnownInstance::Instance(name.to_owned()))
+    }
 }
 
 fn unify(instances: impl Iterator<Item = KnownInstance>) -> Option<KnownInstance> {
@@ -391,6 +395,24 @@ mod test {
         ] {
             assert_eq!(infer_first_local_value(code), expected, "`{code}`");
         }
+    }
+
+    #[test]
+    fn typed_services_resolve_to_services_while_classes_still_match() {
+        assert_eq!(
+            known_class("UserInputService"),
+            Some(KnownInstance::Service("UserInputService".to_owned()))
+        );
+        assert_eq!(
+            known_class("Players"),
+            Some(KnownInstance::Service("Players".to_owned()))
+        );
+        let workspace = known_class("Workspace").expect("Workspace must be known");
+        assert_eq!(workspace, KnownInstance::Service("Workspace".to_owned()));
+        assert!(workspace.is_class("Workspace"));
+        assert_eq!(known_class("Part"), instance("Part"));
+        assert_eq!(known_class("DataModel"), instance("DataModel"));
+        assert_eq!(known_class("NotAClass"), None);
     }
 
     #[test]

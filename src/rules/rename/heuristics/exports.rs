@@ -269,18 +269,12 @@ impl ExportIndex {
                         if !variable_roots_at(variable, model, module_symbol) {
                             continue;
                         }
-                        let Some(prefix) = variable_prefix(variable) else {
+                        let Some((prefix, field)) = variable_member_access(variable) else {
                             return;
                         };
-                        let Some(base_id) = direct_identifier(prefix) else {
-                            return;
-                        };
-                        if model.resolve_identifier(base_id) != Some(module_symbol) {
+                        if direct_identifier(prefix).is_none() {
                             return;
                         }
-                        let Some((_, field)) = variable_member_access(variable) else {
-                            return;
-                        };
                         let Some(value) = assignment.iter_values().nth(index) else {
                             return;
                         };
@@ -410,14 +404,6 @@ impl ExportTableTracker {
     }
 }
 
-fn variable_prefix(variable: &Variable) -> Option<&Prefix> {
-    match variable {
-        Variable::Field(field) => Some(field.get_prefix()),
-        Variable::Index(index) => Some(index.get_prefix()),
-        Variable::Identifier(_) => None,
-    }
-}
-
 struct ModuleWriteScanner<'a> {
     model: &'a SemanticModel,
     module_symbol: SymbolId,
@@ -480,43 +466,67 @@ fn statement_writes_module(
 }
 
 fn variable_roots_at(variable: &Variable, model: &SemanticModel, module_symbol: SymbolId) -> bool {
-    variable_root_identifier(variable).and_then(|identifier| model.resolve_identifier(identifier))
-        == Some(module_symbol)
-}
-
-fn variable_root_identifier(variable: &Variable) -> Option<&Identifier> {
     match variable {
-        Variable::Identifier(identifier) => Some(identifier),
-        Variable::Field(field) => prefix_root_identifier(field.get_prefix()),
-        Variable::Index(index) => prefix_root_identifier(index.get_prefix()),
+        Variable::Identifier(identifier) => identifier_roots_at(identifier, model, module_symbol),
+        Variable::Field(field) => prefix_roots_at(field.get_prefix(), model, module_symbol),
+        Variable::Index(index) => prefix_roots_at(index.get_prefix(), model, module_symbol),
     }
 }
 
-fn prefix_root_identifier(prefix: &Prefix) -> Option<&Identifier> {
+fn prefix_roots_at(prefix: &Prefix, model: &SemanticModel, module_symbol: SymbolId) -> bool {
     match prefix {
-        Prefix::Identifier(identifier) => Some(identifier),
-        Prefix::Field(field) => prefix_root_identifier(field.get_prefix()),
-        Prefix::Index(index) => prefix_root_identifier(index.get_prefix()),
-        Prefix::Parenthese(parenthese) => expression_root_identifier(parenthese.inner_expression()),
-        Prefix::Call(call) => prefix_root_identifier(call.get_prefix()),
+        Prefix::Identifier(identifier) => identifier_roots_at(identifier, model, module_symbol),
+        Prefix::Field(field) => prefix_roots_at(field.get_prefix(), model, module_symbol),
+        Prefix::Index(index) => prefix_roots_at(index.get_prefix(), model, module_symbol),
+        Prefix::Parenthese(parenthese) => {
+            expression_roots_at(parenthese.inner_expression(), model, module_symbol)
+        }
+        Prefix::Call(call) => prefix_roots_at(call.get_prefix(), model, module_symbol),
         Prefix::TypeInstantiation(instantiation) => {
-            prefix_root_identifier(instantiation.get_prefix())
+            prefix_roots_at(instantiation.get_prefix(), model, module_symbol)
         }
     }
 }
 
-fn expression_root_identifier(expression: &Expression) -> Option<&Identifier> {
+fn expression_roots_at(
+    expression: &Expression,
+    model: &SemanticModel,
+    module_symbol: SymbolId,
+) -> bool {
     match expression {
-        Expression::Identifier(identifier) => Some(identifier),
-        Expression::Field(field) => prefix_root_identifier(field.get_prefix()),
-        Expression::Index(index) => prefix_root_identifier(index.get_prefix()),
+        Expression::Identifier(identifier) => identifier_roots_at(identifier, model, module_symbol),
+        Expression::Field(field) => prefix_roots_at(field.get_prefix(), model, module_symbol),
+        Expression::Index(index) => prefix_roots_at(index.get_prefix(), model, module_symbol),
         Expression::Parenthese(parenthese) => {
-            expression_root_identifier(parenthese.inner_expression())
+            expression_roots_at(parenthese.inner_expression(), model, module_symbol)
         }
-        Expression::TypeCast(type_cast) => expression_root_identifier(type_cast.get_expression()),
-        Expression::Call(call) => prefix_root_identifier(call.get_prefix()),
-        _ => None,
+        Expression::TypeCast(type_cast) => {
+            expression_roots_at(type_cast.get_expression(), model, module_symbol)
+        }
+        Expression::Call(call) => prefix_roots_at(call.get_prefix(), model, module_symbol),
+        Expression::If(if_expression) => {
+            expression_roots_at(if_expression.get_condition(), model, module_symbol)
+                || expression_roots_at(if_expression.get_result(), model, module_symbol)
+                || expression_roots_at(if_expression.get_else_result(), model, module_symbol)
+                || if_expression.iter_branches().any(|branch| {
+                    expression_roots_at(branch.get_condition(), model, module_symbol)
+                        || expression_roots_at(branch.get_result(), model, module_symbol)
+                })
+        }
+        Expression::Binary(binary) => {
+            expression_roots_at(binary.left(), model, module_symbol)
+                || expression_roots_at(binary.right(), model, module_symbol)
+        }
+        _ => false,
     }
+}
+
+fn identifier_roots_at(
+    identifier: &Identifier,
+    model: &SemanticModel,
+    module_symbol: SymbolId,
+) -> bool {
+    model.resolve_identifier(identifier) == Some(module_symbol)
 }
 
 fn is_immutable_renamable(model: &SemanticModel, symbol: SymbolId) -> bool {
@@ -684,6 +694,11 @@ mod test {
             "local function fn() end\nlocal M = {}\n(M).Count += 1\nM.HandleClick = fn\nreturn M",
             "local function fn() end\nlocal M = {}\nfunction M.Helper() M.event = \"Heartbeat\" end\nM.HandleClick = fn\nreturn M",
             "local function fn() end\nfn = function() end\nreturn { HandleClick = fn }",
+            "local function fn() end\nlocal M = {}\n(if cond then M else o).HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(if c1 then o1 elseif c2 then M else o2).HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\n(c and M or o).HandleClick = fn\nreturn M",
+            "local function fn() end\nlocal M = {}\nif flag then (c and M or o).HandleClick = fn end\nreturn M",
+            "local function fn() end\nlocal M = {}\nM = other\nM.HandleClick = fn\nreturn M",
         ] {
             assert_eq!(export_name(code, "fn"), None, "`{code}` must fail closed");
         }
@@ -730,6 +745,43 @@ mod test {
                 ),
                 None,
                 "`{key}` must be reserved in Dialect::Default"
+            );
+        }
+    }
+
+    #[test]
+    fn luau_time_and_version_exports_are_reserved_in_luau_and_default() {
+        for key in ["time", "version"] {
+            let code = format!("local function fn() end\nreturn {{ {key} = fn }}");
+            for dialect in [Dialect::Luau, Dialect::Default] {
+                let (block, model) = Parser::default()
+                    .dialect(dialect)
+                    .parse_analyzed(&code)
+                    .unwrap_or_else(|error| panic!("valid {dialect:?} export: {error}"));
+                let index = ExportIndex::build(&block, &model);
+                assert_eq!(
+                    index.inferred_export_name(
+                        named(&model, "fn"),
+                        &model,
+                        &HeuristicOptions::default(),
+                    ),
+                    None,
+                    "`{key}` must be reserved in {dialect:?}"
+                );
+            }
+            let (block, model) = Parser::default()
+                .dialect(Dialect::Lua54)
+                .parse_analyzed(&code)
+                .unwrap_or_else(|error| panic!("valid Lua54 export: {error}"));
+            let index = ExportIndex::build(&block, &model);
+            assert_eq!(
+                index.inferred_export_name(
+                    named(&model, "fn"),
+                    &model,
+                    &HeuristicOptions::default(),
+                ),
+                Some(key.to_owned()),
+                "`{key}` must be allowed in Lua54"
             );
         }
     }

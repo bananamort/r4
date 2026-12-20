@@ -354,13 +354,10 @@ impl<'a> Collector<'a> {
         let [_, second] = identifiers.as_slice() else {
             return;
         };
-        if second.get_name() == "_" {
-            return;
-        }
         let Some(symbol) = self.model.resolve_identifier(second) else {
             return;
         };
-        if !self.eligible(symbol) {
+        if !self.eligible(symbol) || self.model.try_is_immutable(symbol) != Some(true) {
             return;
         }
 
