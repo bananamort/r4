@@ -396,7 +396,9 @@ fn bare_global_alias_chains_apply_through_variables() {
 
 #[test]
 fn cast_and_parenthesized_global_aliases_rename_transparently() {
-    let (output, count) = rename("local req = require :: any\nlocal a = req(\"module\")\nreturn a");
+    let (output, count) = rename(
+        "local req = require :: any\nlocal a = req(\"module\")\nlocal b = require(\"other\")\nreturn a, b",
+    );
     assert_eq!(count, 1, "{output}");
     assert!(output.contains("local require = require::any"), "{output}");
     assert!(
@@ -404,10 +406,16 @@ fn cast_and_parenthesized_global_aliases_rename_transparently() {
             || output.contains("local a = require(\"module\")"),
         "{output}"
     );
+    assert!(
+        output.contains("local b = require('other')")
+            || output.contains("local b = require(\"other\")"),
+        "{output}"
+    );
 
-    let (output, count) = rename("local m = (math)\nreturn m");
+    let (output, count) = rename("local m = (math)\nmath.floor(value)\nreturn m");
     assert_eq!(count, 1, "{output}");
     assert!(output.contains("local math ="), "{output}");
+    assert!(output.contains("math.floor(value)"), "{output}");
     assert!(output.contains("return math"), "{output}");
 }
 
@@ -948,6 +956,8 @@ fn two_variable_iterators_rename_values_and_refuse_children_or_placeholders() {
         "local Players = game:GetService(\"Players\")\nfor k, v in Players:GetChildren() do print(k, v) end",
         "local Players = game:GetService(\"Players\")\nfor k, v in pairs(Players:GetChildren()) do print(k, v) end",
         "local CollectionService = game:GetService(\"CollectionService\")\nfor k, v in CollectionService:GetTagged(\"Vehicle\") do print(k, v) end",
+        "local Players = game:GetService(\"Players\")\nfor _, v in Players:GetPlayers() do\n    v = other\n    print(v)\nend",
+        "local CollectionService = game:GetService(\"CollectionService\")\nfor _, v in CollectionService:GetTags(instance) do\n    v = other\n    print(v)\nend",
     ] {
         let (output, count) = rename(code);
         assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
@@ -1666,6 +1676,95 @@ fn qualified_type_namespaces_do_not_imply_roblox_classes() {
         output.contains("local character = player.Character"),
         "{output}"
     );
+}
+
+#[test]
+fn user_input_service_touches_and_typed_services_use_service_callbacks() {
+    for (code, expected) in [
+        (
+            "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchEnded:Connect(function(a) print(a) end)",
+            "function(input)",
+        ),
+        (
+            "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchStarted:Connect(function(a) print(a) end)",
+            "function(input)",
+        ),
+        (
+            "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchMoved:Connect(function(a) print(a) end)",
+            "function(input)",
+        ),
+        (
+            "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchTap:Connect(function(a) print(a) end)",
+            "function(touchPositions)",
+        ),
+        (
+            "local service: UserInputService = nil\nservice.TouchEnded:Connect(function(a) print(a) end)",
+            "function(input)",
+        ),
+        (
+            "local service = game :: UserInputService\nservice.TouchEnded:Connect(function(a) print(a) end)",
+            "function(input)",
+        ),
+        (
+            "local players: Players = nil\nplayers.PlayerAdded:Connect(function(a) print(a) end)",
+            "function(player)",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+}
+
+#[test]
+fn narrowed_and_immutable_callback_receivers_fail_closed() {
+    for code in [
+        "local Players = game:GetService(\"Players\")\nPlayers.Touched:Connect(function(a) print(a) end)",
+        "local Players = game:GetService(\"Players\")\nPlayers.TouchEnded:Connect(function(a) print(a) end)",
+        "local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\nReplicatedStorage.OnServerEvent:Connect(function(a) print(a) end)",
+        "local Players = game:GetService(\"Players\")\nPlayers.OnServerInvoke = function(a) return a end",
+        "game.Touched:Connect(function(a) print(a) end)",
+        "game.TouchEnded:Connect(function(a) print(a) end)",
+        "game.OnServerEvent:Connect(function(a) print(a) end)",
+        "game.OnServerInvoke = function(a) return a end",
+        "local model: Model = nil\nmodel.Touched:Connect(function(a) print(a) end)",
+        "local humanoid: Humanoid = nil\nhumanoid.TouchEnded:Connect(function(a) print(a) end)",
+        "local remote: RemoteEvent = nil\nremote.OnServerInvoke = function(a) return a end",
+        "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(a)\n    a = other\n    print(a)\nend)",
+        "local part: Part = nil\npart.Touched:Connect(function(a)\n    a = other\n    print(a)\nend)",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
+    }
+
+    for (code, expected) in [
+        (
+            "local humanoid: Humanoid = nil\nhumanoid.Touched:Connect(function(a) print(a) end)",
+            "function(hit)",
+        ),
+        (
+            "local parent: Instance = nil\nparent.TouchEnded:Connect(function(a) print(a) end)",
+            "function(hit)",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nPlayers.AttributeChanged:Connect(function(a) print(a) end)",
+            "function(attribute)",
+        ),
+        (
+            "game.AttributeChanged:Connect(function(a) print(a) end)",
+            "function(attribute)",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
 }
 
 #[test]
@@ -2794,6 +2893,36 @@ fn single_write_globals_and_uncataloged_child_reads_track_provenance() {
     assert!(output.contains("function(b)"), "{output}");
     assert!(output.contains("local x = pos:FindFirstChild"), "{output}");
     assert!(output.contains("local y = sig:FindFirstChild"), "{output}");
+}
+
+#[test]
+fn luau_and_default_refuse_time_and_version_exports_while_lua54_allows_them() {
+    for key in ["time", "version"] {
+        let code = format!("local function a() end\nreturn {{ {key} = a }}");
+        for dialect in [Dialect::Luau, Dialect::Default] {
+            let (block, model) = Parser::default()
+                .dialect(dialect)
+                .parse_analyzed(&code)
+                .unwrap_or_else(|error| panic!("`{code}` must analyze as {dialect:?}: {error}"));
+            assert!(
+                suggest_names(&block, &model)
+                    .expect("suggestion must succeed")
+                    .is_empty(),
+                "`{key}` must fail closed under {dialect:?}"
+            );
+        }
+        let (block, model) = Parser::default()
+            .dialect(Dialect::Lua54)
+            .parse_analyzed(&code)
+            .unwrap_or_else(|error| panic!("`{code}` must analyze as Lua54: {error}"));
+        let suggestions = suggest_names(&block, &model).expect("suggestion must succeed");
+        assert_eq!(suggestions.len(), 1, "{suggestions:?}");
+        assert_eq!(suggestions[0].current_name, "a");
+        assert_eq!(
+            suggestions[0].suggested_name, key,
+            "`{key}` must be allowed under Lua54"
+        );
+    }
 }
 
 #[test]

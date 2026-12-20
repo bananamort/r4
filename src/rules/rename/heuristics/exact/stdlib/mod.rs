@@ -165,12 +165,13 @@ pub(crate) fn match_expression(
     if !globals::STDLIB_TABLES.contains(&table) || !context.model.global_table_is_stable(table) {
         return None;
     }
+    let dialect = context.model.dialect();
     let policy = family_policy(table)?;
-    match member_kind(table, &member, context.model.dialect())? {
+    match member_kind(table, &member, dialect)? {
         MemberKind::Function | MemberKind::Handle => {
             let candidate = match policy {
-                NamingPolicy::Bare => member,
-                NamingPolicy::Prefixed => format!("{table}_{member}"),
+                NamingPolicy::Bare if !is_reserved_global_name(&member, dialect) => member,
+                NamingPolicy::Bare | NamingPolicy::Prefixed => format!("{table}_{member}"),
             };
             Some(plain(candidate, NameKind::Default))
         }
@@ -473,6 +474,30 @@ mod test {
         assert!(!concrete_member_in("bit32", "band", Dialect::Default));
         assert!(!concrete_member_in("package", "path", Dialect::Default));
         assert!(!concrete_member_in("unknown", "x", Dialect::Lua51));
+    }
+
+    #[test]
+    fn bare_stdlib_members_avoid_reserved_global_names() {
+        for (dialect, expected) in [
+            (Dialect::Lua53, Some("mathType")),
+            (Dialect::Lua54, Some("mathType")),
+            (Dialect::Lua51, None),
+            (Dialect::LuaJit, None),
+            (Dialect::Luau, None),
+            (Dialect::Default, None),
+        ] {
+            assert_eq!(
+                suggested_a("local a = math.type", dialect).as_deref(),
+                expected,
+                "math.type as {dialect:?}"
+            );
+        }
+        assert!(is_reserved_global_name("type", Dialect::Lua53));
+        assert!(is_reserved_global_name("type", Dialect::Lua54));
+        assert_eq!(
+            suggested_a("local a = math.floor", Dialect::Lua54).as_deref(),
+            Some("floor")
+        );
     }
 
     #[test]

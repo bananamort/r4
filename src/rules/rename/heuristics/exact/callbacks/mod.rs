@@ -35,6 +35,7 @@ pub(super) enum ReceiverRule {
     AnyInstance,
     Service(&'static str),
     Class(&'static str),
+    InstanceClasses(&'static [&'static str]),
 }
 
 impl ReceiverRule {
@@ -49,6 +50,13 @@ impl ReceiverRule {
             Self::AnyInstance => instance.is_any_instance(),
             Self::Service(service) => instance.is_service(service),
             Self::Class(class) => class_matches(instance.class(), class),
+            Self::InstanceClasses(classes) => {
+                matches!(&instance, KnownInstance::Instance(_))
+                    && classes
+                        .iter()
+                        .copied()
+                        .any(|class| class_matches(instance.class(), class))
+            }
         }
     }
 }
@@ -190,9 +198,23 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         kind: EventKind::Signal,
         event: "TouchEnded",
+        arity: Arity::Exact(1),
+        receiver: ReceiverRule::Service("UserInputService"),
+        names: &[Some("input")],
+    },
+    EventSpec {
+        kind: EventKind::Signal,
+        event: "TouchEnded",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &[Some("input"), Some("gameProcessed")],
+    },
+    EventSpec {
+        kind: EventKind::Signal,
+        event: "TouchStarted",
+        arity: Arity::Exact(1),
+        receiver: ReceiverRule::Service("UserInputService"),
+        names: &[Some("input")],
     },
     EventSpec {
         kind: EventKind::Signal,
@@ -204,9 +226,23 @@ const EVENTS: &[EventSpec] = &[
     EventSpec {
         kind: EventKind::Signal,
         event: "TouchMoved",
+        arity: Arity::Exact(1),
+        receiver: ReceiverRule::Service("UserInputService"),
+        names: &[Some("input")],
+    },
+    EventSpec {
+        kind: EventKind::Signal,
+        event: "TouchMoved",
         arity: Arity::Exact(2),
         receiver: ReceiverRule::Service("UserInputService"),
         names: &[Some("input"), Some("gameProcessed")],
+    },
+    EventSpec {
+        kind: EventKind::Signal,
+        event: "TouchTap",
+        arity: Arity::Exact(1),
+        receiver: ReceiverRule::Service("UserInputService"),
+        names: &[Some("touchPositions")],
     },
     EventSpec {
         kind: EventKind::Signal,
@@ -226,14 +262,14 @@ const EVENTS: &[EventSpec] = &[
         kind: EventKind::Signal,
         event: "Touched",
         arity: Arity::Exact(1),
-        receiver: ReceiverRule::AnyInstance,
+        receiver: ReceiverRule::InstanceClasses(&["BasePart", "Humanoid", "Instance"]),
         names: &[Some("hit")],
     },
     EventSpec {
         kind: EventKind::Signal,
         event: "TouchEnded",
         arity: Arity::Exact(1),
-        receiver: ReceiverRule::AnyInstance,
+        receiver: ReceiverRule::InstanceClasses(&["BasePart", "Instance"]),
         names: &[Some("hit")],
     },
     EventSpec {
@@ -380,14 +416,18 @@ const EVENTS: &[EventSpec] = &[
         kind: EventKind::Signal,
         event: "OnServerEvent",
         arity: Arity::AtLeast(1),
-        receiver: ReceiverRule::AnyInstance,
+        receiver: ReceiverRule::InstanceClasses(&[
+            "RemoteEvent",
+            "UnreliableRemoteEvent",
+            "Instance",
+        ]),
         names: &[Some("player")],
     },
     EventSpec {
         kind: EventKind::Callback,
         event: "OnServerInvoke",
         arity: Arity::AtLeast(1),
-        receiver: ReceiverRule::AnyInstance,
+        receiver: ReceiverRule::InstanceClasses(&["RemoteFunction", "Instance"]),
         names: &[Some("player")],
     },
     EventSpec {
@@ -497,6 +537,7 @@ pub(super) fn build_parameters(
             || info.is_implicit()
             || info.name == "_"
             || info.name == crate::rules::rename::globals::ENVIRONMENT_NAME
+            || context.model.try_is_immutable(symbol) != Some(true)
         {
             continue;
         }
@@ -631,6 +672,132 @@ mod test {
             "local Players = game:GetService(\"Players\")\nfunction Players.PlayerAdded(a) print(a) end",
             "local remote: RemoteFunction = nil\nremote.OnServerInvoke:Connect(function(a) print(a) end)",
             "local MarketplaceService = game:GetService(\"MarketplaceService\")\nMarketplaceService.ProcessReceipt:Connect(function(a) print(a) end)",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
+
+    #[test]
+    fn user_input_service_touch_arities_and_typed_services_use_service_rules() {
+        for (code, expected) in [
+            (
+                "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchEnded:Connect(function(a) print(a) end)",
+                Some("input"),
+            ),
+            (
+                "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchStarted:Connect(function(a) print(a) end)",
+                Some("input"),
+            ),
+            (
+                "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchMoved:Connect(function(a) print(a) end)",
+                Some("input"),
+            ),
+            (
+                "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchTap:Connect(function(a) print(a) end)",
+                Some("touchPositions"),
+            ),
+            (
+                "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchEnded:Connect(function(a, b) print(a, b) end)",
+                Some("input"),
+            ),
+            (
+                "local service: UserInputService = nil\nservice.TouchEnded:Connect(function(a) print(a) end)",
+                Some("input"),
+            ),
+            (
+                "local service = game :: UserInputService\nservice.TouchStarted:Connect(function(a) print(a) end)",
+                Some("input"),
+            ),
+            (
+                "local players: Players = nil\nplayers.PlayerAdded:Connect(function(a) print(a) end)",
+                Some("player"),
+            ),
+        ] {
+            assert_eq!(suggested_name(code).as_deref(), expected, "`{code}`");
+        }
+    }
+
+    #[test]
+    fn narrowed_event_receivers_reject_services_and_incompatible_classes() {
+        for (code, expected) in [
+            (
+                "local part: BasePart = nil\npart.Touched:Connect(function(a) print(a) end)",
+                "hit",
+            ),
+            (
+                "local humanoid: Humanoid = nil\nhumanoid.Touched:Connect(function(a) print(a) end)",
+                "hit",
+            ),
+            (
+                "local parent: Instance = nil\nparent.Touched:Connect(function(a) print(a) end)",
+                "hit",
+            ),
+            (
+                "local parent: Instance = nil\nlocal hitbox = parent:WaitForChild(\"Hitbox\")\nhitbox.TouchEnded:Connect(function(a) print(a) end)",
+                "hit",
+            ),
+            (
+                "local remote: RemoteEvent = nil\nremote.OnServerEvent:Connect(function(a) print(a) end)",
+                "player",
+            ),
+            (
+                "local remote: UnreliableRemoteEvent = nil\nremote.OnServerEvent:Connect(function(a) print(a) end)",
+                "player",
+            ),
+            (
+                "local parent: Instance = nil\nparent.OnServerEvent:Connect(function(a) print(a) end)",
+                "player",
+            ),
+            (
+                "local remote: RemoteFunction = nil\nremote.OnServerInvoke = function(a) return a end",
+                "player",
+            ),
+            (
+                "local parent: Instance = nil\nparent.OnServerInvoke = function(a) return a end",
+                "player",
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nPlayers.AttributeChanged:Connect(function(a) print(a) end)",
+                "attribute",
+            ),
+            (
+                "game.AttributeChanged:Connect(function(a) print(a) end)",
+                "attribute",
+            ),
+        ] {
+            assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
+        }
+
+        for code in [
+            "local Players = game:GetService(\"Players\")\nPlayers.Touched:Connect(function(a) print(a) end)",
+            "local Players = game:GetService(\"Players\")\nPlayers.TouchEnded:Connect(function(a) print(a) end)",
+            "local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\nReplicatedStorage.OnServerEvent:Connect(function(a) print(a) end)",
+            "local Players = game:GetService(\"Players\")\nPlayers.OnServerInvoke = function(a) return a end",
+            "game.Touched:Connect(function(a) print(a) end)",
+            "game.TouchEnded:Connect(function(a) print(a) end)",
+            "game.OnServerEvent:Connect(function(a) print(a) end)",
+            "game.OnServerInvoke = function(a) return a end",
+            "local player: Player = nil\nplayer.Touched:Connect(function(a) print(a) end)",
+            "local model: Model = nil\nmodel.Touched:Connect(function(a) print(a) end)",
+            "local model: Model = nil\nmodel.TouchEnded:Connect(function(a) print(a) end)",
+            "local humanoid: Humanoid = nil\nhumanoid.TouchEnded:Connect(function(a) print(a) end)",
+            "local workspace: Workspace = nil\nworkspace.Touched:Connect(function(a) print(a) end)",
+            "local part: Part = nil\npart.OnServerEvent:Connect(function(a) print(a) end)",
+            "local remote: RemoteEvent = nil\nremote.OnServerInvoke = function(a) return a end",
+            "local remote: RemoteFunction = nil\nremote.OnServerEvent:Connect(function(a) print(a) end)",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
+        }
+    }
+
+    #[test]
+    fn reassigned_callback_parameters_fail_closed() {
+        for code in [
+            "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(a)\n    a = other\n    print(a)\nend)",
+            "local part: Part = nil\npart.Touched:Connect(function(a)\n    a = other\n    print(a)\nend)",
+            "local UserInputService = game:GetService(\"UserInputService\")\nUserInputService.TouchEnded:Connect(function(a)\n    a = other\n    print(a)\nend)",
+            "local remote: RemoteFunction = nil\nremote.OnServerInvoke = function(a)\n    a = other\n    return a\nend",
+            "local MarketplaceService = game:GetService(\"MarketplaceService\")\nfunction MarketplaceService.ProcessReceipt(a)\n    a = other\n    return a\nend",
         ] {
             assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
