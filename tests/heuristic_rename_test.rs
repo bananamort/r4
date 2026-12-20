@@ -81,7 +81,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
         ),
         (
             "local g = game\nlocal a = g:GetService(\"Players\")",
-            "local Players = game:GetService",
+            "local Players = g:GetService",
         ),
         (
             "local a = game:FindService(\"TweenService\")",
@@ -99,7 +99,7 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local a = game:GetService \"Players\"",
             "local Players = game:GetService",
         ),
-        // Rule 2: named child and ancestor lookups.
+        // Rule 2: single-hop named child lookups.
         (
             "local model: Model = nil\nlocal a = model:FindFirstChild(\"Left Arm\", true)",
             "local leftArm = model:FindFirstChild",
@@ -108,18 +108,14 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local char: Model = nil\nlocal a = char:WaitForChild(\"Humanoid\" .. \"RootPart\", 5)",
             "local humanoidRootPart = char:WaitForChild",
         ),
-        (
-            "local part: Part = nil\nlocal a = part:FindFirstAncestor(\"Gun\")",
-            "local gun = part:FindFirstAncestor",
-        ),
         // Rule 3: class lookups.
         (
             "local char: Model = nil\nlocal a = char:FindFirstChildOfClass(\"Humanoid\")",
             "local humanoid = char:FindFirstChildOfClass",
         ),
         (
-            "local hit: Part = nil\nlocal a = hit:FindFirstAncestorWhichIsA(\"Model\")",
-            "local model = hit:FindFirstAncestorWhichIsA",
+            "local a = script:FindFirstAncestorWhichIsA(\"Plugin\")",
+            "local plugin = script:FindFirstAncestorWhichIsA",
         ),
         // Rule 4: attributes.
         (
@@ -168,22 +164,6 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local userId = Players:GetUserIdFromNameAsync",
         ),
         (
-            "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetDataStore(\"PlayerData\")",
-            "local playerDataStore = DataStoreService:GetDataStore",
-        ),
-        (
-            "local a = workspace:GetPartBoundsInBox(cf, size, params)",
-            "local partsInBox = workspace:GetPartBoundsInBox",
-        ),
-        (
-            "local a = workspace:Raycast(origin, direction, params)",
-            "local raycastResult = workspace:Raycast",
-        ),
-        (
-            "local instance: Instance = nil\nlocal a = instance:GetFullName()",
-            "local fullName = instance:GetFullName",
-        ),
-        (
             "local CollectionService = game:GetService(\"CollectionService\")\nlocal a = CollectionService:GetTags(instance)",
             "local tags = CollectionService:GetTags",
         ),
@@ -203,29 +183,26 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "local CollectionService = game:GetService(\"CollectionService\")\nfor _, a in CollectionService:GetTags(instance) do print(a) end",
             "for _, tag in CollectionService:GetTags",
         ),
-        // Rule 7: stdlib aliases (per-family naming policy), before compound properties.
+        // Rule 7: stdlib aliases (per-family naming policy).
         ("local a = math.floor", "local floor = math.floor"),
         ("local a = table.insert", "local tableInsert = table.insert"),
         ("local a = string.format", "local stringFormat = string.format"),
         ("local a = task.wait", "local taskWait = task.wait"),
         ("local a = bit32.band", "local band = bit32.band"),
-        ("local a = vector.zero", "local zero = vector.zero"),
-        // Rule 8: typed compound properties.
+        // Promoted unambiguous engine singletons.
         (
-            "local humanoid: Humanoid = nil\nlocal a = humanoid.Health",
-            "local humanoidHealth = humanoid.Health",
+            "local player: Player = nil\nlocal a = player.PlayerGui",
+            "local playerGui = player.PlayerGui",
         ),
         (
-            "local humanoid: Humanoid = nil\nlocal a = humanoid.WalkSpeed",
-            "local humanoidWalkSpeed = humanoid.WalkSpeed",
+            "local player: Player = nil\nlocal a = player.Backpack",
+            "local backpack = player.Backpack",
         ),
+        ("local a = workspace.Terrain", "local terrain = workspace.Terrain"),
+        ("local a = workspace.Camera", "local camera = workspace.Camera"),
         (
-            "local camera: Camera = nil\nlocal a = camera.CFrame",
-            "local cameraCFrame = camera.CFrame",
-        ),
-        (
-            "local part: Part = nil\nlocal a = part.Position",
-            "local partPosition = part.Position",
+            "local char: Model = nil\nlocal a = char.HumanoidRootPart",
+            "local humanoidRootPart = char.HumanoidRootPart",
         ),
         // Rule 9: fixed-signature callbacks.
         (
@@ -320,17 +297,12 @@ fn bare_global_aliases_are_named() {
         ),
         (
             "local a = debug.getmemorycategory",
-            "local getmemorycategory = debug.getmemorycategory",
+            "local debugGetmemorycategory = debug.getmemorycategory",
         ),
-        ("local a = game", "local game = game"),
-        ("local w = workspace", "local workspace = workspace"),
-        ("local s = script", "local script = script"),
         (
             "local a = game.workspace",
             "local Workspace = game.workspace",
         ),
-        ("local a = Workspace", "local Workspace = Workspace"),
-        ("local a = Players", "local Players = Players"),
         (
             "local a = UserSettings",
             "local userSettings = UserSettings",
@@ -346,7 +318,7 @@ fn bare_global_aliases_are_named() {
 }
 
 #[test]
-fn bare_global_aliases_reject_unknown_constructors_and_keywords() {
+fn bare_global_aliases_reject_unknown_constructors_keywords_and_engine_roots() {
     for code in [
         "local a = Vector3",
         "local a = Instance",
@@ -354,6 +326,12 @@ fn bare_global_aliases_reject_unknown_constructors_and_keywords() {
         "local a = FakeService",
         "local a = io",
         "local a = bit",
+        "local a = game",
+        "local a = workspace",
+        "local a = script",
+        "local a = Workspace",
+        "local a = Players",
+        "local a = ReplicatedStorage",
         "local Package = script.Parent",
         "local a = math.huge",
         "local a = game:GetService(\"FakeService\")",
@@ -473,31 +451,33 @@ fn game_workspace_aliases_apply_through_variables() {
 #[test]
 fn single_symbol_receiver_exemption_requires_the_finalized_exact_name() {
     let (block, model) = analyze(
-        "local a = workspace:FindFirstChildOfClass(\"BillboardGui\")\nlocal b = a.Adornee\nreturn a, b",
+        "local Players = game:GetService(\"Players\")\nlocal a = workspace:FindFirstChild(\"Boss\")\nlocal b = a:FindFirstChildOfClass(\"Humanoid\")\nlocal c = Players:GetPlayerFromCharacter(a)\nreturn Players, a, b, c",
     );
-    let b = local_symbol(&model, "b");
     assert_eq!(
-        suggest_symbol_name(&block, &model, b).expect("single-symbol suggestion"),
+        suggest_symbol_name(&block, &model, local_symbol(&model, "b"))
+            .expect("single-symbol suggestion"),
         None,
         "an unrenamed non-exact receiver must not be exempted"
     );
-
-    let (block, model) = analyze(
-        "local IXPService = game:GetService(\"IXPService\")\nlocal c = IXPService.Adornee\nreturn IXPService, c",
-    );
-    let c = local_symbol(&model, "c");
     assert_eq!(
-        suggest_symbol_name(&block, &model, c).expect("single-symbol suggestion"),
-        Some("ixpServiceAdornee".to_owned())
+        suggest_symbol_name(&block, &model, local_symbol(&model, "c"))
+            .expect("single-symbol suggestion"),
+        None,
+        "an unrenamed single-letter argument must not qualify"
     );
 
     let (block, model) = analyze(
-        "local source = workspace:FindFirstChild(\"Boss\")\nlocal d = source.Health\nreturn source, d",
+        "local Players = game:GetService(\"Players\")\nlocal boss = workspace:FindFirstChild(\"Boss\")\nlocal b = boss:FindFirstChildOfClass(\"Humanoid\")\nlocal c = Players:GetPlayerFromCharacter(boss)\nreturn Players, boss, b, c",
     );
-    let d = local_symbol(&model, "d");
     assert_eq!(
-        suggest_symbol_name(&block, &model, d).expect("single-symbol suggestion"),
-        Some("sourceHealth".to_owned())
+        suggest_symbol_name(&block, &model, local_symbol(&model, "b"))
+            .expect("single-symbol suggestion"),
+        Some("bossHumanoid".to_owned())
+    );
+    assert_eq!(
+        suggest_symbol_name(&block, &model, local_symbol(&model, "c"))
+            .expect("single-symbol suggestion"),
+        Some("bossPlayer".to_owned())
     );
 }
 
@@ -554,31 +534,15 @@ fn callbacks_handle_function_statements_keyframes_and_methods() {
 }
 
 #[test]
-fn subclasses_and_world_roots_use_the_expanded_getters() {
+fn subclasses_use_kept_basepart_getters_and_spatial_getters_fail_closed() {
     for (code, expected) in [
         (
             "local seat: Seat = nil\nlocal a = seat:GetMass()",
             "local mass = seat:GetMass()",
         ),
         (
-            "local terrain: Terrain = nil\nlocal a = terrain:GetTouchingParts()",
-            "local touchingParts = terrain:GetTouchingParts()",
-        ),
-        (
             "local mesh: TriangleMeshPart = nil\nlocal a = mesh:GetMass()",
             "local mass = mesh:GetMass()",
-        ),
-        (
-            "local form: FormFactorPart = nil\nlocal a = form:GetConnectedParts()",
-            "local connectedParts = form:GetConnectedParts()",
-        ),
-        (
-            "local world: WorldModel = nil\nlocal a = world:Raycast(origin, direction, params)",
-            "local raycastResult = world:Raycast",
-        ),
-        (
-            "local world: WorldModel = nil\nlocal a = world:GetPartBoundsInBox(cf, size, params)",
-            "local partsInBox = world:GetPartBoundsInBox",
         ),
     ] {
         let (output, count) = rename(code);
@@ -592,6 +556,10 @@ fn subclasses_and_world_roots_use_the_expanded_getters() {
     for code in [
         "local character: Character = nil\nlocal a = character:GetExtentsSize()",
         "local part: Part = nil\nlocal a = part:Raycast(origin, direction, params)",
+        "local terrain: Terrain = nil\nlocal a = terrain:GetTouchingParts()",
+        "local form: FormFactorPart = nil\nlocal a = form:GetConnectedParts()",
+        "local world: WorldModel = nil\nlocal a = world:Raycast(origin, direction, params)",
+        "local world: WorldModel = nil\nlocal a = world:GetPartBoundsInBox(cf, size, params)",
     ] {
         let (output, count) = rename(code);
         assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
@@ -601,9 +569,9 @@ fn subclasses_and_world_roots_use_the_expanded_getters() {
 #[test]
 fn clone_and_tween_create_results_are_tracked_but_not_renamed() {
     let code = r#"
-        local template: Humanoid = nil
+        local template: Model = nil
         local clone = template:Clone()
-        local a = clone.Health
+        local a = clone:FindFirstChildOfClass("Humanoid")
         return template, clone, a
     "#;
     let (output, count) = rename(code);
@@ -613,7 +581,7 @@ fn clone_and_tween_create_results_are_tracked_but_not_renamed() {
         "{output}"
     );
     assert!(
-        output.contains("local cloneHealth = clone.Health"),
+        output.contains("local cloneHumanoid = clone:FindFirstChildOfClass"),
         "{output}"
     );
 
@@ -653,18 +621,18 @@ fn plain_group_and_product_results_are_not_tracked_as_instances() {
 #[test]
 fn workspace_terrain_and_model_primary_part_track_their_result_shapes() {
     let code = r#"
-        local terrain = workspace.Terrain
-        local a = terrain:GetMass()
-        return terrain, a
+        local t = workspace.Terrain
+        local a = t:GetMass()
+        return t, a
     "#;
     let (output, count) = rename(code);
     assert!(count > 0, "{output}");
     assert!(
-        output.contains("local workspaceTerrain = workspace.Terrain"),
+        output.contains("local terrain = workspace.Terrain"),
         "{output}"
     );
     assert!(
-        output.contains("local mass = workspaceTerrain:GetMass()"),
+        output.contains("local mass = terrain:GetMass()"),
         "{output}"
     );
 
@@ -675,13 +643,13 @@ fn workspace_terrain_and_model_primary_part_track_their_result_shapes() {
         return model, primary, a
     "#;
     let (output, count) = rename(code);
-    assert!(count > 0, "{output}");
+    assert_eq!(count, 1, "{output}");
     assert!(
-        output.contains("local modelPrimaryPart = model.PrimaryPart"),
+        output.contains("local primary = model.PrimaryPart"),
         "{output}"
     );
     assert!(
-        output.contains("local mass = modelPrimaryPart:GetMass()"),
+        output.contains("local mass = primary:GetMass()"),
         "{output}"
     );
 }
@@ -903,8 +871,8 @@ fn single_variable_iterator_keys_stay_untouched() {
 }
 
 #[test]
-fn rule_eight_uses_unchanged_receiver_when_candidate_conflicts_in_variables() {
-    let code = "local boss = 1\nlocal source = workspace:FindFirstChild(\"Boss\")\nlocal x = source.Health\nprint(boss, source, x)";
+fn qualified_rules_use_unchanged_receiver_when_candidate_conflicts_in_variables() {
+    let code = "local boss = 1\nlocal source = workspace:FindFirstChild(\"Boss\")\nlocal x = source:FindFirstChildOfClass(\"Humanoid\")\nprint(boss, source, x)";
 
     let (mut block, model) = analyze(code);
     let source = local_symbol(&model, "source");
@@ -914,7 +882,7 @@ fn rule_eight_uses_unchanged_receiver_when_candidate_conflicts_in_variables() {
     assert_eq!(suggestions[0].symbol, source);
     assert_eq!(suggestions[0].suggested_name, "boss");
     assert_eq!(suggestions[1].symbol, x);
-    assert_eq!(suggestions[1].suggested_name, "bossHealth");
+    assert_eq!(suggestions[1].suggested_name, "bossHumanoid");
 
     // Heuristics does not resolve conflicts; variables::rename_symbol rejects `boss`.
     let conflict = rename_symbol(&mut block, &model, source, "boss")
@@ -929,19 +897,19 @@ fn rule_eight_uses_unchanged_receiver_when_candidate_conflicts_in_variables() {
     // Since `source` stayed unchanged, single-symbol suggestion uses `source` directly.
     assert_eq!(
         suggest_symbol_name(&block, &model, x).expect("single suggestion"),
-        Some("sourceHealth".to_owned())
+        Some("sourceHumanoid".to_owned())
     );
-    rename_symbol(&mut block, &model, x, "sourceHealth").expect("non-conflicting rename");
+    rename_symbol(&mut block, &model, x, "sourceHumanoid").expect("non-conflicting rename");
     let output = generate(&block);
     assert!(
         output.contains("local source = workspace:FindFirstChild"),
         "{output}"
     );
     assert!(
-        output.contains("local sourceHealth = source.Health"),
+        output.contains("local sourceHumanoid = source:FindFirstChildOfClass"),
         "{output}"
     );
-    assert!(!output.contains("bossHealth"), "{output}");
+    assert!(!output.contains("bossHumanoid"), "{output}");
 }
 
 #[test]
@@ -995,11 +963,11 @@ fn naming_styles_and_module_styles_are_configurable() {
         ..HeuristicOptions::default()
     };
     let (output, count) = rename_with_options(
-        "local humanoid: Humanoid = nil\nlocal a = humanoid.Health",
+        "local boss: Model = nil\nlocal a = boss:FindFirstChildOfClass(\"Humanoid\")",
         &options,
     );
     assert_eq!(count, 1);
-    assert!(output.contains("local HumanoidHealth = humanoid.Health"));
+    assert!(output.contains("local BossHumanoid = boss:FindFirstChildOfClass"));
 }
 
 #[test]
@@ -1200,24 +1168,25 @@ fn legacy_lowercase_local_player_tracks_downstream_character_and_humanoid() {
 }
 
 #[test]
-fn preserve_keeps_underscored_exact_property_spelling() {
+fn preserve_keeps_underscored_exact_class_qualifier_spelling() {
     let options = HeuristicOptions {
         naming_style: NamingStyle::Preserve,
         ..HeuristicOptions::default()
     };
-    let code = "local lighting: Lighting = nil\nlocal a = lighting.ColorShift_Bottom";
+    let code =
+        "local boss_model: Model = nil\nlocal a = boss_model:FindFirstChildOfClass(\"Humanoid\")";
     let (output, count) = rename_with_options(code, &options);
     assert_eq!(count, 1);
     assert!(
-        output.contains("local lighting_ColorShift_Bottom = lighting.ColorShift_Bottom"),
-        "exact underscored properties must stay unsplit under preserve:\n{output}"
+        output.contains("local boss_model_Humanoid = boss_model:FindFirstChildOfClass"),
+        "exact class qualifiers must keep receiver underscores under preserve:\n{output}"
     );
 
     let (output, count) = rename(code);
     assert_eq!(count, 1);
     assert!(
-        output.contains("local lightingColorShiftBottom = lighting.ColorShift_Bottom"),
-        "the conventional compound style still normalizes the property:\n{output}"
+        output.contains("local bossModelHumanoid = boss_model:FindFirstChildOfClass"),
+        "the conventional compound style still normalizes the qualifier:\n{output}"
     );
 }
 
@@ -1260,7 +1229,7 @@ fn whole_file_suggestions_track_chained_candidates_and_skip_no_ops() {
         local v2 = v1.LocalPlayer
         local v3 = v2.Character
         local v4 = v3.Humanoid
-        local v5 = v4.Health
+        local v5 = v3.HumanoidRootPart
         return v1, v2, v3, v4, v5
     "#;
     let (block, model) = analyze(code);
@@ -1271,7 +1240,7 @@ fn whole_file_suggestions_track_chained_candidates_and_skip_no_ops() {
         .any(|item| item.current_name == "v1" && item.suggested_name == "Players"));
     assert!(suggestions
         .iter()
-        .any(|item| item.current_name == "v5" && item.suggested_name == "humanoidHealth"));
+        .any(|item| item.current_name == "v5" && item.suggested_name == "humanoidRootPart"));
 
     let (output, count) = rename(code);
     assert_eq!(count, 5, "{output}");
@@ -1292,7 +1261,7 @@ fn whole_file_suggestions_track_chained_candidates_and_skip_no_ops() {
         "{output}"
     );
     assert!(
-        output.contains("local humanoidHealth = humanoid.Health"),
+        output.contains("local humanoidRootPart = character.HumanoidRootPart"),
         "{output}"
     );
 }
@@ -1542,33 +1511,33 @@ fn stale_function_name_bases_are_rejected_by_heuristics_before_mutation() {
 #[test]
 fn or_chains_keep_receiver_metadata_for_finalized_names() {
     let code = r#"
-        local source = workspace:FindFirstChild("Humanoid")
-        local a = source.Health or source.Health
+        local source = workspace:FindFirstChild("Boss")
+        local a = source:FindFirstChildOfClass("Humanoid") or source:FindFirstChildWhichIsA("Humanoid")
         return source, a
     "#;
     let (output, count) = rename(code);
     assert_eq!(count, 2, "{output}");
     assert!(
-        output.contains("local humanoid = workspace:FindFirstChild"),
+        output.contains("local boss = workspace:FindFirstChild"),
         "{output}"
     );
     assert!(
-        output.contains("local humanoidHealth = humanoid.Health or humanoid.Health"),
+        output.contains("local bossHumanoid = boss:FindFirstChildOfClass"),
         "{output}"
     );
 
     let code = r#"
-        local source = workspace:FindFirstChild("Humanoid")
-        local a = source.Health or source.MaxHealth
+        local source = workspace:FindFirstChild("Boss")
+        local a = source:FindFirstChildOfClass("Humanoid") or source:FindFirstChildOfClass("Animator")
         return source, a
     "#;
     let (output, count) = rename(code);
     assert_eq!(count, 1, "only the receiver may be renamed:\n{output}");
     assert!(
-        output.contains("local a = humanoid.Health or humanoid.MaxHealth"),
+        output.contains("local a = boss:FindFirstChildOfClass"),
         "{output}"
     );
-    assert!(!output.contains("humanoidMaxHealth"), "{output}");
+    assert!(!output.contains("bossHumanoid"), "{output}");
 }
 
 #[test]
@@ -1604,24 +1573,16 @@ fn current_camera_is_limited_to_workspace_and_viewport_frames() {
     let code = r#"
         local part: Part = nil
         local a = part.CurrentCamera
-        local b = a:GetFullName()
-        return a, b
+        return a
     "#;
-    let (output, _) = rename(code);
-    assert!(
-        !output.contains("local camera = part.CurrentCamera"),
-        "a part does not own CurrentCamera:\n{output}"
-    );
-    assert!(
-        output.contains("local b = partCurrentCamera:GetFullName()"),
-        "the false camera inference must not chain into a getter:\n{output}"
-    );
-    assert!(!output.contains("fullName"), "{output}");
+    let (output, count) = rename(code);
+    assert_eq!(count, 0, "a part does not own CurrentCamera:\n{output}");
+    assert!(output.contains("local a = part.CurrentCamera"), "{output}");
 
     let code = r#"
         local viewport: ViewportFrame = nil
         local a = viewport.CurrentCamera
-        local b = a:GetFullName()
+        local b = a:FindFirstChild("Marker")
         return a, b
     "#;
     let (output, count) = rename(code);
@@ -1631,7 +1592,7 @@ fn current_camera_is_limited_to_workspace_and_viewport_frames() {
         "{output}"
     );
     assert!(
-        output.contains("local fullName = camera:GetFullName()"),
+        output.contains("local marker = camera:FindFirstChild"),
         "{output}"
     );
 }
@@ -1736,10 +1697,12 @@ fn stdlib_scalar_constants_are_not_function_aliases() {
         "local a = math.maxinteger",
         "local a = math.mininteger",
         "local a = math.nan",
+        "local a = vector.zero",
+        "local a = vector.one",
     ] {
         let (output, count) = rename(code);
         assert_eq!(count, 0, "`{code}` must stay a constant:\n{output}");
-        assert!(output.contains("local a = math."), "{output}");
+        assert!(output.contains("local a ="), "{output}");
     }
 
     for code in [
@@ -1755,7 +1718,14 @@ fn stdlib_scalar_constants_are_not_function_aliases() {
 
     for (code, expected) in [
         ("local a = math.floor", "local floor = math.floor"),
-        ("local a = vector.zero", "local zero = vector.zero"),
+        (
+            "local a = buffer.tostring",
+            "local bufferTostring = buffer.tostring",
+        ),
+        (
+            "local a = debug.profilebegin",
+            "local debugProfilebegin = debug.profilebegin",
+        ),
     ] {
         let (output, count) = rename(code);
         assert!(count > 0, "`{code}` produced no rename:\n{output}");
@@ -1768,153 +1738,91 @@ fn stdlib_scalar_constants_are_not_function_aliases() {
 
 #[test]
 fn compound_names_collapse_overlapping_boundaries() {
-    let (output, count) =
-        rename("local selectable: Part = nil\nlocal a = selectable.SelectableButton");
-    assert!(count > 0, "{output}");
-    assert!(
-        output.contains("local selectableButton = selectable.SelectableButton"),
-        "{output}"
-    );
-
     let code = r#"
         local Players = game:GetService("Players")
-        local localPlayer = Players.LocalPlayer
-        local a = localPlayer.PlayerScripts
-        return localPlayer, a
-    "#;
-    let (output, count) = rename(code);
-    assert!(count > 0, "{output}");
-    assert!(
-        output.contains("local localPlayerScripts = localPlayer.PlayerScripts"),
-        "{output}"
-    );
-
-    let code = r#"
-        local mazeGeneratorPlugin: Folder = nil
-        local a = mazeGeneratorPlugin.Plugin
-        return mazeGeneratorPlugin, a
+        local myPlayer: Model = nil
+        local a = Players:GetPlayerFromCharacter(myPlayer)
+        return myPlayer, a
     "#;
     let (output, count) = rename(code);
     assert_eq!(
         count, 0,
-        "a property fully consumed by the overlap adds no new name:\n{output}"
+        "a base fully consumed by the overlap adds no new name:\n{output}"
     );
     assert!(
-        output.contains("local a = mazeGeneratorPlugin.Plugin"),
+        output.contains("local a = Players:GetPlayerFromCharacter(myPlayer)"),
         "{output}"
     );
-    assert!(!output.contains("mazeGeneratorPlugin_2"), "{output}");
-    assert!(!output.contains("mazeGeneratorPluginPlugin"), "{output}");
+    assert!(!output.contains("myPlayer_2"), "{output}");
+    assert!(!output.contains("myPlayerPlayer"), "{output}");
 
     let options = HeuristicOptions {
         naming_style: NamingStyle::Preserve,
         ..HeuristicOptions::default()
     };
-    for (property, conventional, preserved) in [
-        ("PlayerScripts", "myPlayerScripts", "my_player_Scripts"),
-        ("WalkSpeed", "myPlayerWalkSpeed", "my_player_WalkSpeed"),
-    ] {
-        let code = format!(
-            "local my_player: Part = nil\nlocal a = my_player.{property}\nreturn my_player, a"
-        );
-        let (output, count) = rename(&code);
-        assert!(count > 0, "`{code}` produced no rename:\n{output}");
-        assert!(
-            output.contains(&format!("local {conventional} = my_player.{property}")),
-            "`{code}` did not use `{conventional}`:\n{output}"
-        );
-
-        let (output, count) = rename_with_options(&code, &options);
-        assert!(count > 0, "`{code}` preserve produced no rename:\n{output}");
-        assert!(
-            output.contains(&format!("local {preserved} = my_player.{property}")),
-            "`{code}` did not use `{preserved}`:\n{output}"
-        );
-        assert!(
-            !output.contains(conventional),
-            "`{code}` leaked the conventional name `{conventional}`:\n{output}"
-        );
-    }
+    let code = "local my_boss: Model = nil\nlocal a = my_boss:FindFirstChildOfClass(\"Humanoid\")\nreturn my_boss, a";
+    let (output, count) = rename(code);
+    assert_eq!(count, 1, "{output}");
+    assert!(
+        output.contains("local myBossHumanoid = my_boss:FindFirstChildOfClass"),
+        "{output}"
+    );
+    let (output, count) = rename_with_options(code, &options);
+    assert_eq!(count, 1, "{output}");
+    assert!(
+        output.contains("local my_boss_Humanoid = my_boss:FindFirstChildOfClass"),
+        "{output}"
+    );
+    assert!(!output.contains("myBossHumanoid"), "{output}");
 }
 
 #[test]
-fn exact_receivers_exempt_only_receiver_and_use_roblox_api_properties() {
+fn compound_property_renamers_fail_closed_while_singletons_rename() {
     for (code, expected) in [
         (
-            "local a = workspace:FindFirstChildOfClass(\"BillboardGui\")\nlocal b = a.Adornee\nreturn a, b",
-            "local billboardGuiAdornee = billboardGui.Adornee",
+            "local player: Player = nil\nlocal a = player.PlayerGui",
+            "local playerGui = player.PlayerGui",
         ),
         (
-            "local a = game:GetService(\"HapticService\")\nlocal b = a.VibrationEnabled\nreturn a, b",
-            "local hapticServiceVibrationEnabled = HapticService.VibrationEnabled",
+            "local player: Player = nil\nlocal a = player.Backpack",
+            "local backpack = player.Backpack",
         ),
         (
-            "local a = workspace:FindFirstChildOfClass(\"ProximityPrompt\")\nlocal b = a.MaxActivationDistance\nreturn a, b",
-            "local proximityPromptMaxActivationDistance = proximityPrompt.MaxActivationDistance",
+            "local a = workspace.Terrain",
+            "local terrain = workspace.Terrain",
         ),
         (
-            "local part: Part = nil\nlocal a = part.CastShadow",
-            "local partCastShadow = part.CastShadow",
+            "local a = workspace.Camera",
+            "local camera = workspace.Camera",
         ),
         (
-            "local part: BasePart = nil\nlocal a = part.AssemblyLinearVelocity",
-            "local partAssemblyLinearVelocity = part.AssemblyLinearVelocity",
-        ),
-        (
-            "local humanoid: Humanoid = nil\nlocal a = humanoid.WalkSpeed",
-            "local humanoidWalkSpeed = humanoid.WalkSpeed",
-        ),
-        (
-            "local camera: Camera = nil\nlocal a = camera.CFrame",
-            "local cameraCFrame = camera.CFrame",
+            "local char: Model = nil\nlocal a = char.HumanoidRootPart",
+            "local humanoidRootPart = char.HumanoidRootPart",
         ),
     ] {
         let (output, count) = rename(code);
-        assert!(count > 0, "`{code}` produced no rename:\n{output}");
+        assert_eq!(count, 1, "`{code}` must rename singleton:\n{output}");
         assert!(
             output.contains(expected),
             "`{code}` did not contain `{expected}`:\n{output}"
         );
     }
 
-    for (code, kept) in [
-        (
-            "local model = workspace:FindFirstChildOfClass(\"Model\")\nlocal a = model.faiwtlwexu\nreturn model, a",
-            "local a = model.faiwtlwexu",
-        ),
-        (
-            "local ixp = game:GetService(\"IXPService\")\nlocal a = ixp.XtpConfig\nreturn ixp, a",
-            "local a = IXPService.XtpConfig",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model.Variaveis\nreturn model, a",
-            "local a = model.Variaveis",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model.Yelp\nreturn model, a",
-            "local a = model.Yelp",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model.Util\nreturn model, a",
-            "local a = model.Util",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model.Args\nreturn model, a",
-            "local a = model.Args",
-        ),
-        (
-            "local model: Model = nil\nlocal a = model.WsBVisible\nreturn model, a",
-            "local a = model.WsBVisible",
-        ),
-        (
-            "local QPlayer: Part = nil\nlocal a = QPlayer.Position\nreturn QPlayer, a",
-            "local a = QPlayer.Position",
-        ),
+    for code in [
+        "local billboardGui: BillboardGui = nil\nlocal b = billboardGui.Adornee\nreturn b",
+        "local HapticService = game:GetService(\"HapticService\")\nlocal b = HapticService.VibrationEnabled\nreturn b",
+        "local part: Part = nil\nlocal a = part.CastShadow",
+        "local part: BasePart = nil\nlocal a = part.AssemblyLinearVelocity",
+        "local humanoid: Humanoid = nil\nlocal a = humanoid.WalkSpeed",
+        "local camera: Camera = nil\nlocal a = camera.CFrame",
+        "local IXPService = game:GetService(\"IXPService\")\nlocal a = IXPService.XtpConfig\nreturn a",
+        "local model: Model = nil\nlocal a = model.Variaveis\nreturn a",
+        "local QPlayer: Part = nil\nlocal a = QPlayer.Position\nreturn a",
     ] {
-        let (output, _) = rename(code);
-        assert!(
-            output.contains(kept),
-            "rejected property `{code}` must not rename:\n{output}"
+        let (output, count) = rename(code);
+        assert_eq!(
+            count, 0,
+            "property read `{code}` must fail closed:\n{output}"
         );
     }
 }
@@ -1973,27 +1881,20 @@ fn mined_reference_examples_have_expected_exact_and_open_outcomes() {
 
     for (class, expected) in [
         ("Tool", "tool"),
-        ("Folder", "folder"),
         ("Backpack", "backpack"),
         ("PlayerGui", "playerGui"),
-        ("ScreenGui", "screenGui"),
         ("Animator", "animator"),
-        ("TextLabel", "textLabel"),
-        ("Part", "part"),
         ("Shirt", "shirt"),
         ("SpecialMesh", "specialMesh"),
         ("Pants", "pants"),
         ("Animation", "animation"),
         ("Attachment", "attachment"),
-        ("ModuleScript", "moduleScript"),
         ("Sky", "sky"),
-        ("Frame", "frame"),
         ("UIListLayout", "uiListLayout"),
         ("ForceField", "forceField"),
         ("UICorner", "uiCorner"),
         ("UIStroke", "uiStroke"),
         ("Atmosphere", "atmosphere"),
-        ("TextButton", "textButton"),
     ] {
         let code =
             format!("local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"{class}\")");
@@ -2002,6 +1903,25 @@ fn mined_reference_examples_have_expected_exact_and_open_outcomes() {
         assert!(
             output.contains(&format!("local {expected} = model:FindFirstChildOfClass")),
             "`{code}` did not rename to `{expected}`:\n{output}"
+        );
+    }
+
+    for rejected_class in [
+        "Folder",
+        "ScreenGui",
+        "TextLabel",
+        "Part",
+        "ModuleScript",
+        "Frame",
+        "TextButton",
+    ] {
+        let code = format!(
+            "local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"{rejected_class}\")"
+        );
+        let (output, count) = rename(&code);
+        assert_eq!(
+            count, 0,
+            "generic class `{rejected_class}` must fail closed:\n{output}"
         );
     }
 
@@ -2044,26 +1964,13 @@ fn mined_reference_examples_have_expected_exact_and_open_outcomes() {
         );
     }
 
-    for (code, expected) in [
-        (
-            "local part: Part = nil\nlocal a = part.CanCollide",
-            "local partCanCollide = part.CanCollide",
-        ),
-        (
-            "local part: Part = nil\nlocal a = part.Material",
-            "local partMaterial = part.Material",
-        ),
-        (
-            "local camera: Camera = nil\nlocal a = camera.CFrame",
-            "local cameraCFrame = camera.CFrame",
-        ),
+    for code in [
+        "local part: Part = nil\nlocal a = part.CanCollide",
+        "local part: Part = nil\nlocal a = part.Material",
+        "local camera: Camera = nil\nlocal a = camera.CFrame",
     ] {
         let (output, count) = rename(code);
-        assert!(count > 0, "`{code}` produced no rename:\n{output}");
-        assert!(
-            output.contains(expected),
-            "`{code}` did not contain `{expected}`:\n{output}"
-        );
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
     }
 
     for (member, expected) in [
@@ -2468,8 +2375,8 @@ fn exact_open_string_and_none_contexts_are_distinct() {
             "local humanoid = model:FindFirstChildOfClass",
         ),
         (
-            "local part: Part = nil\nlocal a = part:FindFirstAncestorWhichIsA(\"Model\")",
-            "local model = part:FindFirstAncestorWhichIsA",
+            "local a = script:FindFirstAncestorWhichIsA(\"Plugin\")",
+            "local plugin = script:FindFirstAncestorWhichIsA",
         ),
         (
             "local Players = game:GetService(\"Players\")\nPlayers.PlayerAdded:Connect(function(a) print(a) end)",
@@ -2779,7 +2686,7 @@ fn names_that_already_match_are_no_ops() {
 }
 
 #[test]
-fn bracket_indexing_works_across_services_stdlib_getters_properties_and_callbacks() {
+fn bracket_indexing_works_across_services_stdlib_getters_and_callbacks() {
     for (code, expected) in [
         (
             "local a = game['Run Service']",
@@ -2795,10 +2702,6 @@ fn bracket_indexing_works_across_services_stdlib_getters_properties_and_callback
             "local a = game['Players']['LocalPlayer']",
             "local localPlayer = game['Players']['LocalPlayer']",
         ),
-        (
-            "local humanoid: Humanoid = nil\nlocal a = humanoid['WalkSpeed']",
-            "local humanoidWalkSpeed = humanoid['WalkSpeed']",
-        ),
         ("local a = script['Tools']", "local tools = script['Tools']"),
         (
             "game['Run Service']['Stepped']:connect(function(a, b) print(a, b) end)",
@@ -2812,6 +2715,9 @@ fn bracket_indexing_works_across_services_stdlib_getters_properties_and_callback
             "`{code}` did not contain `{expected}`:\n{output}"
         );
     }
+
+    let (output, count) = rename("local humanoid: Humanoid = nil\nlocal a = humanoid['WalkSpeed']");
+    assert_eq!(count, 0, "bracket API property must fail closed:\n{output}");
 
     let rule = CustomHeuristicRule::new("Compute", "customValue").with_receiver("math");
     let options = HeuristicOptions {
@@ -2853,8 +2759,8 @@ fn actor_container_and_receiver_aware_lookups_avoid_collisions() {
         local b = localPlayer:WaitForChild("Values")
         local mainTarget: Instance = nil
         local otherTarget: Instance = nil
-        local c = mainTarget:FindFirstChildWhichIsA("Frame")
-        local d = otherTarget:FindFirstChildWhichIsA("Frame")
+        local c = mainTarget:FindFirstChildWhichIsA("Humanoid")
+        local d = otherTarget:FindFirstChildWhichIsA("Humanoid")
         return a, b, c, d
     "#;
     let (output, count) = rename(code);
@@ -2870,11 +2776,11 @@ fn actor_container_and_receiver_aware_lookups_avoid_collisions() {
         "{output}"
     );
     assert!(
-        output.contains("local mainTargetFrame = mainTarget:FindFirstChildWhichIsA"),
+        output.contains("local mainTargetHumanoid = mainTarget:FindFirstChildWhichIsA"),
         "{output}"
     );
     assert!(
-        output.contains("local otherTargetFrame = otherTarget:FindFirstChildWhichIsA"),
+        output.contains("local otherTargetHumanoid = otherTarget:FindFirstChildWhichIsA"),
         "{output}"
     );
 }
@@ -2922,7 +2828,7 @@ fn unresolved_argument_and_receiver_lookups_fail_closed_while_clean_chains_renam
 }
 
 #[test]
-fn read_only_global_aliases_rename_even_when_global_is_used_below() {
+fn read_only_global_aliases_rename_while_engine_roots_fail_closed() {
     let code = r#"
         local b = script
         repeat
@@ -2933,9 +2839,9 @@ fn read_only_global_aliases_rename_even_when_global_is_used_below() {
         return b, c, d, workspace, next
     "#;
     let (output, count) = rename(code);
-    assert_eq!(count, 3, "{output}");
-    assert!(output.contains("local script = script"), "{output}");
-    assert!(output.contains("local workspace = workspace"), "{output}");
+    assert_eq!(count, 1, "{output}");
+    assert!(output.contains("local b = script"), "{output}");
+    assert!(output.contains("local c = workspace"), "{output}");
     assert!(output.contains("local next = next"), "{output}");
 }
 
@@ -3015,19 +2921,13 @@ fn single_write_globals_and_uncataloged_child_reads_track_provenance() {
     "#;
     let (output, count) = rename(unsafe_globals);
     assert_eq!(
-        count, 1,
-        "only `pos` (part.Position) should rename:\n{output}"
+        count, 0,
+        "compound property and unsafe globals must fail closed:\n{output}"
     );
-    assert!(
-        output.contains("local partPosition = part.Position"),
-        "{output}"
-    );
+    assert!(output.contains("local pos = part.Position"), "{output}");
     assert!(output.contains("function(a)"), "{output}");
     assert!(output.contains("function(b)"), "{output}");
-    assert!(
-        output.contains("local x = partPosition:FindFirstChild"),
-        "{output}"
-    );
+    assert!(output.contains("local x = pos:FindFirstChild"), "{output}");
     assert!(output.contains("local y = sig:FindFirstChild"), "{output}");
 }
 
@@ -3067,7 +2967,7 @@ fn non_stdlib_bindings_cannot_claim_stdlib_global_table_names() {
 }
 
 #[test]
-fn multi_node_exports_same_name_child_guard_and_weak_root_preservation() {
+fn multi_node_exports_are_function_only_and_same_name_children_fail_closed() {
     let exported_module = r#"
         local v0 = script
         local v1 = require(script.Parent.Theme)
@@ -3081,9 +2981,9 @@ fn multi_node_exports_same_name_child_guard_and_weak_root_preservation() {
         }
     "#;
     let (output, count) = rename(exported_module);
-    assert_eq!(count, 3, "{output}");
-    assert!(output.contains("local runner = script"), "{output}");
-    assert!(output.contains("local themeManager = require"), "{output}");
+    assert_eq!(count, 1, "{output}");
+    assert!(output.contains("local v0 = script"), "{output}");
+    assert!(output.contains("local v1 = require"), "{output}");
     assert!(output.contains("local function handleClick(x)"), "{output}");
 
     let descriptive_root = r#"
@@ -3101,14 +3001,14 @@ fn multi_node_exports_same_name_child_guard_and_weak_root_preservation() {
         local a = frame:WaitForChild("Frame")
         local checkpoint: BasePart = nil
         local b = checkpoint:WaitForChild("Checkpoint")
-        local c = script:WaitForChild("Frame")
-        local d = c:WaitForChild("Frame")
+        local c = script:WaitForChild("Inventory")
+        local d = c:WaitForChild("Inventory")
         return a, b, c, d
     "#;
     let (output, count) = rename(same_name_child);
     assert_eq!(
         count, 1,
-        "only `c` (script:WaitForChild('Frame')) should rename; same-name children must fail closed:\n{output}"
+        "only `c` (script:WaitForChild('Inventory')) should rename; defaults/chains/same-name children must fail closed:\n{output}"
     );
     assert!(output.contains("local a = frame:WaitForChild"), "{output}");
     assert!(
@@ -3116,10 +3016,13 @@ fn multi_node_exports_same_name_child_guard_and_weak_root_preservation() {
         "{output}"
     );
     assert!(
-        output.contains("local frame = script:WaitForChild"),
+        output.contains("local inventory = script:WaitForChild"),
         "{output}"
     );
-    assert!(output.contains("local d = frame:WaitForChild"), "{output}");
+    assert!(
+        output.contains("local d = inventory:WaitForChild"),
+        "{output}"
+    );
 }
 
 #[test]
@@ -3133,9 +3036,9 @@ fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end
         local v0 = game:GetService("Players")
         local v1 = script.Parent.Parent
         local v2 = require(script.Parent.Theme)
-        local v3 = v1.Configuration
-        local v4 = v1:FindFirstChildWhichIsA("Frame")
-        local v5 = v4:WaitForChild("Title")
+        local v3 = v1:FindFirstChildWhichIsA("Humanoid")
+        local v4 = v0:GetPlayerFromCharacter(v1.Parent)
+        local v5 = v1:WaitForChild("Title")
         v2:CreateWindow({ Title = v5.Name })
         return v0, v2, v3, v4, v5
     "#;
@@ -3165,7 +3068,7 @@ fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end
         &HybridRenameOptions::default(),
         |ctx| {
             if ctx.declaration.contains("script.Parent.Parent") {
-                Some("notificationGui".to_owned())
+                Some("bossModel".to_owned())
             } else if ctx.method_calls.iter().any(|m| m == "CreateWindow") {
                 Some("windowLibrary".to_owned())
             } else {
@@ -3183,20 +3086,20 @@ fn top_down_hybrid_pipeline_context_extractor_and_dependency_classifier_work_end
 
     let output = generate(&block);
     assert!(
-        output.contains("local notificationGui = script.Parent.Parent"),
+        output.contains("local bossModel = script.Parent.Parent"),
         "{output}"
     );
     assert!(output.contains("local windowLibrary = require"), "{output}");
     assert!(
-        output.contains("local notificationGuiConfiguration = notificationGui.Configuration"),
+        output.contains("local bossModelHumanoid = bossModel:FindFirstChildWhichIsA"),
         "{output}"
     );
     assert!(
-        output.contains("local notificationGuiFrame = notificationGui:FindFirstChildWhichIsA"),
+        output.contains("local bossModelPlayer = Players:GetPlayerFromCharacter"),
         "{output}"
     );
     assert!(
-        output.contains("local title = notificationGuiFrame:WaitForChild"),
+        output.contains("local title = bossModel:WaitForChild"),
         "{output}"
     );
 }
@@ -3239,8 +3142,8 @@ fn top_down_pipeline_handles_iifes_typed_declarations_multi_return_and_root_alia
     .expect("top-down hybrid rename must succeed");
 
     assert!(
-        queried.iter().all(|(name, _)| name != "script"),
-        "already-named root alias must not be sent to resolver: {queried:?}"
+        queried.iter().any(|(name, _)| name == "script"),
+        "bare root alias now defers to resolver: {queried:?}"
     );
     assert_eq!(report.heuristic_renames, 1, "{report:?}");
     assert_eq!(report.resolver_renames, 2, "{report:?}");

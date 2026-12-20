@@ -2706,7 +2706,7 @@ fn bare_global_suggestions_follow_dialect_bounds() {
 }
 
 #[test]
-fn bare_services_follow_luau_bounds() {
+fn bare_services_fail_closed_across_all_dialects() {
     for (dialect, code) in [
         (Dialect::Lua51, "local a = game"),
         (Dialect::Lua52, "local a = workspace"),
@@ -2714,6 +2714,11 @@ fn bare_services_follow_luau_bounds() {
         (Dialect::Lua54, "local a = Players"),
         (Dialect::LuaJit, "local a = ReplicatedStorage"),
         (Dialect::Default, "local a = game"),
+        (Dialect::Luau, "local a = game"),
+        (Dialect::Luau, "local a = workspace"),
+        (Dialect::Luau, "local a = script"),
+        (Dialect::Luau, "local a = Players"),
+        (Dialect::Luau, "local a = ReplicatedStorage"),
     ] {
         let block = Parser::default()
             .dialect(dialect)
@@ -2724,28 +2729,8 @@ fn bare_services_follow_luau_bounds() {
             .unwrap_or_else(|error| panic!("`{code}` must suggest as {dialect:?}: {error}"));
         assert!(
             suggestions.is_empty(),
-            "`{code}` must stay ambient as {dialect:?}: {suggestions:?}"
+            "`{code}` must fail closed as {dialect:?}: {suggestions:?}"
         );
-    }
-
-    for (code, expected) in [
-        ("local a = game", "game"),
-        ("local a = workspace", "workspace"),
-        ("local a = Players", "Players"),
-        ("local a = ReplicatedStorage", "ReplicatedStorage"),
-    ] {
-        let block = Parser::default()
-            .luau()
-            .parse(code)
-            .unwrap_or_else(|error| panic!("`{code}` must parse as Luau: {error}"));
-        let model = analyze_with_dialect(&block, Dialect::Luau);
-        let suggestions = suggest_names(&block, &model)
-            .unwrap_or_else(|error| panic!("`{code}` must suggest as Luau: {error}"));
-        let actual = suggestions
-            .iter()
-            .find(|suggestion| suggestion.current_name == "a")
-            .map(|suggestion| suggestion.suggested_name.as_str());
-        assert_eq!(actual, Some(expected), "`{code}` as Luau");
     }
 }
 

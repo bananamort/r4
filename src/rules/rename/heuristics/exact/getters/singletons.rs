@@ -31,9 +31,34 @@ const PROPERTIES: &[PropertySpec] = &[
         name: "character",
     },
     PropertySpec {
+        property: "PlayerGui",
+        receiver: Receiver::Class("Player"),
+        name: "playerGui",
+    },
+    PropertySpec {
+        property: "Backpack",
+        receiver: Receiver::Class("Player"),
+        name: "backpack",
+    },
+    PropertySpec {
         property: "Humanoid",
         receiver: Receiver::Class("Model"),
         name: "humanoid",
+    },
+    PropertySpec {
+        property: "HumanoidRootPart",
+        receiver: Receiver::Class("Model"),
+        name: "humanoidRootPart",
+    },
+    PropertySpec {
+        property: "Terrain",
+        receiver: Receiver::Class("Workspace"),
+        name: "terrain",
+    },
+    PropertySpec {
+        property: "Camera",
+        receiver: Receiver::Class("Workspace"),
+        name: "camera",
     },
     PropertySpec {
         property: "CurrentCamera",
@@ -100,11 +125,6 @@ const METHODS: &[MethodSpec] = &[
         name: "productInfo",
     },
     MethodSpec {
-        method: "GetFullName",
-        receiver: Receiver::AnyInstance,
-        name: "fullName",
-    },
-    MethodSpec {
         method: "GetExtentsSize",
         receiver: Receiver::Class("Model"),
         name: "extentsSize",
@@ -113,31 +133,6 @@ const METHODS: &[MethodSpec] = &[
         method: "GetMass",
         receiver: Receiver::Class("BasePart"),
         name: "mass",
-    },
-    MethodSpec {
-        method: "GetConnectedParts",
-        receiver: Receiver::Class("BasePart"),
-        name: "connectedParts",
-    },
-    MethodSpec {
-        method: "GetTouchingParts",
-        receiver: Receiver::Class("BasePart"),
-        name: "touchingParts",
-    },
-    MethodSpec {
-        method: "GetPartBoundsInBox",
-        receiver: Receiver::Classes(&["Workspace", "WorldModel"]),
-        name: "partsInBox",
-    },
-    MethodSpec {
-        method: "GetPartBoundsInRadius",
-        receiver: Receiver::Classes(&["Workspace", "WorldModel"]),
-        name: "partsInRadius",
-    },
-    MethodSpec {
-        method: "GetPartsInPart",
-        receiver: Receiver::Classes(&["Workspace", "WorldModel"]),
-        name: "partsInPart",
     },
     MethodSpec {
         method: "GetTags",

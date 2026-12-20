@@ -36,7 +36,6 @@ use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
 use self::context::UsageIndex;
 use self::exact::callbacks::{self, CallbackMatch};
-use self::exact::properties::match_expression as match_exact_property;
 use self::open::properties::match_expression as match_open_property;
 use self::tracker::{KnownInstance, Tracker};
 
@@ -149,21 +148,14 @@ impl From<RenameError> for HeuristicError {
 pub(crate) enum NameKind {
     Default,
     Service,
+    ImmutableService,
     StdlibGlobal,
-    WeakRoot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CandidateOrigin {
     Exact,
     OpenString,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PropertyMatch {
-    pub(crate) receiver: SymbolId,
-    pub(crate) property: String,
-    pub(crate) exact: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,7 +187,6 @@ pub(crate) enum CandidateMatch {
         origin: CandidateOrigin,
         kind: NameKind,
     },
-    Property(PropertyMatch),
     Qualified(QualifiedMatch),
     ChildLookup(ChildLookupMatch),
 }
@@ -220,7 +211,6 @@ impl MatchContext<'_, '_> {
     pub(crate) fn match_core_candidate(&self, expression: &Expression) -> Option<CandidateMatch> {
         let expression = support::unwrap_expression(expression);
         self.match_plain_core(expression)
-            .or_else(|| match_exact_property(self, expression).map(CandidateMatch::Property))
             .or_else(|| match_open_property(self, expression))
     }
 
@@ -240,7 +230,6 @@ impl MatchContext<'_, '_> {
             CandidateMatch::ChildLookup(child) => {
                 format_child_lookup(child, &HashMap::new(), self.model, self.options)
             }
-            CandidateMatch::Property(_) => None,
         }
     }
 
@@ -306,7 +295,6 @@ enum CandidateKind {
         origin: CandidateOrigin,
         kind: NameKind,
     },
-    Property(PropertyMatch),
     Qualified(QualifiedMatch),
     ChildLookup(ChildLookupMatch),
 }
@@ -377,18 +365,6 @@ impl<'a> Collector<'a> {
         });
     }
 
-    fn push_property_candidate(&mut self, symbol: SymbolId, property: PropertyMatch) {
-        if !self.seen.insert(symbol) {
-            return;
-        }
-        let current_name = self.model.symbol(symbol).name.clone();
-        self.candidates.push(Candidate {
-            symbol,
-            current_name,
-            kind: CandidateKind::Property(property),
-        });
-    }
-
     fn push_qualified_candidate(&mut self, symbol: SymbolId, qualified: QualifiedMatch) {
         if !self.seen.insert(symbol) {
             return;
@@ -439,30 +415,8 @@ impl<'a> Collector<'a> {
                 context.match_candidate(value)
             };
             match matched {
-                Some(CandidateMatch::Plain {
-                    text,
-                    origin,
-                    kind: NameKind::WeakRoot,
-                }) => {
-                    if let Some(export_name) = self.inferred_immutable_export(symbol) {
-                        self.push_candidate(
-                            symbol,
-                            export_name,
-                            CandidateOrigin::Exact,
-                            NameKind::Default,
-                        );
-                    } else {
-                        let existing = &self.model.symbol(symbol).name;
-                        if existing == &text || !is_descriptive_existing_name(existing) {
-                            self.push_candidate(symbol, text, origin, NameKind::WeakRoot);
-                        }
-                    }
-                }
                 Some(CandidateMatch::Plain { text, origin, kind }) => {
                     self.push_candidate(symbol, text, origin, kind);
-                }
-                Some(CandidateMatch::Property(property)) => {
-                    self.push_property_candidate(symbol, property);
                 }
                 Some(CandidateMatch::Qualified(qualified)) => {
                     self.push_qualified_candidate(symbol, qualified);
@@ -629,10 +583,6 @@ impl ImmutableProcessor for Collector<'_> {
     }
 }
 
-fn is_descriptive_existing_name(name: &str) -> bool {
-    name.len() >= 4 && names::clean_receiver(name)
-}
-
 fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> Vec<Candidate> {
     let usage_index = UsageIndex::build(block, model);
     let mut collector = Collector::new(model, options, &usage_index);
@@ -732,16 +682,14 @@ fn format_candidate_name(
     options: &HeuristicOptions,
 ) -> Option<String> {
     let style = match kind {
-        NameKind::Service => match options.naming_style {
+        NameKind::Service | NameKind::ImmutableService => match options.naming_style {
             NamingStyle::Conventional => NamingStyle::PascalCase,
             style => style,
         },
-        NameKind::Default | NameKind::StdlibGlobal | NameKind::WeakRoot => {
-            match options.naming_style {
-                NamingStyle::Conventional => NamingStyle::CamelCase,
-                style => style,
-            }
-        }
+        NameKind::Default | NameKind::StdlibGlobal => match options.naming_style {
+            NamingStyle::Conventional => NamingStyle::CamelCase,
+            style => style,
+        },
     };
     match origin {
         CandidateOrigin::Exact => names::format_exact_text(text, style),
@@ -806,6 +754,19 @@ fn format_child_lookup(
     Some(formatted)
 }
 
+fn is_open_candidate(candidate: &Candidate) -> bool {
+    matches!(
+        &candidate.kind,
+        CandidateKind::Name {
+            origin: CandidateOrigin::OpenString,
+            ..
+        } | CandidateKind::Qualified(QualifiedMatch {
+            origin: CandidateOrigin::OpenString,
+            ..
+        }) | CandidateKind::ChildLookup(_)
+    )
+}
+
 fn candidate_preferred_name(
     candidate: &Candidate,
     suggested: &HashMap<SymbolId, String>,
@@ -813,28 +774,19 @@ fn candidate_preferred_name(
     model: &SemanticModel,
     options: &HeuristicOptions,
 ) -> Option<String> {
+    if matches!(
+        &candidate.kind,
+        CandidateKind::Name {
+            kind: NameKind::ImmutableService,
+            ..
+        }
+    ) && model.try_is_immutable(candidate.symbol) != Some(true)
+    {
+        return None;
+    }
     let name = match &candidate.kind {
         CandidateKind::Name { text, origin, kind } => {
             format_candidate_name(text, *origin, *kind, options)?
-        }
-        CandidateKind::Property(property) => {
-            let receiver_name = suggested
-                .get(&property.receiver)
-                .cloned()
-                .unwrap_or_else(|| model.symbol(property.receiver).name.clone());
-            let receiver_exact = exact_receivers
-                .get(&property.receiver)
-                .is_some_and(|exact| receiver_name == exact.as_str());
-            if !receiver_exact && receiver_name.len() < 3 {
-                return None;
-            }
-            names::format_property_compound(
-                &receiver_name,
-                receiver_exact,
-                &property.property,
-                property.exact,
-                compound_style(options),
-            )?
         }
         CandidateKind::Qualified(qualified) => {
             format_qualified_match(qualified, suggested, exact_receivers, model, options)?
@@ -849,6 +801,12 @@ fn candidate_preferred_name(
         }
     );
     if !is_stdlib_global && exact::stdlib::is_stdlib_table_name(&name, model.dialect()) {
+        return None;
+    }
+    if is_open_candidate(candidate)
+        && (exact::stdlib::is_reserved_global_name(&name, model.dialect())
+            || open::is_rejected_open_name(&name))
+    {
         return None;
     }
     (name != ENVIRONMENT_NAME && is_valid_binding_identifier(&name)).then_some(name)
@@ -976,7 +934,7 @@ pub(crate) fn suggest_symbol_candidate(
     model: &SemanticModel,
     symbol: SymbolId,
     options: &HeuristicOptions,
-) -> Result<Option<(String, bool)>, HeuristicError> {
+) -> Result<Option<String>, HeuristicError> {
     if model.symbols.get(symbol.index()).map(|info| info.id) != Some(symbol) {
         return Err(HeuristicError::UnknownSymbol);
     }
@@ -990,19 +948,13 @@ pub(crate) fn suggest_symbol_candidate(
     else {
         return Ok(None);
     };
-    let Some(preferred) =
-        candidate_preferred_name(candidate, &HashMap::new(), &exact_receivers, model, options)
-    else {
-        return Ok(None);
-    };
-    let is_weak = matches!(
-        &candidate.kind,
-        CandidateKind::Name {
-            kind: NameKind::WeakRoot,
-            ..
-        }
-    );
-    Ok(Some((preferred, is_weak)))
+    Ok(candidate_preferred_name(
+        candidate,
+        &HashMap::new(),
+        &exact_receivers,
+        model,
+        options,
+    ))
 }
 
 #[cfg(test)]
@@ -1013,13 +965,6 @@ mod test {
     fn origin(candidate: &Candidate) -> CandidateOrigin {
         match &candidate.kind {
             CandidateKind::Name { origin, .. } => *origin,
-            CandidateKind::Property(property) => {
-                if property.exact {
-                    CandidateOrigin::Exact
-                } else {
-                    CandidateOrigin::OpenString
-                }
-            }
             CandidateKind::Qualified(qualified) => qualified.origin,
             CandidateKind::ChildLookup(_) => CandidateOrigin::OpenString,
         }
@@ -1068,13 +1013,12 @@ mod test {
     fn exact_receivers_reject_obfuscated_open_properties() {
         let (block, model) = analyze_luau_with_tokens(
             r#"
-                local model = workspace:FindFirstChildOfClass("Model")
-                local badModel = model.faiwtlwexu
                 local ixp = game:GetService("IXPService")
                 local badIxp = ixp.XtpConfig
-                local gui = workspace:FindFirstChildOfClass("BillboardGui")
-                local goodGui = gui.Adornee
-                return badModel, badIxp, goodGui
+                local mainTarget: Instance = nil
+                local goodHum = mainTarget:FindFirstChildOfClass("Humanoid")
+                local badChild = mainTarget:WaitForChild("faiwtlwexu")
+                return badIxp, goodHum, badChild
             "#,
         );
         let suggestions = suggest_names(&block, &model).expect("analysis succeeds");
@@ -1082,11 +1026,11 @@ mod test {
             .into_iter()
             .map(|item| (item.current_name, item.suggested_name))
             .collect();
-        assert!(!by_name.contains_key("badModel"), "{by_name:?}");
         assert!(!by_name.contains_key("badIxp"), "{by_name:?}");
+        assert!(!by_name.contains_key("badChild"), "{by_name:?}");
         assert_eq!(
-            by_name.get("goodGui").map(String::as_str),
-            Some("billboardGuiAdornee")
+            by_name.get("goodHum").map(String::as_str),
+            Some("mainTargetHumanoid")
         );
     }
 
@@ -1094,18 +1038,15 @@ mod test {
     fn single_symbol_exact_receivers_require_their_finalized_name() {
         let (block, model) = analyze_luau_with_tokens(
             r#"
-                local a = workspace:FindFirstChildOfClass("BillboardGui")
-                local b = a.Adornee
-                local IXPService = game:GetService("IXPService")
-                local c = IXPService.Adornee
-                local source = workspace:FindFirstChild("Boss")
-                local d = source.Health
-                return a, b, IXPService, c, source, d
+                local Players = game:GetService("Players")
+                local a = workspace:FindFirstChild("Boss")
+                local b = a:FindFirstChildOfClass("Humanoid")
+                local c = Players:GetPlayerFromCharacter(a)
+                return Players, a, b, c
             "#,
         );
         let b = named(&model, "b");
         let c = named(&model, "c");
-        let d = named(&model, "d");
 
         assert_eq!(
             suggest_symbol_name(&block, &model, b).expect("single-symbol suggestion"),
@@ -1114,49 +1055,48 @@ mod test {
         );
         assert_eq!(
             suggest_symbol_name(&block, &model, c).expect("single-symbol suggestion"),
-            Some("ixpServiceAdornee".to_owned())
+            None,
+            "an unrenamed single-letter argument must not qualify"
+        );
+
+        let (block, model) = analyze_luau_with_tokens(
+            r#"
+                local Players = game:GetService("Players")
+                local boss = workspace:FindFirstChild("Boss")
+                local b = boss:FindFirstChildOfClass("Humanoid")
+                local c = Players:GetPlayerFromCharacter(boss)
+                return Players, boss, b, c
+            "#,
         );
         assert_eq!(
-            suggest_symbol_name(&block, &model, d).expect("single-symbol suggestion"),
-            Some("sourceHealth".to_owned())
+            suggest_symbol_name(&block, &model, named(&model, "b"))
+                .expect("single-symbol suggestion"),
+            Some("bossHumanoid".to_owned())
+        );
+        assert_eq!(
+            suggest_symbol_name(&block, &model, named(&model, "c"))
+                .expect("single-symbol suggestion"),
+            Some("bossPlayer".to_owned())
         );
     }
 
     #[test]
-    fn chained_qualified_exact_receivers_dialect_stdlib_guards_and_mutable_roots() {
+    fn chained_qualified_receivers_dialect_stdlib_guards_and_mutable_roots() {
         let chained = r#"
-            local v0 = game:GetService("IXPService")
-            local v1 = v0:FindFirstChildOfClass("Folder")
-            local v2 = v1.Adornee
-            return v2
+            local Players = game:GetService("Players")
+            local v0 = workspace:FindFirstChild("Boss")
+            local v1 = v0:FindFirstChildOfClass("Humanoid")
+            local v2 = Players:GetPlayerFromCharacter(v0)
+            return v1, v2
         "#;
         let (block, model) = analyze_luau_with_tokens(chained);
         let by_name: HashMap<_, _> = suggest_names(&block, &model)
-            .expect("chained exact receivers must suggest")
+            .expect("chained receivers must suggest")
             .into_iter()
             .map(|item| (item.current_name, item.suggested_name))
             .collect();
-        assert_eq!(
-            by_name.get("v1").map(String::as_str),
-            Some("ixpServiceFolder")
-        );
-        assert_eq!(
-            by_name.get("v2").map(String::as_str),
-            Some("ixpServiceFolderAdornee")
-        );
-
-        let finalized = r#"
-            local IXPService = game:GetService("IXPService")
-            local ixpServiceFolder = IXPService:FindFirstChildOfClass("Folder")
-            local v2 = ixpServiceFolder.Adornee
-            return v2
-        "#;
-        let (block, model) = analyze_luau_with_tokens(finalized);
-        assert_eq!(
-            suggest_symbol_name(&block, &model, named(&model, "v2"))
-                .expect("single-symbol chained exact receiver"),
-            Some("ixpServiceFolderAdornee".to_owned())
-        );
+        assert_eq!(by_name.get("v1").map(String::as_str), Some("bossHumanoid"));
+        assert_eq!(by_name.get("v2").map(String::as_str), Some("bossPlayer"));
 
         let mutable_root = r#"
             local v0 = script
@@ -1164,12 +1104,9 @@ mod test {
             return { Runner = v0 }
         "#;
         let (block, model) = analyze_luau_with_tokens(mutable_root);
-        let by_name: HashMap<_, _> = suggest_names(&block, &model)
-            .expect("mutable root must suggest")
-            .into_iter()
-            .map(|item| (item.current_name, item.suggested_name))
-            .collect();
-        assert_eq!(by_name.get("v0").map(String::as_str), Some("script"));
+        assert!(suggest_names(&block, &model)
+            .expect("mutable root must fail closed cleanly")
+            .is_empty());
 
         let dialect_probe = r#"
             local rs = game:GetService("ReplicatedStorage")

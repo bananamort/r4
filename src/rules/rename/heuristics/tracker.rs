@@ -189,10 +189,22 @@ impl<'a> Tracker<'a> {
             "Character" if receiver.is_class("Player") => {
                 Some(KnownInstance::Instance("Model".to_owned()))
             }
+            "PlayerGui" if receiver.is_class("Player") => {
+                Some(KnownInstance::Instance("PlayerGui".to_owned()))
+            }
+            "Backpack" if receiver.is_class("Player") => {
+                Some(KnownInstance::Instance("Backpack".to_owned()))
+            }
             "Humanoid" if receiver.is_class("Model") => {
                 Some(KnownInstance::Instance("Humanoid".to_owned()))
             }
+            "HumanoidRootPart" if receiver.is_class("Model") => {
+                Some(KnownInstance::Instance("BasePart".to_owned()))
+            }
             "CurrentCamera" if receiver.is_camera_owner() => {
+                Some(KnownInstance::Instance("Camera".to_owned()))
+            }
+            "Camera" if receiver.is_class("Workspace") => {
                 Some(KnownInstance::Instance("Camera".to_owned()))
             }
             "Parent" if receiver.is_any_instance() => {

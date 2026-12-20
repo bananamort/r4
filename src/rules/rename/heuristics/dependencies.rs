@@ -148,15 +148,25 @@ mod test {
         let deps = classify_unresolved_bindings(&block, &model, &HeuristicOptions::default())
             .expect("classification must succeed");
 
-        let script_sym = named(&model, "script");
+        let script_sym = model
+            .symbols
+            .iter()
+            .find(|symbol| {
+                symbol.kind == crate::semantic::SymbolKind::Local && symbol.name == "script"
+            })
+            .expect("local `script` symbol")
+            .id;
         let v0 = named(&model, "v0");
         let helper = named(&model, "helper");
         let ok = named(&model, "ok");
         let result = named(&model, "result");
         let inner = named(&model, "inner");
 
-        assert!(!deps.independent.contains(&script_sym));
-        assert!(deps.independent.contains(&v0));
+        assert!(deps.independent.contains(&script_sym));
+        assert!(deps.dependent.contains(&DependentBinding {
+            symbol: v0,
+            depends_on: vec![script_sym],
+        }));
         assert!(deps.dependent.contains(&DependentBinding {
             symbol: ok,
             depends_on: vec![helper, v0],

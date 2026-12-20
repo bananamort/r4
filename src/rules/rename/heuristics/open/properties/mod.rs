@@ -1,34 +1,50 @@
-//! Open property and child reads on tracked non-`DataModel` instances.
+//! Open child reads on tracked Roblox container instances.
 //!
-//! Closed Roblox API properties and methods fail closed here so cached engine
-//! methods (`script.FindFirstChild`, `script.Clone`, `workspace.FindPartsInRegion3`)
-//! never leak through as user-authored child instances.
+//! Closed Roblox API properties, methods, events, constructors, structural
+//! properties (case-insensitively), engine roots, all-caps constants, and
+//! Studio default class names all fail closed so only clean user-authored
+//! container children match.
 
 mod container_children;
-mod member_fields;
 
 use crate::nodes::Expression;
 
 use super::super::exact::catalog::{
     is_roblox_api_event, is_roblox_api_method, is_roblox_api_property,
 };
-use super::super::exact::properties::extract_instance_member;
+use super::super::support::{direct_identifier, member_access};
 use super::super::{CandidateMatch, MatchContext};
+use super::is_rejected_open_name;
+
+const CONSTRUCTOR_PROPERTIES: &[&str] = &["new", "create", "clone", "init"];
+
+fn is_all_caps(name: &str) -> bool {
+    name.chars()
+        .any(|character| character.is_ascii_alphabetic())
+        && !name.chars().any(|character| character.is_ascii_lowercase())
+}
 
 pub(crate) fn match_expression(
     context: &MatchContext<'_, '_>,
     expression: &Expression,
 ) -> Option<CandidateMatch> {
-    let (receiver, instance, property) = extract_instance_member(context, expression)?;
+    let (prefix, property) = member_access(expression)?;
+    let identifier = direct_identifier(prefix)?;
+    let instance = context.tracker.infer_identifier(identifier)?;
+    if !instance.is_any_instance() || instance.is_data_model() {
+        return None;
+    }
     if property.starts_with('_')
+        || CONSTRUCTOR_PROPERTIES.contains(&property.as_str())
+        || is_all_caps(&property)
         || is_roblox_api_property(&property)
         || is_roblox_api_method(&property)
         || is_roblox_api_event(&property)
+        || is_rejected_open_name(&property)
     {
         return None;
     }
     container_children::match_member(&instance, &property)
-        .or_else(|| Some(member_fields::match_member(receiver, property)))
 }
 
 #[cfg(test)]
@@ -82,6 +98,29 @@ mod test {
             ),
         ] {
             assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
+        }
+    }
+
+    #[test]
+    fn structural_aliases_api_leaks_and_non_container_fields_fail_closed() {
+        for code in [
+            "local a = script.parent",
+            "local a = script.Parent",
+            "local a = script.name",
+            "local a = script.Name",
+            "local a = script.className",
+            "local a = script.ClassName",
+            "local a = script.Icon",
+            "local Lighting = game:GetService(\"Lighting\")\nlocal a = Lighting.FogEnd",
+            "local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\nlocal a = ReplicatedStorage.Hit",
+            "local ServerScriptService = game:GetService(\"ServerScriptService\")\nlocal a = ServerScriptService.Data",
+            "local humanoid: Humanoid = nil\nlocal a = humanoid.Health",
+            "local character: Model = nil\nlocal a = character.Head",
+            "local a = script.Frame",
+            "local a = script.new",
+            "local a = script.GAME",
+        ] {
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
     }
 }

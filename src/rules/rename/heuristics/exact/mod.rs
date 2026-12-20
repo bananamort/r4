@@ -8,7 +8,6 @@ pub(crate) mod callbacks;
 pub(crate) mod catalog;
 pub(crate) mod classes;
 pub(crate) mod getters;
-pub(crate) mod properties;
 pub(crate) mod services;
 pub(crate) mod stdlib;
 

@@ -5294,3 +5294,78 @@ pub(crate) const ROBLOX_API_EVENTS: &[&str] = &[
 pub(crate) fn is_roblox_api_event(name: &str) -> bool {
     ROBLOX_API_EVENTS.binary_search(&name).is_ok()
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn api_property_and_method_catalogs_are_closed_sorted_and_clean() {
+        assert!(ROBLOX_API_PROPERTIES
+            .windows(2)
+            .all(|pair| pair[0] < pair[1]));
+        assert!(ROBLOX_API_METHODS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(ROBLOX_API_EVENTS.windows(2).all(|pair| pair[0] < pair[1]));
+        for event in [
+            "Touched",
+            "PlayerAdded",
+            "CharacterAdded",
+            "OnServerEvent",
+            "Heartbeat",
+        ] {
+            assert!(
+                is_roblox_api_event(event),
+                "`{event}` must be in ROBLOX_API_EVENTS"
+            );
+        }
+        assert!(!is_roblox_api_event("Handle"));
+        for property in [
+            "CastShadow",
+            "AssemblyLinearVelocity",
+            "WalkSpeed",
+            "CFrame",
+            "Position",
+            "Health",
+            "Adornee",
+            "MaxActivationDistance",
+        ] {
+            assert!(
+                is_roblox_api_property(property),
+                "`{property}` must be an API property"
+            );
+        }
+        for method in [
+            "FindFirstChild",
+            "FindFirstChildOfClass",
+            "WaitForChild",
+            "Clone",
+            "Destroy",
+            "GetChildren",
+            "IsA",
+            "FindPartsInRegion3",
+            "Kick",
+        ] {
+            assert!(
+                is_roblox_api_method(method),
+                "`{method}` must be an API method"
+            );
+        }
+        for rejected in [
+            "Foo",
+            "SelectableButton",
+            "NotARealProperty",
+            "XtpConfig",
+            "Variaveis",
+            "Yelp",
+            "Util",
+            "Args",
+            "WsBVisible",
+            "ABSActive",
+        ] {
+            assert!(
+                !is_roblox_api_property(rejected),
+                "`{rejected}` must not be in the closed API property catalog"
+            );
+        }
+    }
+}

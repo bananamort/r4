@@ -8,6 +8,7 @@ use super::super::super::support::{first_string_argument, method_call_parts, unw
 use super::super::super::{
     CandidateMatch, CandidateOrigin, MatchContext, QualifiedMatch, Qualifier,
 };
+use super::super::is_rejected_open_name;
 
 const ACTOR_CHILD_METHODS: &[&str] = &["FindFirstChild", "WaitForChild"];
 
@@ -27,6 +28,9 @@ pub(super) fn match_expression(
         return None;
     }
     let name = first_string_argument(call)?;
+    if is_rejected_open_name(&name) {
+        return None;
+    }
     Some(CandidateMatch::Qualified(QualifiedMatch {
         qualifier: Qualifier::ExactText("player"),
         base: name,
