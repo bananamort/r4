@@ -398,10 +398,7 @@ fn bare_global_alias_chains_apply_through_variables() {
 fn cast_and_parenthesized_global_aliases_rename_transparently() {
     let (output, count) = rename("local req = require :: any\nlocal a = req(\"module\")\nreturn a");
     assert_eq!(count, 1, "{output}");
-    assert!(
-        output.contains("local require = require :: any"),
-        "{output}"
-    );
+    assert!(output.contains("local require = require::any"), "{output}");
     assert!(
         output.contains("local a = require('module')")
             || output.contains("local a = require(\"module\")"),
