@@ -1,8 +1,7 @@
 //! Closed language and Roblox engine specifications.
 //!
 //! Modules here depend solely on closed specifications (`catalog`, `stdlib`,
-//! `getters`, `callbacks`, `services`, `classes`) and never import `open/` or
-//! `sanitize/`.
+//! `getters`, `callbacks`, `services`, `classes`).
 
 pub(crate) mod callbacks;
 pub(crate) mod catalog;

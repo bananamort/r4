@@ -4,7 +4,7 @@
 use crate::nodes::Expression;
 
 use super::super::super::support::{first_string_argument, method_call_parts, unwrap_expression};
-use super::super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::super::{plain, CandidateMatch, MatchContext, NameKind};
 
 const ANCESTOR_CLASS_METHODS: &[&str] = &["FindFirstAncestorOfClass", "FindFirstAncestorWhichIsA"];
 
@@ -24,5 +24,5 @@ pub(super) fn match_expression(
         return None;
     }
     let class = first_string_argument(call)?;
-    (class == "Plugin").then_some(plain(class, CandidateOrigin::Exact, NameKind::Default))
+    (class == "Plugin").then_some(plain(class, NameKind::Default))
 }

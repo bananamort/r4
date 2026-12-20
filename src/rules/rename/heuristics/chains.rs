@@ -39,20 +39,9 @@ fn branches_agree(
     candidate: &CandidateMatch,
     existing: &CandidateMatch,
 ) -> bool {
-    match (candidate, existing) {
-        (
-            CandidateMatch::Plain { .. }
-            | CandidateMatch::Qualified(_)
-            | CandidateMatch::ChildLookup(_),
-            CandidateMatch::Plain { .. }
-            | CandidateMatch::Qualified(_)
-            | CandidateMatch::ChildLookup(_),
-        ) => {
-            let left = context.format_match(candidate);
-            let right = context.format_match(existing);
-            left.is_some() && left == right
-        }
-    }
+    let left = context.format_match(candidate);
+    let right = context.format_match(existing);
+    left.is_some() && left == right
 }
 
 fn flatten<'a>(expression: &'a Expression, branches: &mut Vec<&'a Expression>) {

@@ -2737,7 +2737,9 @@ fn bare_services_fail_closed_across_all_dialects() {
 #[test]
 fn exact_parent_classes_and_callback_kinds_are_consistent() {
     for class in ["TriangleMeshPart", "FormFactorPart"] {
-        let program = format!("local part: {class} = nil\nlocal a = part:GetMass()");
+        let program = format!(
+            "local part: {class} = nil\npart.Touched:Connect(function(a) print(a) end)"
+        );
         let mut block = Parser::default()
             .luau()
             .parse(&program)
@@ -2748,8 +2750,19 @@ fn exact_parent_classes_and_callback_kinds_are_consistent() {
         generator.write_block(&block);
         let output = generator.into_string();
         assert!(
-            output.contains("local mass = part:GetMass()"),
-            "`{class}` must use the BasePart getter:\n{output}"
+            output.contains("function(hit)"),
+            "`{class}` must remain tracked as a BasePart instance:\n{output}"
+        );
+
+        let getter_program = format!("local part: {class} = nil\nlocal a = part:GetMass()");
+        let mut block = Parser::default()
+            .luau()
+            .parse(&getter_program)
+            .unwrap_or_else(|error| panic!("`{getter_program}` must parse as Luau: {error}"));
+        let count = apply_heuristic_suggestions(&mut block, Dialect::Luau);
+        assert_eq!(
+            count, 0,
+            "`{getter_program}` must fail closed after removing GetMass"
         );
     }
 
