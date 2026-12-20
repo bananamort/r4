@@ -351,10 +351,10 @@ impl<'a> Collector<'a> {
             return;
         };
         let identifiers: Vec<_> = statement.iter_identifiers().collect();
-        let [first, second] = identifiers.as_slice() else {
+        let [_, second] = identifiers.as_slice() else {
             return;
         };
-        if first.get_name() != "_" || second.get_name() == "_" {
+        if second.get_name() == "_" {
             return;
         }
         let Some(symbol) = self.model.resolve_identifier(second) else {
@@ -377,7 +377,7 @@ impl<'a> Collector<'a> {
         let (method, prefix) = support::method_call_parts(call)?;
         let receiver = self.tracker.infer_prefix(prefix)?;
         match method.get_name().as_str() {
-            "GetPlayers" | "GetChildren" if receiver.is_service("Players") => Some("player"),
+            "GetPlayers" if receiver.is_service("Players") => Some("player"),
             "GetTags" if receiver.is_service("CollectionService") => Some("tag"),
             _ => None,
         }

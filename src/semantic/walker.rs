@@ -12,7 +12,7 @@ use super::error::SemanticResult;
 use super::goto::is_block_end_label;
 use super::label::StatementPosition;
 use super::scope::{ScopeId, ScopeKind};
-use super::symbol::SymbolKind;
+use super::symbol::{SymbolId, SymbolKind};
 
 impl AnalyzerState {
     /// Walks every statement of a block (including its optional last statement).
@@ -170,17 +170,13 @@ impl AnalyzerState {
             }
             Statement::LocalAssign(assign) => {
                 // Values are resolved before the locals are declared, so that
-                // `local x = x` binds the value to the outer/global `x`. Plain
-                // identifier initializers are remembered so that passes can
-                // reason about read-only aliases.
+                // `local x = x` binds the value to the outer/global `x`. Direct
+                // identifier initializers (including through parentheses and
+                // type casts) are remembered so that passes can reason about
+                // read-only aliases.
                 let mut initializers = Vec::with_capacity(assign.values_len());
                 for value in assign.iter_values() {
-                    if let Expression::Identifier(identifier) = value {
-                        initializers.push(Some(self.read_identifier(identifier)?));
-                    } else {
-                        self.walk_expression(value)?;
-                        initializers.push(None);
-                    }
+                    initializers.push(self.walk_initializer_expression(value)?);
                 }
                 for (index, variable) in assign.iter_variables().enumerate() {
                     // A Luau `const` declaration is read-only like a Lua 5.4
@@ -495,6 +491,30 @@ impl AnalyzerState {
             | Expression::String(_)
             | Expression::True(_)
             | Expression::VariableArguments(_) => Ok(()),
+        }
+    }
+
+    /// Walks a local declaration's initializer and returns the aliased symbol
+    /// when the value is an identifier possibly wrapped in parentheses or a
+    /// type cast. Cast types are still walked, and the identifier is read once.
+    fn walk_initializer_expression(
+        &mut self,
+        expression: &Expression,
+    ) -> SemanticResult<Option<SymbolId>> {
+        match expression {
+            Expression::Parenthese(parenthese) => {
+                self.walk_initializer_expression(parenthese.inner_expression())
+            }
+            Expression::TypeCast(type_cast) => {
+                let initializer = self.walk_initializer_expression(type_cast.get_expression())?;
+                self.walk_type(type_cast.get_type())?;
+                Ok(initializer)
+            }
+            Expression::Identifier(identifier) => Ok(Some(self.read_identifier(identifier)?)),
+            _ => {
+                self.walk_expression(expression)?;
+                Ok(None)
+            }
         }
     }
 

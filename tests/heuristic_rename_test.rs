@@ -150,10 +150,6 @@ fn rules_one_through_ten_cover_the_documented_patterns() {
             "for _, player in pairs(Players:GetPlayers())",
         ),
         (
-            "local Players = game:GetService(\"Players\")\nfor _, a in Players:GetChildren() do print(a) end",
-            "for _, player in Players:GetChildren()",
-        ),
-        (
             "local CollectionService = game:GetService(\"CollectionService\")\nfor _, a in CollectionService:GetTags(instance) do print(a) end",
             "for _, tag in CollectionService:GetTags",
         ),
@@ -396,6 +392,26 @@ fn bare_global_alias_chains_apply_through_variables() {
     rename_symbol(&mut block, &model, value, &suggested).expect("variables rename");
     let output = generate(&block);
     assert!(output.contains("local rawlen = rawlen"), "{output}");
+}
+
+#[test]
+fn cast_and_parenthesized_global_aliases_rename_transparently() {
+    let (output, count) = rename("local req = require :: any\nlocal a = req(\"module\")\nreturn a");
+    assert_eq!(count, 1, "{output}");
+    assert!(
+        output.contains("local require = require :: any"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local a = require('module')")
+            || output.contains("local a = require(\"module\")"),
+        "{output}"
+    );
+
+    let (output, count) = rename("local m = (math)\nreturn m");
+    assert_eq!(count, 1, "{output}");
+    assert!(output.contains("local math ="), "{output}");
+    assert!(output.contains("return math"), "{output}");
 }
 
 #[test]
@@ -873,14 +889,71 @@ fn exclusions_one_through_sixteen_stay_unchanged() {
 fn single_variable_iterator_keys_stay_untouched() {
     for code in [
         "local Players = game:GetService(\"Players\")\nfor k in Players:GetPlayers() do print(k) end",
-        "local Players = game:GetService(\"Players\")\nfor k, v in Players:GetPlayers() do print(k, v) end",
+        "local Players = game:GetService(\"Players\")\nfor k in pairs(Players:GetPlayers()) do print(k) end",
+        "local CollectionService = game:GetService(\"CollectionService\")\nfor tag in CollectionService:GetTags(instance) do print(tag) end",
     ] {
         let (output, count) = rename(code);
-        assert_eq!(count, 0, "`{code}` must not rename the key:\n{output}");
+        assert_eq!(count, 0, "`{code}` must not rename a single variable:\n{output}");
         assert!(
-            output.contains("for k") && output.contains("Players:GetPlayers()"),
+            output.contains("Players:GetPlayers()") || output.contains("CollectionService:GetTags"),
             "{output}"
         );
+    }
+}
+
+#[test]
+fn two_variable_iterators_rename_values_and_refuse_children_or_placeholders() {
+    for (code, expected) in [
+        (
+            "local Players = game:GetService(\"Players\")\nfor _, v in Players:GetPlayers() do print(v) end",
+            "for _, player in Players:GetPlayers()",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nfor k, v in Players:GetPlayers() do print(k, v) end",
+            "for k, player in Players:GetPlayers()",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nfor k, v in pairs(Players:GetPlayers()) do print(k, v) end",
+            "for k, player in pairs(Players:GetPlayers())",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nfor k, v in (Players:GetPlayers()) do print(k, v) end",
+            "for k, player in",
+        ),
+        (
+            "local Players = game:GetService(\"Players\")\nfor k, v in game['Players']:GetPlayers() do print(k, v) end",
+            "for k, player in",
+        ),
+        (
+            "local CollectionService = game:GetService(\"CollectionService\")\nfor _, v in CollectionService:GetTags(instance) do print(v) end",
+            "for _, tag in CollectionService:GetTags",
+        ),
+        (
+            "local CollectionService = game:GetService(\"CollectionService\")\nfor k, v in CollectionService:GetTags(instance) do print(k, v) end",
+            "for k, tag in CollectionService:GetTags",
+        ),
+        (
+            "local CollectionService = game:GetService(\"CollectionService\")\nfor k, v in pairs(CollectionService:GetTags(instance)) do print(k, v) end",
+            "for k, tag in pairs(CollectionService:GetTags",
+        ),
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 1, "`{code}` must rename only the value:\n{output}");
+        assert!(
+            output.contains(expected),
+            "`{code}` did not contain `{expected}`:\n{output}"
+        );
+    }
+
+    for code in [
+        "local Players = game:GetService(\"Players\")\nfor k, _ in Players:GetPlayers() do print(k) end",
+        "local Players = game:GetService(\"Players\")\nfor _, _ in Players:GetPlayers() do print() end",
+        "local Players = game:GetService(\"Players\")\nfor k, v in Players:GetChildren() do print(k, v) end",
+        "local Players = game:GetService(\"Players\")\nfor k, v in pairs(Players:GetChildren()) do print(k, v) end",
+        "local CollectionService = game:GetService(\"CollectionService\")\nfor k, v in CollectionService:GetTagged(\"Vehicle\") do print(k, v) end",
+    ] {
+        let (output, count) = rename(code);
+        assert_eq!(count, 0, "`{code}` must fail closed:\n{output}");
     }
 }
 
