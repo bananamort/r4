@@ -1,28 +1,26 @@
-//! Read-only heuristic identifier suggestion from syntax and semantic bindings.
+//! Read-only heuristic identifier suggestion from closed specifications and
+//! pure top-level function exports.
 //!
 //! This pass is deterministic, never mutates the AST, and never checks naming
 //! conflicts or rewrites bindings. Callers receive candidate names and apply
 //! them through [`variables::rename_symbol`](super::variables::rename_symbol) or
 //! [`variables::rename_symbol_with_options`](super::variables::rename_symbol_with_options).
 //!
-//! Candidates are stratified cleanly across three directories:
+//! Modules are organized strictly across three responsibilities:
 //! * `exact` matches closed language and Roblox engine specifications.
-//! * `open` matches user-authored child names and non-API properties.
-//! * `sanitize` validates open strings with a single pure-string vocabulary
-//!   and n-gram decoder with zero AST/semantic imports.
+//! * `exports` infers names for unambiguous pure top-level function exports.
+//! * `sanitize` validates export keys with a pure-string vocabulary and
+//!   n-gram decoder with zero AST/semantic imports.
 
 mod chains;
-mod context;
-mod dependencies;
 mod exact;
+mod exports;
 mod names;
-mod open;
-mod pipeline;
 mod sanitize;
 mod support;
 mod tracker;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::nodes::{
@@ -34,18 +32,11 @@ use crate::rules::rename::globals::ENVIRONMENT_NAME;
 use crate::rules::rename::variables::{validate_identifiers, RenameError};
 use crate::semantic::{SemanticModel, SymbolId, SymbolKind};
 
-use self::context::UsageIndex;
 use self::exact::callbacks::{self, CallbackMatch};
-use self::open::properties::match_expression as match_open_property;
+use self::exports::ExportIndex;
 use self::tracker::{KnownInstance, Tracker};
 
-pub use context::{extract_symbol_context, SymbolContextOptions, UnresolvedSymbolContext};
-pub use dependencies::{classify_unresolved_bindings, BindingDependencies, DependentBinding};
 pub use names::NamingStyle;
-pub use pipeline::{
-    rename_top_down_with_resolver, HybridRenameError, HybridRenameOptions, HybridRenameReport,
-    RenameEvent, RenameSource,
-};
 
 /// A caller-defined pattern that takes precedence over the built-in rules.
 ///
@@ -148,51 +139,18 @@ impl From<RenameError> for HeuristicError {
 pub(crate) enum NameKind {
     Default,
     Service,
-    ImmutableService,
     StdlibGlobal,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CandidateOrigin {
-    Exact,
-    OpenString,
+    Preformatted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Qualifier {
-    Symbol(SymbolId),
-    Text(String),
-    ExactText(&'static str),
+pub(crate) struct CandidateMatch {
+    pub(crate) text: String,
+    pub(crate) kind: NameKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct QualifiedMatch {
-    pub(crate) qualifier: Qualifier,
-    pub(crate) base: String,
-    pub(crate) origin: CandidateOrigin,
-    pub(crate) bare_qualifiers: &'static [&'static str],
-    pub(crate) rejected_qualifiers: &'static [&'static str],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ChildLookupMatch {
-    pub(crate) receiver: Option<SymbolId>,
-    pub(crate) name: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CandidateMatch {
-    Plain {
-        text: String,
-        origin: CandidateOrigin,
-        kind: NameKind,
-    },
-    Qualified(QualifiedMatch),
-    ChildLookup(ChildLookupMatch),
-}
-
-pub(crate) fn plain(text: String, origin: CandidateOrigin, kind: NameKind) -> CandidateMatch {
-    CandidateMatch::Plain { text, origin, kind }
+pub(crate) fn plain(text: String, kind: NameKind) -> CandidateMatch {
+    CandidateMatch { text, kind }
 }
 
 pub(crate) struct MatchContext<'a, 'm> {
@@ -210,43 +168,19 @@ impl MatchContext<'_, '_> {
 
     pub(crate) fn match_core_candidate(&self, expression: &Expression) -> Option<CandidateMatch> {
         let expression = support::unwrap_expression(expression);
-        self.match_plain_core(expression)
-            .or_else(|| match_open_property(self, expression))
-    }
-
-    /// Formats a plain, qualified, or child-lookup match for chain-agreement checks.
-    pub(crate) fn format_match(&self, candidate: &CandidateMatch) -> Option<String> {
-        match candidate {
-            CandidateMatch::Plain { text, origin, kind } => {
-                format_candidate_name(text, *origin, *kind, self.options)
-            }
-            CandidateMatch::Qualified(qualified) => format_qualified_match(
-                qualified,
-                &HashMap::new(),
-                &HashMap::new(),
-                self.model,
-                self.options,
-            ),
-            CandidateMatch::ChildLookup(child) => {
-                format_child_lookup(child, &HashMap::new(), self.model, self.options)
-            }
-        }
-    }
-
-    fn match_plain_core(&self, expression: &Expression) -> Option<CandidateMatch> {
         self.match_custom(expression)
             .or_else(|| exact::match_plain(self, expression))
-            .or_else(|| open::match_plain(self, expression))
+    }
+
+    /// Formats a closed-table match for chain-agreement checks.
+    pub(crate) fn format_match(&self, candidate: &CandidateMatch) -> Option<String> {
+        format_candidate_name(&candidate.text, candidate.kind, self.options)
     }
 
     fn match_custom(&self, expression: &Expression) -> Option<CandidateMatch> {
         for rule in &self.options.custom_rules {
             if rule.matches(self, expression) {
-                return Some(plain(
-                    rule.name.clone(),
-                    CandidateOrigin::Exact,
-                    NameKind::Default,
-                ));
+                return Some(plain(rule.name.clone(), NameKind::Default));
             }
         }
         None
@@ -289,27 +223,17 @@ impl CustomHeuristicRule {
 }
 
 #[derive(Debug)]
-enum CandidateKind {
-    Name {
-        text: String,
-        origin: CandidateOrigin,
-        kind: NameKind,
-    },
-    Qualified(QualifiedMatch),
-    ChildLookup(ChildLookupMatch),
-}
-
-#[derive(Debug)]
 struct Candidate {
     symbol: SymbolId,
     current_name: String,
-    kind: CandidateKind,
+    text: String,
+    kind: NameKind,
 }
 
 struct Collector<'a> {
     model: &'a SemanticModel,
     options: &'a HeuristicOptions,
-    usage_index: &'a UsageIndex,
+    exports: &'a ExportIndex,
     tracker: Tracker<'a>,
     seen: HashSet<SymbolId>,
     candidates: Vec<Candidate>,
@@ -319,12 +243,12 @@ impl<'a> Collector<'a> {
     fn new(
         model: &'a SemanticModel,
         options: &'a HeuristicOptions,
-        usage_index: &'a UsageIndex,
+        exports: &'a ExportIndex,
     ) -> Self {
         Self {
             model,
             options,
-            usage_index,
+            exports,
             tracker: Tracker::new(model),
             seen: HashSet::new(),
             candidates: Vec::new(),
@@ -347,13 +271,7 @@ impl<'a> Collector<'a> {
             && info.name != ENVIRONMENT_NAME
     }
 
-    fn push_candidate(
-        &mut self,
-        symbol: SymbolId,
-        text: String,
-        origin: CandidateOrigin,
-        kind: NameKind,
-    ) {
+    fn push_candidate(&mut self, symbol: SymbolId, text: String, kind: NameKind) {
         if !self.seen.insert(symbol) {
             return;
         }
@@ -361,40 +279,9 @@ impl<'a> Collector<'a> {
         self.candidates.push(Candidate {
             symbol,
             current_name,
-            kind: CandidateKind::Name { text, origin, kind },
+            text,
+            kind,
         });
-    }
-
-    fn push_qualified_candidate(&mut self, symbol: SymbolId, qualified: QualifiedMatch) {
-        if !self.seen.insert(symbol) {
-            return;
-        }
-        let current_name = self.model.symbol(symbol).name.clone();
-        self.candidates.push(Candidate {
-            symbol,
-            current_name,
-            kind: CandidateKind::Qualified(qualified),
-        });
-    }
-
-    fn push_child_lookup_candidate(&mut self, symbol: SymbolId, child: ChildLookupMatch) {
-        if !self.seen.insert(symbol) {
-            return;
-        }
-        let current_name = self.model.symbol(symbol).name.clone();
-        self.candidates.push(Candidate {
-            symbol,
-            current_name,
-            kind: CandidateKind::ChildLookup(child),
-        });
-    }
-
-    fn inferred_immutable_export(&self, symbol: SymbolId) -> Option<String> {
-        if self.model.try_is_immutable(symbol) != Some(true) {
-            return None;
-        }
-        self.usage_index
-            .inferred_export_name(symbol, self.model, self.options)
     }
 
     fn collect_local(&mut self, assignment: &VariableAssignment) {
@@ -410,29 +297,18 @@ impl<'a> Collector<'a> {
                 .get_type()
                 .and_then(|r#type| self.tracker.infer_type(r#type));
             let inferred = annotation.or_else(|| self.tracker.infer_expression(value));
-            let matched = {
-                let context = self.context();
-                context.match_candidate(value)
-            };
-            match matched {
-                Some(CandidateMatch::Plain { text, origin, kind }) => {
-                    self.push_candidate(symbol, text, origin, kind);
-                }
-                Some(CandidateMatch::Qualified(qualified)) => {
-                    self.push_qualified_candidate(symbol, qualified);
-                }
-                Some(CandidateMatch::ChildLookup(child)) => {
-                    self.push_child_lookup_candidate(symbol, child);
-                }
-                None => {
-                    if let Some(export_name) = self.inferred_immutable_export(symbol) {
-                        self.push_candidate(
-                            symbol,
-                            export_name,
-                            CandidateOrigin::Exact,
-                            NameKind::Default,
-                        );
-                    }
+            if self.model.try_is_immutable(symbol) == Some(true) {
+                let matched = {
+                    let context = self.context();
+                    context.match_candidate(value)
+                };
+                if let Some(candidate) = matched {
+                    self.push_candidate(symbol, candidate.text, candidate.kind);
+                } else if let Some(export_name) =
+                    self.exports
+                        .inferred_export_name(symbol, self.model, self.options)
+                {
+                    self.push_candidate(symbol, export_name, NameKind::Preformatted);
                 }
             }
             if let Some(instance) = inferred {
@@ -445,16 +321,14 @@ impl<'a> Collector<'a> {
         let Some(symbol) = self.model.resolve_identifier(function.get_identifier()) else {
             return;
         };
-        if !self.eligible(symbol) {
+        if !self.eligible(symbol) || self.model.try_is_immutable(symbol) != Some(true) {
             return;
         }
-        if let Some(export_name) = self.inferred_immutable_export(symbol) {
-            self.push_candidate(
-                symbol,
-                export_name,
-                CandidateOrigin::Exact,
-                NameKind::Default,
-            );
+        if let Some(export_name) =
+            self.exports
+                .inferred_export_name(symbol, self.model, self.options)
+        {
+            self.push_candidate(symbol, export_name, NameKind::Preformatted);
         }
     }
 
@@ -490,12 +364,7 @@ impl<'a> Collector<'a> {
             return;
         }
 
-        self.push_candidate(
-            symbol,
-            role.to_owned(),
-            CandidateOrigin::Exact,
-            NameKind::Default,
-        );
+        self.push_candidate(symbol, role.to_owned(), NameKind::Default);
         if role == "player" {
             self.tracker
                 .track(symbol, KnownInstance::Instance("Player".to_owned()));
@@ -537,12 +406,7 @@ impl<'a> Collector<'a> {
 
     fn collect_callbacks(&mut self, matches: Vec<CallbackMatch>) {
         for callback in matches {
-            self.push_candidate(
-                callback.symbol,
-                callback.text,
-                CandidateOrigin::Exact,
-                NameKind::Default,
-            );
+            self.push_candidate(callback.symbol, callback.text, NameKind::Default);
             if let Some(instance) = callback.instance {
                 self.tracker.track(callback.symbol, instance);
             }
@@ -584,8 +448,8 @@ impl ImmutableProcessor for Collector<'_> {
 }
 
 fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> Vec<Candidate> {
-    let usage_index = UsageIndex::build(block, model);
-    let mut collector = Collector::new(model, options, &usage_index);
+    let exports = ExportIndex::build(block, model);
+    let mut collector = Collector::new(model, options, &exports);
     for statement in block.iter_statements() {
         Walk::visit_statement(statement, &mut collector);
         if let Statement::Assign(assignment) = statement {
@@ -598,91 +462,10 @@ fn collect(block: &Block, model: &SemanticModel, options: &HeuristicOptions) -> 
     collector.candidates
 }
 
-pub(crate) const GENERIC_ENTITY_QUALIFIERS: &[&str] = &[
-    "char",
-    "character",
-    "game",
-    "humanoid",
-    "instance",
-    "localplayer",
-    "model",
-    "origin",
-    "parent",
-    "part",
-    "player",
-    "position",
-    "ray",
-    "root",
-    "script",
-    "starterplayer",
-    "workspace",
-];
-
-fn format_qualified_match(
-    qualified: &QualifiedMatch,
-    suggested: &HashMap<SymbolId, String>,
-    exact_receivers: &HashMap<SymbolId, String>,
-    model: &SemanticModel,
-    options: &HeuristicOptions,
-) -> Option<String> {
-    let base_exact = qualified.origin == CandidateOrigin::Exact;
-    let style = compound_style(options);
-
-    let (qualifier_name, qualifier_exact) = match &qualified.qualifier {
-        Qualifier::ExactText(text) => ((*text).to_owned(), true),
-        Qualifier::Text(text) => (text.clone(), false),
-        Qualifier::Symbol(symbol) => {
-            let name = suggested
-                .get(symbol)
-                .cloned()
-                .unwrap_or_else(|| model.symbol(*symbol).name.clone());
-            let exact = exact_receivers
-                .get(symbol)
-                .is_some_and(|exact| name == exact.as_str());
-            (name, exact)
-        }
-    };
-
-    let lower = qualifier_name.to_ascii_lowercase();
-    if qualified.bare_qualifiers.contains(&lower.as_str()) {
-        return format_candidate_name(
-            &qualified.base,
-            qualified.origin,
-            NameKind::Default,
-            options,
-        );
-    }
-
-    if !matches!(qualified.qualifier, Qualifier::ExactText(_))
-        && (qualifier_name.len() < 3 || qualified.rejected_qualifiers.contains(&lower.as_str()))
-    {
-        return None;
-    }
-
-    names::format_property_compound(
-        &qualifier_name,
-        qualifier_exact,
-        &qualified.base,
-        base_exact,
-        style,
-    )
-}
-
-fn compound_style(options: &HeuristicOptions) -> NamingStyle {
-    match options.naming_style {
-        NamingStyle::Conventional => NamingStyle::CamelCase,
-        style => style,
-    }
-}
-
-fn format_candidate_name(
-    text: &str,
-    origin: CandidateOrigin,
-    kind: NameKind,
-    options: &HeuristicOptions,
-) -> Option<String> {
+fn format_candidate_name(text: &str, kind: NameKind, options: &HeuristicOptions) -> Option<String> {
     let style = match kind {
-        NameKind::Service | NameKind::ImmutableService => match options.naming_style {
+        NameKind::Preformatted => return Some(text.to_owned()),
+        NameKind::Service => match options.naming_style {
             NamingStyle::Conventional => NamingStyle::PascalCase,
             style => style,
         },
@@ -691,121 +474,17 @@ fn format_candidate_name(
             style => style,
         },
     };
-    match origin {
-        CandidateOrigin::Exact => names::format_exact_text(text, style),
-        CandidateOrigin::OpenString => names::format_text(text, style),
-    }
-}
-
-fn is_exact_candidate(candidate: &Candidate) -> bool {
-    matches!(
-        &candidate.kind,
-        CandidateKind::Name {
-            origin: CandidateOrigin::Exact,
-            ..
-        } | CandidateKind::Qualified(QualifiedMatch {
-            origin: CandidateOrigin::Exact,
-            ..
-        })
-    )
-}
-
-fn exact_receiver_names(
-    candidates: &[Candidate],
-    model: &SemanticModel,
-    options: &HeuristicOptions,
-) -> HashMap<SymbolId, String> {
-    let empty = HashMap::new();
-    let mut exact_receivers = HashMap::new();
-    for candidate in candidates {
-        if !is_exact_candidate(candidate) {
-            continue;
-        }
-        if let Some(name) =
-            candidate_preferred_name(candidate, &empty, &exact_receivers, model, options)
-        {
-            exact_receivers.insert(candidate.symbol, name);
-        }
-    }
-    exact_receivers
-}
-
-fn format_child_lookup(
-    child: &ChildLookupMatch,
-    suggested: &HashMap<SymbolId, String>,
-    model: &SemanticModel,
-    options: &HeuristicOptions,
-) -> Option<String> {
-    let formatted = format_candidate_name(
-        &child.name,
-        CandidateOrigin::OpenString,
-        NameKind::Default,
-        options,
-    )?;
-    if let Some(receiver) = child.receiver {
-        let receiver_name = suggested
-            .get(&receiver)
-            .cloned()
-            .unwrap_or_else(|| model.symbol(receiver).name.clone());
-        if formatted.eq_ignore_ascii_case(&receiver_name) {
-            return None;
-        }
-    }
-    Some(formatted)
-}
-
-fn is_open_candidate(candidate: &Candidate) -> bool {
-    matches!(
-        &candidate.kind,
-        CandidateKind::Name {
-            origin: CandidateOrigin::OpenString,
-            ..
-        } | CandidateKind::Qualified(QualifiedMatch {
-            origin: CandidateOrigin::OpenString,
-            ..
-        }) | CandidateKind::ChildLookup(_)
-    )
+    names::format_exact_text(text, style)
 }
 
 fn candidate_preferred_name(
     candidate: &Candidate,
-    suggested: &HashMap<SymbolId, String>,
-    exact_receivers: &HashMap<SymbolId, String>,
     model: &SemanticModel,
     options: &HeuristicOptions,
 ) -> Option<String> {
-    if matches!(
-        &candidate.kind,
-        CandidateKind::Name {
-            kind: NameKind::ImmutableService,
-            ..
-        }
-    ) && model.try_is_immutable(candidate.symbol) != Some(true)
-    {
-        return None;
-    }
-    let name = match &candidate.kind {
-        CandidateKind::Name { text, origin, kind } => {
-            format_candidate_name(text, *origin, *kind, options)?
-        }
-        CandidateKind::Qualified(qualified) => {
-            format_qualified_match(qualified, suggested, exact_receivers, model, options)?
-        }
-        CandidateKind::ChildLookup(child) => format_child_lookup(child, suggested, model, options)?,
-    };
-    let is_stdlib_global = matches!(
-        &candidate.kind,
-        CandidateKind::Name {
-            kind: NameKind::StdlibGlobal,
-            ..
-        }
-    );
-    if !is_stdlib_global && exact::stdlib::is_stdlib_table_name(&name, model.dialect()) {
-        return None;
-    }
-    if is_open_candidate(candidate)
-        && (exact::stdlib::is_reserved_global_name(&name, model.dialect())
-            || open::is_rejected_open_name(&name))
+    let name = format_candidate_name(&candidate.text, candidate.kind, options)?;
+    if candidate.kind != NameKind::StdlibGlobal
+        && exact::stdlib::is_stdlib_table_name(&name, model.dialect())
     {
         return None;
     }
@@ -829,27 +508,15 @@ pub fn suggest_names_with_options(
 ) -> Result<Vec<NameSuggestion>, HeuristicError> {
     validate_identifiers(block, model)?;
     let candidates = collect(block, model, options);
-    let mut exact_receivers = HashMap::new();
-    let mut suggested_by_symbol = HashMap::new();
     let mut suggestions = Vec::new();
 
     for candidate in candidates {
-        let Some(preferred) = candidate_preferred_name(
-            &candidate,
-            &suggested_by_symbol,
-            &exact_receivers,
-            model,
-            options,
-        ) else {
+        let Some(preferred) = candidate_preferred_name(&candidate, model, options) else {
             continue;
         };
-        if is_exact_candidate(&candidate) {
-            exact_receivers.insert(candidate.symbol, preferred.clone());
-        }
         if preferred == candidate.current_name {
             continue;
         }
-        suggested_by_symbol.insert(candidate.symbol, preferred.clone());
         suggestions.push(NameSuggestion {
             symbol: candidate.symbol,
             current_name: candidate.current_name,
@@ -882,93 +549,24 @@ pub fn suggest_symbol_name_with_options(
     validate_identifiers(block, model)?;
 
     let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_names(&candidates, model, options);
     let Some(candidate) = candidates
         .iter()
         .find(|candidate| candidate.symbol == symbol)
     else {
         return Ok(None);
     };
-    let Some(preferred) =
-        candidate_preferred_name(candidate, &HashMap::new(), &exact_receivers, model, options)
-    else {
+    let Some(preferred) = candidate_preferred_name(candidate, model, options) else {
         return Ok(None);
     };
     Ok((preferred != candidate.current_name).then_some(preferred))
 }
 
-pub(crate) fn resolved_symbol_set(
-    block: &Block,
-    model: &SemanticModel,
-    options: &HeuristicOptions,
-) -> HashSet<SymbolId> {
-    let candidates = collect(block, model, options);
-    let mut exact_receivers = HashMap::new();
-    let mut suggested_by_symbol = HashMap::new();
-    let mut resolved = HashSet::new();
-
-    for candidate in candidates {
-        let Some(preferred) = candidate_preferred_name(
-            &candidate,
-            &suggested_by_symbol,
-            &exact_receivers,
-            model,
-            options,
-        ) else {
-            continue;
-        };
-        if is_exact_candidate(&candidate) {
-            exact_receivers.insert(candidate.symbol, preferred.clone());
-        }
-        resolved.insert(candidate.symbol);
-        if preferred != candidate.current_name {
-            suggested_by_symbol.insert(candidate.symbol, preferred);
-        }
-    }
-
-    resolved
-}
-
-pub(crate) fn suggest_symbol_candidate(
-    block: &Block,
-    model: &SemanticModel,
-    symbol: SymbolId,
-    options: &HeuristicOptions,
-) -> Result<Option<String>, HeuristicError> {
-    if model.symbols.get(symbol.index()).map(|info| info.id) != Some(symbol) {
-        return Err(HeuristicError::UnknownSymbol);
-    }
-    validate_identifiers(block, model)?;
-
-    let candidates = collect(block, model, options);
-    let exact_receivers = exact_receiver_names(&candidates, model, options);
-    let Some(candidate) = candidates
-        .iter()
-        .find(|candidate| candidate.symbol == symbol)
-    else {
-        return Ok(None);
-    };
-    Ok(candidate_preferred_name(
-        candidate,
-        &HashMap::new(),
-        &exact_receivers,
-        model,
-        options,
-    ))
-}
-
 #[cfg(test)]
 mod test {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::rules::test_support::analyze_luau_with_tokens;
-
-    fn origin(candidate: &Candidate) -> CandidateOrigin {
-        match &candidate.kind {
-            CandidateKind::Name { origin, .. } => *origin,
-            CandidateKind::Qualified(qualified) => qualified.origin,
-            CandidateKind::ChildLookup(_) => CandidateOrigin::OpenString,
-        }
-    }
 
     fn named(model: &SemanticModel, name: &str) -> SymbolId {
         model
@@ -980,7 +578,7 @@ mod test {
     }
 
     #[test]
-    fn candidates_record_exact_and_open_string_origins() {
+    fn candidates_cover_closed_tables_and_exclude_open_constants_and_constructors() {
         let (block, model) = analyze_luau_with_tokens(
             r#"
                 local a = math.floor
@@ -994,130 +592,52 @@ mod test {
             "#,
         );
         let candidates = collect(&block, &model, &HeuristicOptions::default());
-        let origins: Vec<_> = candidates.iter().map(origin).collect();
-        assert!(origins.contains(&CandidateOrigin::Exact), "{candidates:?}");
-        assert!(
-            origins.contains(&CandidateOrigin::OpenString),
-            "{candidates:?}"
-        );
-        assert!(
-            candidates
-                .iter()
-                .all(|candidate| candidate.current_name != "constant"
-                    && candidate.current_name != "constructor"),
-            "constants and constructors must not produce candidates: {candidates:?}"
-        );
-    }
-
-    #[test]
-    fn exact_receivers_reject_obfuscated_open_properties() {
-        let (block, model) = analyze_luau_with_tokens(
-            r#"
-                local ixp = game:GetService("IXPService")
-                local badIxp = ixp.XtpConfig
-                local mainTarget: Instance = nil
-                local goodHum = mainTarget:FindFirstChildOfClass("Humanoid")
-                local badChild = mainTarget:WaitForChild("faiwtlwexu")
-                return badIxp, goodHum, badChild
-            "#,
-        );
-        let suggestions = suggest_names(&block, &model).expect("analysis succeeds");
-        let by_name: HashMap<_, _> = suggestions
-            .into_iter()
-            .map(|item| (item.current_name, item.suggested_name))
+        let names: Vec<_> = candidates
+            .iter()
+            .map(|candidate| candidate.current_name.as_str())
             .collect();
-        assert!(!by_name.contains_key("badIxp"), "{by_name:?}");
-        assert!(!by_name.contains_key("badChild"), "{by_name:?}");
-        assert_eq!(
-            by_name.get("goodHum").map(String::as_str),
-            Some("mainTargetHumanoid")
+        assert!(names.contains(&"a"), "{candidates:?}");
+        assert!(names.contains(&"Players"), "{candidates:?}");
+        assert!(names.contains(&"p"), "{candidates:?}");
+        assert!(
+            !names.contains(&"b")
+                && !names.contains(&"constant")
+                && !names.contains(&"constructor"),
+            "open lookups, constants, and constructors must not produce candidates: {candidates:?}"
         );
     }
 
     #[test]
-    fn single_symbol_exact_receivers_require_their_finalized_name() {
-        let (block, model) = analyze_luau_with_tokens(
-            r#"
-                local Players = game:GetService("Players")
-                local a = workspace:FindFirstChild("Boss")
-                local b = a:FindFirstChildOfClass("Humanoid")
-                local c = Players:GetPlayerFromCharacter(a)
-                return Players, a, b, c
-            "#,
-        );
-        let b = named(&model, "b");
-        let c = named(&model, "c");
-
-        assert_eq!(
-            suggest_symbol_name(&block, &model, b).expect("single-symbol suggestion"),
-            None,
-            "an unrenamed non-exact receiver must not be exempted"
-        );
-        assert_eq!(
-            suggest_symbol_name(&block, &model, c).expect("single-symbol suggestion"),
-            None,
-            "an unrenamed single-letter argument must not qualify"
-        );
-
-        let (block, model) = analyze_luau_with_tokens(
-            r#"
-                local Players = game:GetService("Players")
-                local boss = workspace:FindFirstChild("Boss")
-                local b = boss:FindFirstChildOfClass("Humanoid")
-                local c = Players:GetPlayerFromCharacter(boss)
-                return Players, boss, b, c
-            "#,
-        );
-        assert_eq!(
-            suggest_symbol_name(&block, &model, named(&model, "b"))
-                .expect("single-symbol suggestion"),
-            Some("bossHumanoid".to_owned())
-        );
-        assert_eq!(
-            suggest_symbol_name(&block, &model, named(&model, "c"))
-                .expect("single-symbol suggestion"),
-            Some("bossPlayer".to_owned())
-        );
+    fn immutable_local_guard_rejects_mutated_locals_across_all_rules() {
+        for code in [
+            "local a = workspace.CurrentCamera\na = other\nreturn a",
+            "local a = game:GetService(\"Players\")\na = other\nreturn a",
+            "local a = math.floor\na = other\nreturn a",
+            "local model: Model = nil\nlocal a = model:FindFirstChildOfClass(\"Humanoid\")\na = other\nreturn a",
+            "local function a() end\na = other\nreturn { HandleClick = a }",
+            "local a = script\na = other\nreturn { Runner = a }",
+        ] {
+            let (block, model) = analyze_luau_with_tokens(code);
+            let suggestions = suggest_names(&block, &model).expect("analysis succeeds");
+            assert!(
+                suggestions.is_empty(),
+                "`{code}` must fail closed when mutated: {suggestions:?}"
+            );
+        }
     }
 
     #[test]
-    fn chained_qualified_receivers_dialect_stdlib_guards_and_mutable_roots() {
-        let chained = r#"
-            local Players = game:GetService("Players")
-            local v0 = workspace:FindFirstChild("Boss")
-            local v1 = v0:FindFirstChildOfClass("Humanoid")
-            local v2 = Players:GetPlayerFromCharacter(v0)
-            return v1, v2
-        "#;
-        let (block, model) = analyze_luau_with_tokens(chained);
-        let by_name: HashMap<_, _> = suggest_names(&block, &model)
-            .expect("chained receivers must suggest")
-            .into_iter()
-            .map(|item| (item.current_name, item.suggested_name))
-            .collect();
-        assert_eq!(by_name.get("v1").map(String::as_str), Some("bossHumanoid"));
-        assert_eq!(by_name.get("v2").map(String::as_str), Some("bossPlayer"));
-
-        let mutable_root = r#"
-            local v0 = script
-            v0 = other
-            return { Runner = v0 }
-        "#;
-        let (block, model) = analyze_luau_with_tokens(mutable_root);
-        assert!(suggest_names(&block, &model)
-            .expect("mutable root must fail closed cleanly")
-            .is_empty());
-
+    fn pure_function_exports_enforce_dialect_stdlib_and_reserved_global_guards() {
         let dialect_probe = r#"
-            local rs = game:GetService("ReplicatedStorage")
-            local a = rs:WaitForChild("Package")
-            local b = rs:WaitForChild("Task")
-            return a, b
+            local function a() end
+            local function b() end
+            local function c() end
+            return { Package = a, Task = b, Load = c }
         "#;
-        for (dialect, expected_a, expected_b) in [
-            (crate::Dialect::Luau, Some("package"), None),
-            (crate::Dialect::Lua54, None, Some("task")),
-            (crate::Dialect::Default, None, None),
+        for (dialect, expected_a, expected_b, expected_c) in [
+            (crate::Dialect::Luau, Some("package"), None, None),
+            (crate::Dialect::Lua54, None, Some("task"), None),
+            (crate::Dialect::Default, None, None, None),
         ] {
             let (block, model) = crate::Parser::default()
                 .dialect(dialect)
@@ -1138,6 +658,38 @@ mod test {
                 expected_b,
                 "b in {dialect:?}"
             );
+            assert_eq!(
+                by_name.get("c").map(String::as_str),
+                expected_c,
+                "c in {dialect:?}"
+            );
         }
+    }
+
+    #[test]
+    fn single_symbol_suggestions_match_closed_tables_and_skip_open_lookups() {
+        let (block, model) = analyze_luau_with_tokens(
+            r#"
+                local a = workspace:FindFirstChild("Boss")
+                local b = game:GetService("Players")
+                local c = math.floor
+                return a, b, c
+            "#,
+        );
+        assert_eq!(
+            suggest_symbol_name(&block, &model, named(&model, "a"))
+                .expect("single-symbol suggestion"),
+            None
+        );
+        assert_eq!(
+            suggest_symbol_name(&block, &model, named(&model, "b"))
+                .expect("single-symbol suggestion"),
+            Some("Players".to_owned())
+        );
+        assert_eq!(
+            suggest_symbol_name(&block, &model, named(&model, "c"))
+                .expect("single-symbol suggestion"),
+            Some("floor".to_owned())
+        );
     }
 }

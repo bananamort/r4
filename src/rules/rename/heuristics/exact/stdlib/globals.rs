@@ -4,7 +4,7 @@ use crate::nodes::{Identifier, BINDING_KEYWORDS};
 use crate::parser::Dialect;
 use crate::rules::rename::globals::DEFAULT;
 
-use super::super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::super::{plain, CandidateMatch, MatchContext, NameKind};
 use super::super::immutable_global_root;
 use super::ALL_DIALECTS;
 
@@ -135,9 +135,5 @@ pub(super) fn match_identifier(
     {
         return None;
     }
-    Some(plain(
-        name.to_owned(),
-        CandidateOrigin::Exact,
-        NameKind::StdlibGlobal,
-    ))
+    Some(plain(name.to_owned(), NameKind::StdlibGlobal))
 }

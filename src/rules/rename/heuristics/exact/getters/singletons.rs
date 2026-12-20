@@ -5,7 +5,7 @@ use crate::nodes::{Expression, FunctionCall, Prefix};
 use super::super::super::support::{
     member_access, method_call_parts, prefix_member_access, unwrap_expression,
 };
-use super::super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::super::{plain, CandidateMatch, MatchContext, NameKind};
 use super::Receiver;
 
 struct PropertySpec {
@@ -85,54 +85,9 @@ const METHODS: &[MethodSpec] = &[
         name: "mouse",
     },
     MethodSpec {
-        method: "GetPlayerByUserId",
-        receiver: Receiver::Service("Players"),
-        name: "player",
-    },
-    MethodSpec {
-        method: "GetUserIdFromNameAsync",
-        receiver: Receiver::Service("Players"),
-        name: "userId",
-    },
-    MethodSpec {
-        method: "GetNameFromUserIdAsync",
-        receiver: Receiver::Service("Players"),
-        name: "userName",
-    },
-    MethodSpec {
-        method: "GetRankInGroup",
-        receiver: Receiver::Class("Player"),
-        name: "rank",
-    },
-    MethodSpec {
-        method: "GetRoleInGroup",
-        receiver: Receiver::Class("Player"),
-        name: "role",
-    },
-    MethodSpec {
-        method: "GetGroupInfoAsync",
-        receiver: Receiver::Service("GroupService"),
-        name: "groupInfo",
-    },
-    MethodSpec {
         method: "GetGlobalDataStore",
         receiver: Receiver::Service("DataStoreService"),
         name: "globalDataStore",
-    },
-    MethodSpec {
-        method: "GetProductInfo",
-        receiver: Receiver::Service("MarketplaceService"),
-        name: "productInfo",
-    },
-    MethodSpec {
-        method: "GetExtentsSize",
-        receiver: Receiver::Class("Model"),
-        name: "extentsSize",
-    },
-    MethodSpec {
-        method: "GetMass",
-        receiver: Receiver::Class("BasePart"),
-        name: "mass",
     },
     MethodSpec {
         method: "GetTags",
@@ -159,11 +114,7 @@ pub(super) fn match_expression(
     let receiver = context.tracker.infer_prefix(prefix)?;
     PROPERTIES.iter().find_map(|spec| {
         if spec.property == property && spec.receiver.matches(&receiver) {
-            Some(plain(
-                spec.name.to_owned(),
-                CandidateOrigin::Exact,
-                NameKind::Default,
-            ))
+            Some(plain(spec.name.to_owned(), NameKind::Default))
         } else {
             None
         }
@@ -179,11 +130,7 @@ fn match_method(context: &MatchContext<'_, '_>, call: &FunctionCall) -> Option<C
     let receiver = context.tracker.infer_prefix(prefix)?;
     METHODS.iter().find_map(|spec| {
         if spec.method == method.get_name().as_str() && spec.receiver.matches(&receiver) {
-            Some(plain(
-                spec.name.to_owned(),
-                CandidateOrigin::Exact,
-                NameKind::Default,
-            ))
+            Some(plain(spec.name.to_owned(), NameKind::Default))
         } else {
             None
         }
@@ -202,9 +149,5 @@ fn match_character_added_wait(
         .tracker
         .infer_prefix(base)
         .filter(|receiver| receiver.is_class("Player"))?;
-    Some(plain(
-        "character".to_owned(),
-        CandidateOrigin::Exact,
-        NameKind::Default,
-    ))
+    Some(plain("character".to_owned(), NameKind::Default))
 }

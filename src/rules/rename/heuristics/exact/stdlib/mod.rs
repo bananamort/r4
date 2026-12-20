@@ -22,7 +22,7 @@ use crate::nodes::Expression;
 use crate::parser::Dialect;
 
 use super::super::support::{direct_identifier, member_access, unwrap_expression};
-use super::super::{plain, CandidateMatch, CandidateOrigin, MatchContext, NameKind};
+use super::super::{plain, CandidateMatch, MatchContext, NameKind};
 use super::immutable_global_root;
 
 pub(super) const ALL_DIALECTS: [Dialect; 6] = [
@@ -58,6 +58,14 @@ pub(crate) fn is_stdlib_table_name(name: &str, dialect: Dialect) -> bool {
 }
 
 pub(crate) fn is_reserved_global_name(name: &str, dialect: Dialect) -> bool {
+    if dialect == Dialect::Default {
+        return is_stdlib_table_name(name, dialect)
+            || (globals::lua_global_candidate(name)
+                && ALL_DIALECTS
+                    .iter()
+                    .any(|concrete| globals::concrete_lua_global_in(name, *concrete)))
+            || matches!(name, "wait" | "spawn" | "delay" | "tick");
+    }
     is_stdlib_table_name(name, dialect)
         || globals::lua_global_in(name, dialect)
         || (dialect == Dialect::Luau
@@ -148,7 +156,7 @@ pub(crate) fn match_expression(
                 NamingPolicy::Bare => member,
                 NamingPolicy::Prefixed => format!("{table}_{member}"),
             };
-            Some(plain(candidate, CandidateOrigin::Exact, NameKind::Default))
+            Some(plain(candidate, NameKind::Default))
         }
         MemberKind::Scalar | MemberKind::Constructor | MemberKind::Table => None,
     }
@@ -599,5 +607,29 @@ mod test {
         assert!(is_reserved_global_name("task", Dialect::Luau));
         assert!(!is_reserved_global_name("task", Dialect::Lua54));
         assert!(!is_reserved_global_name("settings", Dialect::Luau));
+        for reserved in [
+            "load",
+            "unpack",
+            "loadstring",
+            "setfenv",
+            "getfenv",
+            "warn",
+            "rawlen",
+            "dofile",
+            "loadfile",
+            "module",
+            "wait",
+            "spawn",
+            "delay",
+            "tick",
+            "task",
+            "io",
+        ] {
+            assert!(
+                is_reserved_global_name(reserved, Dialect::Default),
+                "`{reserved}` must be reserved under Dialect::Default"
+            );
+        }
+        assert!(!is_reserved_global_name("settings", Dialect::Default));
     }
 }

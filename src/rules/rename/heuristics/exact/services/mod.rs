@@ -1,5 +1,4 @@
-//! Rule 1: closed Roblox DataModel service lookups (`GetService`/`FindService`,
-//! `game.<Service>`, `game['Run Service']`).
+//! Rule 1: closed Roblox DataModel service lookups (`GetService`, `FindService`).
 
 mod lookup;
 
@@ -72,22 +71,25 @@ mod test {
     }
 
     #[test]
-    fn get_service_dot_and_bracket_reads_use_the_closed_catalog() {
+    fn explicit_service_calls_use_the_closed_catalog_and_dot_reads_fail_closed() {
         for (code, expected) in [
             ("local a = game:GetService(\"Debris\")", "Debris"),
             ("local a = game:FindService(\"VRService\")", "VRService"),
             ("local a = game:GetService(\"IXPService\")", "IXPService"),
-            ("local a = game.Chat", "Chat"),
-            ("local g = game\nlocal a = g.GuiService", "GuiService"),
-            ("local a = game['Run Service']", "RunService"),
-            ("local a = game[\"Players\"]", "Players"),
-            ("local a = game['workspace']", "Workspace"),
+            ("local a = game:GetService \"Players\"", "Players"),
         ] {
             assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
         }
         for code in [
             "local a = game:GetService(\"FakeService\")",
             "local a = game:GetService(\"CharacterService\")",
+            "local a = game.Chat",
+            "local g = game\nlocal a = g.GuiService",
+            "local a = game['Run Service']",
+            "local a = game[\"Players\"]",
+            "local a = game['workspace']",
+            "local a = game.workspace",
+            "local a = game.Workspace",
             "local a = game.CharacterService",
             "local a = game['Fake Service']",
             "local a = self:GetService(\"Players\")",
@@ -122,8 +124,6 @@ mod test {
         }
 
         for (code, expected) in [
-            ("local a = game.workspace", "Workspace"),
-            ("local a = game.Workspace", "Workspace"),
             (
                 "local g = game\nlocal a = g:GetService(\"Players\")",
                 "Players",
@@ -173,7 +173,7 @@ mod test {
             .iter()
             .find(|suggestion| suggestion.current_name == "a")
             .map(|suggestion| suggestion.suggested_name.as_str());
-        assert_eq!(w, Some("Workspace"));
+        assert_eq!(w, None);
         assert_eq!(a, Some("camera"));
     }
 }

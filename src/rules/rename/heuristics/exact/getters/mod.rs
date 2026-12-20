@@ -1,7 +1,5 @@
-//! Rule 6: canonical singletons, argument-aware service getters, and known
-//! event waits.
+//! Rule 6: canonical singletons and `CharacterAdded:Wait()`.
 
-mod argument_aware;
 mod singletons;
 
 use crate::nodes::Expression;
@@ -35,12 +33,10 @@ pub(crate) fn match_expression(
     expression: &Expression,
 ) -> Option<CandidateMatch> {
     singletons::match_expression(context, expression)
-        .or_else(|| argument_aware::match_expression(context, expression))
 }
 
 #[cfg(test)]
 mod test {
-    use super::*;
     use crate::rules::test_support::analyze_luau_with_tokens;
 
     fn suggested_name(code: &str) -> Option<String> {
@@ -53,34 +49,30 @@ mod test {
     }
 
     #[test]
-    fn expanded_basepart_classes_use_part_getters() {
-        for class in [
-            "Seat",
-            "VehicleSeat",
-            "SpawnLocation",
-            "WedgePart",
-            "CornerWedgePart",
-            "TrussPart",
-            "PartOperation",
-            "NegateOperation",
-            "IntersectOperation",
-            "Terrain",
-            "Part",
-            "MeshPart",
-            "UnionOperation",
-            "TriangleMeshPart",
-            "FormFactorPart",
+    fn parameterized_and_per_part_getters_fail_closed_while_tracking_propagates() {
+        for code in [
+            "local Players = game:GetService(\"Players\")\nlocal character: Model = nil\nlocal a = Players:GetPlayerFromCharacter(character)",
+            "local Players = game:GetService(\"Players\")\nlocal a = Players:GetPlayerByUserId(userId)",
+            "local MarketplaceService = game:GetService(\"MarketplaceService\")\nlocal a = MarketplaceService:GetProductInfo(id)",
+            "local Players = game:GetService(\"Players\")\nlocal a = Players:GetNameFromUserIdAsync(userId)",
+            "local Players = game:GetService(\"Players\")\nlocal a = Players:GetUserIdFromNameAsync(name)",
+            "local player: Player = nil\nlocal a = player:GetRoleInGroup(groupId)",
+            "local player: Player = nil\nlocal a = player:GetRankInGroup(groupId)",
+            "local GroupService = game:GetService(\"GroupService\")\nlocal a = GroupService:GetGroupInfoAsync(groupId)",
+            "local part: Part = nil\nlocal a = part:GetMass()",
+            "local model: Model = nil\nlocal a = model:GetExtentsSize()",
         ] {
-            let code = format!("local obj: {class} = nil\nlocal a = obj:GetMass()");
-            assert_eq!(
-                suggested_name(&code).as_deref(),
-                Some("mass"),
-                "`{class}` must be a BasePart"
-            );
+            assert_eq!(suggested_name(code), None, "`{code}` must fail closed");
         }
-        assert!(class_matches(Some("TriangleMeshPart"), "BasePart"));
-        assert!(class_matches(Some("FormFactorPart"), "BasePart"));
-        assert!(!class_matches(Some("Character"), "Model"));
+
+        let tracked = r#"
+            local Players = game:GetService("Players")
+            local character: Model = nil
+            local p = Players:GetPlayerFromCharacter(character)
+            local a = p:GetMouse()
+            return p, a
+        "#;
+        assert_eq!(suggested_name(tracked).as_deref(), Some("mouse"));
     }
 
     #[test]
@@ -104,7 +96,7 @@ mod test {
     }
 
     #[test]
-    fn promoted_singleton_properties_resolve_without_receiver_bloat() {
+    fn promoted_singleton_properties_and_methods_resolve() {
         for (code, expected) in [
             (
                 "local player: Player = nil\nlocal a = player.PlayerGui",
@@ -119,6 +111,26 @@ mod test {
             (
                 "local character: Model = nil\nlocal a = character.HumanoidRootPart",
                 "humanoidRootPart",
+            ),
+            (
+                "local DataStoreService = game:GetService(\"DataStoreService\")\nlocal a = DataStoreService:GetGlobalDataStore()",
+                "globalDataStore",
+            ),
+            (
+                "local CollectionService = game:GetService(\"CollectionService\")\nlocal a = CollectionService:GetTags(inst)",
+                "tags",
+            ),
+            (
+                "local Players = game:GetService(\"Players\")\nlocal a = Players:GetPlayers()",
+                "players",
+            ),
+            (
+                "local player: Player = nil\nlocal a = player.UserId",
+                "userId",
+            ),
+            (
+                "local player: Player = nil\nlocal a = player.CharacterAdded:Wait()",
+                "character",
             ),
         ] {
             assert_eq!(suggested_name(code).as_deref(), Some(expected), "`{code}`");
@@ -162,49 +174,5 @@ mod test {
             None,
             "plain tables must not match Players.localPlayer"
         );
-    }
-
-    #[test]
-    fn argument_aware_getters_qualify_clean_arguments_and_fail_closed_on_unresolved() {
-        for (code, expected) in [
-            (
-                "local Players = game:GetService(\"Players\")\nlocal character: Model = nil\nlocal a = Players:GetPlayerFromCharacter(character)",
-                Some("player"),
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal hit: Part = nil\nlocal a = Players:GetPlayerFromCharacter(hit.Parent)",
-                Some("hitPlayer"),
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal enemy: Player = nil\nlocal a = Players:GetPlayerFromCharacter(enemy.Character)",
-                Some("enemyPlayer"),
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal a = Players:GetPlayerFromCharacter(target.Parent)",
-                Some("targetPlayer"),
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal foo = {}\nlocal a = Players:GetPlayerFromCharacter(foo.bar)",
-                None,
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal sp = {}\nlocal a = Players:GetPlayerFromCharacter(sp.Parent)",
-                None,
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal a = Players:GetPlayerFromCharacter(script.Parent)",
-                None,
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal v10 = {}\nlocal a = Players:GetPlayerFromCharacter(v10.Parent)",
-                None,
-            ),
-            (
-                "local Players = game:GetService(\"Players\")\nlocal child = {}\nlocal a = Players:GetPlayerFromCharacter(child.Part1.Parent)",
-                None,
-            ),
-        ] {
-            assert_eq!(suggested_name(code).as_deref(), expected, "`{code}`");
-        }
     }
 }
