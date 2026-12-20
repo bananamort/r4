@@ -37,7 +37,6 @@ pub(crate) fn match_expression(
 
 #[cfg(test)]
 mod test {
-    use super::*;
     use crate::rules::test_support::analyze_luau_with_tokens;
 
     fn suggested_name(code: &str) -> Option<String> {
